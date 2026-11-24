@@ -264,6 +264,7 @@ void set_latest(const std::string& v) {
 void publish(selfupd::State s) { g_state.store(s, std::memory_order_release); }
 void publish_failed(selfupd::FailReason r) {
     g_reason = r;
+    fprintf(stderr, "[updater] update failed: FailReason=%d\n", (int)r);
     publish(selfupd::State::Failed);
 }
 void reap_worker() { if (worker_slot().joinable()) worker_slot().join(); }

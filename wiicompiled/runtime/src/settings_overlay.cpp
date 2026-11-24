@@ -4673,7 +4673,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             rows.push_back({"Update", value, [](int d) {
                 if (d == 0) Updater::Install();
             }, st == S::Available ? "Downloads the new version, then restarts the game into it. Saves and settings are kept."
-                                  : "New versions are checked for when the game starts."});
+                                  : "Tap Update to check for a new version."});
 #if !defined(__SWITCH__)
             // No "Check for updates" toggle on Switch: it persists an auto-check-at-boot
             // preference, and updates there are menu-triggered only, so the toggle would
