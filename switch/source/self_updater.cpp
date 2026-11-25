@@ -625,6 +625,11 @@ selfupd::FailReason extract_zip(const char* zipfile) {
                 fail = FailReason::Io; break;
             }
             std::string name = name_buf;
+            // Release zips built with PowerShell Compress-Archive carry
+            // backslash separators (switch\spm-nx\...). Normalize to
+            // forward slashes before the prefix check and the rule-table
+            // match, so those zips extract instead of failing Layout.
+            for (char& c : name) if (c == '\\') c = '/';
             bool is_dir = !name.empty() && name.back() == '/';
             // (1) prefix strip
             if (name.compare(0, prefix.size(), prefix) != 0) { fail = FailReason::Layout; break; }
