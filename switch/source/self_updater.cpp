@@ -999,8 +999,9 @@ const char* state_text(State s) {
 // DESIGN §3 exactly: one guarded curl_global_init, CAINFO from the config,
 // VERIFYPEER 1 / VERIFYHOST 2 never weakened, redirects followed (max 5),
 // connect timeout 10 s, API total 30 s, download low-speed abort instead of
-// a total cap, UA + GitHub Accept headers, and the runtime TLS gate:
-// curl_version_info() must advertise CURL_VERSION_SSL before any request.
+// a total cap, UA + GitHub Accept headers. No TLS gate (Dusklight shape):
+// the request is performed and the error mapped; a missing TLS backend
+// surfaces as a curl error at perform time, with the CURLcode logged.
 // ---------------------------------------------------------------------------
 #ifdef SELFUPD_TRANSPORT_CURL
 namespace selfupd {
@@ -1008,15 +1009,12 @@ namespace detail {
 namespace {
 bool g_curl_global_done = false;
 
-bool tls_gate(const Config& cfg, FailReason& reason) {
-    if (!cfg.cacert_path) { reason = FailReason::Tls; return false; }
-    FILE* f = std::fopen(cfg.cacert_path, "rb");
-    if (!f) { reason = FailReason::Tls; return false; }
-    std::fclose(f);
-    curl_version_info_data* info = curl_version_info(CURLVERSION_NOW);
-    if (!info || !(info->features & CURL_VERSION_SSL)) { reason = FailReason::Tls; return false; }
+// No TLS gate: like Dusklight, perform the request and map the error.
+// The old tls_gate required CURL_VERSION_SSL from curl_version_info(),
+// which stock switch-curl's libnx backend never advertises, so every tap
+// failed before any request. curl_global_init still runs once here.
+void ensure_curl_init() {
     if (!g_curl_global_done) { curl_global_init(CURL_GLOBAL_DEFAULT); g_curl_global_done = true; }
-    return true;
 }
 
 FailReason map_curl_error(CURLcode rc) {
@@ -1070,7 +1068,7 @@ int download_xfer_cb(void* userdata, curl_off_t dltotal, curl_off_t dlnow, curl_
 } // namespace
 
 bool http_get_to_memory(const char* url, const Config& cfg, std::string& out, FailReason& reason) {
-    if (!tls_gate(cfg, reason)) return false;
+    ensure_curl_init();
     CURL* h = curl_easy_init();
     if (!h) { reason = FailReason::Http; return false; }
     apply_common(h, cfg);
@@ -1085,7 +1083,7 @@ bool http_get_to_memory(const char* url, const Config& cfg, std::string& out, Fa
     curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &http_code);
     curl_slist_free_all(headers);
     curl_easy_cleanup(h);
-    if (rc != CURLE_OK) { reason = map_curl_error(rc); return false; }
+    if (rc != CURLE_OK) { fprintf(stderr, "[updater] curl perform failed: CURLcode=%d (%s)\n", (int)rc, curl_easy_strerror(rc)); reason = map_curl_error(rc); return false; }
     if (http_code >= 400) { reason = FailReason::Http; return false; }
     return true;
 }
@@ -1095,7 +1093,7 @@ bool http_download_to_file(const char* url, const char* path, long long /*expect
                            bool (*progress)(long long, long long, void*), void* progress_ctx,
                            std::string& digest_hex_out, FailReason& reason) {
     digest_hex_out.clear();
-    if (!tls_gate(cfg, reason)) return false;
+    ensure_curl_init();
     FILE* f = std::fopen(path, "wb");
     if (!f) { reason = FailReason::Io; return false; }
     CURL* h = curl_easy_init();
@@ -1116,7 +1114,7 @@ bool http_download_to_file(const char* url, const char* path, long long /*expect
     curl_easy_cleanup(h);
     bool io_error = ctx.io_error;
     if (std::fclose(f) != 0) io_error = true;
-    if (rc != CURLE_OK) { reason = map_curl_error(rc); return false; }
+    if (rc != CURLE_OK) { fprintf(stderr, "[updater] curl perform failed: CURLcode=%d (%s)\n", (int)rc, curl_easy_strerror(rc)); reason = map_curl_error(rc); return false; }
     if (http_code >= 400) { reason = FailReason::Http; return false; }
     if (io_error) { reason = FailReason::Io; return false; }
     char hex[65];

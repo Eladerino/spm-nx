@@ -4,15 +4,6 @@
 # pgo-use variant merges the capture build's raw profiles with it, version-locked to clang 19.
 FROM docker.io/devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
 
-# switch-curl 7.69.1-6 with mbedTLS (local package, built from the PKGBUILD in
-# C:\Users\glynn\curl-mbedtls-build\switch-curl): the base image's 7.69.1-5 ships the libnx TLS
-# backend, whose curl_version_info() does not advertise CURL_VERSION_SSL, so the in-game
-# updater's tls_gate fails on every tap ("Couldn't connect - retry"). The 7.69.1-6 package is
-# copied in and extracted over / (its files land at opt/devkitpro/portlibs/switch/...); the
-# pacman metadata files are excluded. zstd is needed to decompress the .pkg.tar.zst.
-# The sha256sum -c gate fails the image build if the installed libcurl.a is not 7.69.1-6.
-COPY switch-curl-7.69.1-6-any.pkg.tar.zst /tmp/switch-curl-7.69.1-6-any.pkg.tar.zst
-
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         cmake=3.31.6-2~bpo12+1 \
@@ -21,9 +12,4 @@ RUN apt-get update \
         clang-19=1:19.1.7-3~deb12u1 \
         llvm-19=1:19.1.7-3~deb12u1 \
         rsync \
-        zstd \
-    && rm -rf /var/lib/apt/lists/* \
-    && tar --use-compress-program=unzstd --exclude=.BUILDINFO --exclude=.MTREE --exclude=.PKGINFO \
-        -xf /tmp/switch-curl-7.69.1-6-any.pkg.tar.zst -C / \
-    && rm /tmp/switch-curl-7.69.1-6-any.pkg.tar.zst \
-    && echo "cc1a98fbf13012c81fe37ad3648f318ec041e13ce2d7e124def225cc00d89576  /opt/devkitpro/portlibs/switch/lib/libcurl.a" | sha256sum -c -
+    && rm -rf /var/lib/apt/lists/*
