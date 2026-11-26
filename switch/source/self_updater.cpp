@@ -193,6 +193,24 @@ void remove_tree(const std::string& path) {
     ::rmdir(path.c_str());
 }
 
+// Collect relative file paths under a directory tree (files only; directories
+// are recreated by mkdirs_for_file at apply time, exactly as extract_zip
+// records staged files). Used by resume_staged() to rebuild g_staged.
+void collect_files(const std::string& dir, const std::string& prefix, std::vector<std::string>& out) {
+    DIR* d = ::opendir(dir.c_str());
+    if (!d) return;
+    while (dirent* e = ::readdir(d)) {
+        if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+        std::string rel = prefix.empty() ? e->d_name : prefix + "/" + e->d_name;
+        std::string full = dir + "/" + e->d_name;
+        struct stat st;
+        if (::stat(full.c_str(), &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) collect_files(full, rel, out);
+        else out.push_back(rel);
+    }
+    ::closedir(d);
+}
+
 // mkdir -p for a directory path (absolute or relative).
 bool mkdirs(const std::string& dir) {
     if (dir.empty()) return true;
@@ -272,6 +290,21 @@ void reap_worker() { if (worker_slot().joinable()) worker_slot().join(); }
 std::string zip_path()     { return join_path(g_cfg.install_root, "update.zip"); }
 std::string part_path()    { return join_path(g_cfg.install_root, "update.zip.part"); }
 std::string staging_root() { return join_path(g_cfg.install_root, "update-staging"); }
+std::string pending_path() { return join_path(g_cfg.install_root, "update-pending.txt"); }
+
+// Pending file (decline path): written when a download concludes and the update
+// is staged, carrying the latest tag on one line. It is the cross-boot memory
+// of a declined restart offer: resume_staged() reads it on the next boot and
+// re-offers the restart instead of making the player download again. Removed
+// on a successful apply and at the start of a fresh check. It is not part of
+// the staged set and no file rule ever touches it (it lives at install root).
+bool write_pending() {
+    FILE* f = std::fopen(pending_path().c_str(), "w");
+    if (!f) return false;
+    std::fprintf(f, "%s\n", g_latest);
+    return std::fclose(f) == 0;
+}
+void remove_pending() { std::remove(pending_path().c_str()); }
 
 // ---------------------------------------------------------------------------
 // Socket guard (DESIGN §5). Owned sockets are exited by release(); borrowed
@@ -776,6 +809,11 @@ void run_download_phase() {
         publish_failed(FailReason::Layout);
         return;
     }
+    // The download concluded and the update is staged: record the pending
+    // offer (tag) so a declined restart is re-offered on the next boot. A
+    // failed write only loses the cross-boot offer; this session still works.
+    if (!write_pending())
+        std::fprintf(stderr, "[updater] warning: could not write update-pending.txt\n");
     publish(State::ReadyToApply);
 }
 
@@ -790,6 +828,7 @@ void run_check_phase() {
     // Clean stale leftovers from any earlier run before starting our own.
     std::remove(part_path().c_str());
     remove_tree(staging_root());
+    remove_pending();
     g_staged.clear();
     publish(State::Checking);
 
@@ -908,6 +947,7 @@ void worker_apply() {
     }
     std::remove(zip_path().c_str());
     remove_tree(staging);
+    remove_pending();
     g_applied.store(true, std::memory_order_release);
     publish(State::ReadyToApply);  // state stays; applied() is the completion signal
 }
@@ -926,6 +966,10 @@ void init(const Config& cfg) {
     g_reason = FailReason::None;
     set_latest("");
     publish(State::Idle);
+    // A declined restart from a previous boot left a staged update behind;
+    // re-offer it instead of making the player download again. No network,
+    // no threads, and a failed resume only ever costs a re-download.
+    resume_staged();
 }
 
 void request_check() {
@@ -959,6 +1003,36 @@ void request_apply() {
     reap_worker();
     publish(State::Applying);
     worker_slot() = std::thread(&worker_apply);
+}
+
+// Resume a staged update left behind by a previous boot (the decline path):
+// a pending file plus a validated staged NRO rebuilds ReadyToApply, so the
+// Update row offers the restart again instead of re-downloading. Returns false
+// (staying Idle) when there is nothing to resume or the staging is unusable,
+// in which case the stale pending file and staging are removed. Idempotent:
+// calling it when already ReadyToApply is a no-op success. No network, no
+// threads; a failure here only ever costs a re-download, never an install.
+bool resume_staged() {
+    if (g_state.load(std::memory_order_acquire) == State::ReadyToApply) return true;
+    FILE* f = std::fopen(pending_path().c_str(), "r");
+    if (!f) return false;
+    char tag[32] = {};
+    bool got = std::fgets(tag, sizeof tag, f) != nullptr;
+    std::fclose(f);
+    if (!got || tag[0] == '\0') { remove_pending(); remove_tree(staging_root()); return false; }
+    size_t len = std::strlen(tag);
+    while (len > 0 && (tag[len - 1] == '\n' || tag[len - 1] == '\r')) tag[--len] = '\0';
+    if (len == 0) { remove_pending(); remove_tree(staging_root()); return false; }
+    if (!validate_staged_nro()) { remove_pending(); remove_tree(staging_root()); return false; }
+    std::vector<std::string> staged;
+    collect_files(staging_root(), "", staged);
+    if (staged.empty()) { remove_pending(); remove_tree(staging_root()); return false; }
+    std::sort(staged.begin(), staged.end());
+    g_staged = std::move(staged);
+    set_latest(tag);
+    std::fprintf(stderr, "[updater] resumed staged update %s from previous boot\n", tag);
+    publish(State::ReadyToApply);
+    return true;
 }
 
 void cancel() {

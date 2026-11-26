@@ -95,6 +95,11 @@ const char* state_text(State s);       // canonical base strings (DESIGN §1)
 // remains ReadyToApply; the port's glue reads applied() and performs its restart action.
 bool        applied();
 
+// Resume a staged update left behind by a previous boot (a declined restart
+// offer): rebuilds ReadyToApply from update-pending.txt + update-staging/.
+// False when there is nothing to resume or the staging is unusable.
+bool        resume_staged();
+
 // The two shipped compare policies (DESIGN §2). A port may supply its own CompareFn.
 Verdict compare_semver_prerelease(const char* baked, const char* candidate_tag, const char* channel);
 Verdict compare_describe_channel(const char* baked, const char* candidate_tag, const char* channel);

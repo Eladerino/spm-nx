@@ -12,6 +12,8 @@ State GetState();
 std::string Current();      // "v1.0.5", empty for a development build
 std::string Latest();       // the newer release's tag while State::Available
 void Install();             // download in the background; on success the game quits into the update script
+bool Applied();             // true after a successful apply; the new NRO is on disk
+void DeclineRestart();      // decline the restart offer: the update stays staged
 bool CheckEnabled();
 void SetCheckEnabled(bool on);
 } // namespace Updater

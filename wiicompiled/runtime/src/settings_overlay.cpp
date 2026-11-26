@@ -4672,8 +4672,18 @@ std::vector<OptRow> OptionsRows(int tab) {
                                                       : "Off";
             rows.push_back({"Update", value, [](int d) {
                 if (d == 0) Updater::Install();
-            }, st == S::Available ? "Downloads the new version, then restarts the game into it. Saves and settings are kept."
+            }, st == S::Available ? "Downloads the new version. You choose whether to restart into it right away. Saves and settings are kept."
+                                  : st == S::ReadyToApply ? "Tap to apply the update and restart into the new version now."
                                   : "Tap Update to check for a new version."});
+            // The restart offer (Phase 2): once the download concludes the update is
+            // staged and the player chooses. Update (above) accepts: apply and restart
+            // into the new version via appletRestartProgram. Later declines: the update
+            // stays staged and the offer is made again on the next boot.
+            if (st == S::ReadyToApply && !Updater::Applied()) {
+                rows.push_back({"Later", "keep playing", [](int d) {
+                    if (d == 0) Updater::DeclineRestart();
+                }, "Keeps the update staged. Tap Update later, or on the next boot, to restart into it."});
+            }
 #if !defined(__SWITCH__)
             // No "Check for updates" toggle on Switch: it persists an auto-check-at-boot
             // preference, and updates there are menu-triggered only, so the toggle would

@@ -13,7 +13,7 @@
 #include "aurora_events.h"  // ExitForAuroraWindowClose(): the clean shutdown route (§4)
 #include "self_updater.h"
 
-#include <switch.h>  // envHasNextLoad / envSetNextLoad (libnx runtime/env.h)
+#include <switch.h>  // appletRestartProgram (libnx services/applet.h)
 
 #include <cstdio>
 #include <cstdlib>
@@ -48,10 +48,6 @@ const std::string& CaCertPath() {
     return path;
 }
 
-// The chain-load target, in hbmenu's convention (DESIGN.md §4: full sdmc: path; the
-// path form is desk-flagged there and proven by the hardware probe, not by argument).
-std::string NextLoadPath() { return "sdmc:" + InstallRoot() + "/spm-nx.nro"; }
-
 // Brandon's locked rule, no exceptions (DESIGN.md §3): the updater may never write
 // UserData/ (saves, settings, caches, logs) or game/ (the player's own dump).
 const selfupd::FileRule kFileRules[] = {
@@ -59,36 +55,48 @@ const selfupd::FileRule kFileRules[] = {
     {"game/", selfupd::RuleMode::Deny},
 };
 
-bool g_chainLoadFired = false;  // the chain-load + shutdown happens at most once
+// The restart offer, Phase 2. The chain-load that used to fire here unconditionally
+// is gone: it crashed the Sphaira forwarder's in-process reload (the loader dies
+// while SPM threads are live and curl sessions open; investigation section 7),
+// so the apply path no longer asks any loader for anything.
+bool g_restartRequested = false;  // the player accepted the offer (Update tap at ReadyToApply)
+bool g_restartFired = false;      // appletRestartProgram already attempted for this apply
+bool g_manualLogged = false;      // the applied-without-restart line, logged once
 
 // Post-apply observation, polled from GetState()/Install() on the menu's own cadence
 // (the builder polls GetState() several times a frame; this is one atomic snapshot
-// read plus, once, the shutdown). Never blocks, never runs on the core's worker.
+// read plus, once, the restart). Never blocks, never runs on the core's worker.
+// The restart fires ONLY when the player accepted the offer. Without an accepted
+// restart the applied update simply waits: the player relaunches by hand, or taps
+// Update again to restart now.
 void ObserveApplied() {
-    if (g_chainLoadFired || !selfupd::applied()) return;
-    if (!envHasNextLoad()) {
-        // Launched outside hbloader: the apply still completed; there is no next-load
-        // buffer to chain through, so the player restarts the game by hand. The row
-        // keeps reading "restart to apply" (GetState stays ReadyToApply), which is
-        // exactly that instruction. Mark handled so this does not re-check per frame.
-        g_chainLoadFired = true;
-        std::fprintf(stderr, "[updater] update applied; no next-load buffer, restart the game manually\n");
+    if (!selfupd::applied()) return;
+    if (!g_restartRequested) {
+        if (!g_manualLogged) {
+            g_manualLogged = true;
+            std::fprintf(stderr, "[updater] update applied; restart the game manually or tap Update to restart now\n");
+        }
         return;
     }
-    const std::string path = NextLoadPath();
-    // argv is the path itself as the SINGLE token: the runtime throws on argc != 1
-    // (DESIGN.md §4). Nothing else, ever.
-    const Result rc = envSetNextLoad(path.c_str(), path.c_str());
+    if (g_restartFired) return;
+    g_restartFired = true;
+    std::fprintf(stderr, "[updater] update applied; restarting into the new version via appletRestartProgram\n");
+    std::fflush(stderr);
+    // appletRestartProgram(NULL, 0): no buffer. The existing spm_switch_restart_program()
+    // wrapper is NOT reused: its buffer is the Prepare-graphics resume token, and the
+    // restarted boot must not try to resume a sweep. The buffer is UserChannel launch
+    // data, not argv, so it does not touch the argc==1 rule. Proven under the forwarder
+    // by the F2 probe re-fly (fix checkpoint part 19): clean exit, new pid, same title,
+    // no error dialog. The caller is expected to exit after a successful request; the
+    // applet service relaunches the title and the kernel reclaims this process.
+    const Result rc = appletRestartProgram(NULL, 0);
     if (R_FAILED(rc)) {
-        g_chainLoadFired = true;  // do not retry per frame; the row stays ReadyToApply
-        std::fprintf(stderr, "[updater] envSetNextLoad failed (rc 0x%x); restart the game manually\n", rc);
+        std::fprintf(stderr, "[updater] appletRestartProgram failed (rc 0x%x); staying in game, tap Update to retry\n", rc);
+        g_restartFired = false;
+        g_restartRequested = false;
         return;
     }
-    g_chainLoadFired = true;
-    std::fprintf(stderr, "[updater] update applied; chain-loading %s\n", path.c_str());
-    // The process's normal clean shutdown, the same route the guest-OS exit paths use:
-    // it ends the process through libnx's exit, which runs userAppExit() (debug server
-    // stop, guest window unmap, socket exit) before hbloader loads the target above.
+    std::fprintf(stderr, "[updater] appletRestartProgram rc 0x%x, exiting for the restart\n", rc);
     ExitForAuroraWindowClose();
 }
 
@@ -154,16 +162,23 @@ void Install() {
     case selfupd::State::Idle:
     case selfupd::State::UpToDate:
     case selfupd::State::Failed:
+        g_restartRequested = false;
+        g_restartFired = false;
+        g_manualLogged = false;
         selfupd::request_check();  // auto_download chains a hit into the download
         break;
     case selfupd::State::Available:
         selfupd::request_download();
         break;
     case selfupd::State::ReadyToApply:
+        // Tapping Update at ReadyToApply ACCEPTS the restart offer: apply (if not
+        // already applied) and restart into the new version once the apply lands.
+        // The decline path is DeclineRestart(), on the separate Later row.
+        g_restartRequested = true;
         if (!selfupd::applied()) {
             selfupd::request_apply();  // completion is observed via ObserveApplied()
         } else {
-            ObserveApplied();  // already applied (e.g. no next-load buffer): stay honest
+            ObserveApplied();  // already applied (e.g. restart failed last time): restart now
         }
         break;
     case selfupd::State::Checking:
@@ -173,6 +188,16 @@ void Install() {
         break;  // work already in flight; the tap changes nothing
     }
 }
+
+// The player declined the restart offer (the Later row): the update stays staged
+// (update-staging/ + update.zip + update-pending.txt on disk), the game keeps
+// running the old build, and the offer is made again on the next boot by
+// resume_staged(). No apply, no restart, nothing else changes.
+void DeclineRestart() {
+    std::fprintf(stderr, "[updater] restart declined; update stays staged, offer again on next boot\n");
+}
+
+bool Applied() { return selfupd::applied(); }
 
 // The desktop toggle persists an auto-check-at-boot preference; on Switch that would
 // mean checking at boot, which the menu-triggered-only rule forbids, and an inert

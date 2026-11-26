@@ -8,6 +8,7 @@
 // Usage: self_updater_fixtures <workdir>   (workdir from make_fixtures.py)
 #include "self_updater.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -498,6 +499,45 @@ int main(int argc, char** argv) {
         CHECK(!exists(h.root + "/update.zip"));
         CHECK(!exists(h.root + "/update.zip.part"));
         CHECK(!exists(h.root + "/update-staging/spm-nx.nro"));
+    }
+
+    // ------------------------------------------------------------------
+    section("h-resume-staged");
+    {
+        // Download to ReadyToApply, then simulate a reboot: init() again on the
+        // same install dir. The pending file + staging must resume ReadyToApply
+        // with the tag, and the resumed apply must land the new NRO.
+        CfgHolder h = spm_cfg(g_work + "/case_h1", true);
+        run_check(list_json({release_json("v0.1.3-beta", false,
+                        asset_json("spm_good.zip", "spm-nx-v0.1.3-beta.zip", true))}),
+                  "spm_good.zip");
+        selfupd::init(h.build());
+        selfupd::request_check();
+        CHECK(wait_terminal());
+        CHECK(selfupd::status().state == State::ReadyToApply);
+        CHECK(exists(h.root + "/update-pending.txt"));
+        CHECK(read_file(h.root + "/update-pending.txt") == "0.1.3-beta\n");
+        // Reboot: fresh init on the same dir resumes the staged update.
+        selfupd::init(h.build());
+        CHECK(selfupd::status().state == State::ReadyToApply);
+        CHECK(std::strcmp(selfupd::status().latest, "0.1.3-beta") == 0);
+        CHECK(selfupd::resume_staged());  // idempotent when already resumed
+        selfupd::request_apply();
+        CHECK(wait_until([] { return selfupd::applied() || selfupd::status().state == State::Failed; }));
+        CHECK(selfupd::applied());
+        CHECK(exists(h.root + "/spm-nx.nro"));
+        CHECK(!exists(h.root + "/update-pending.txt"));
+        CHECK(!exists(h.root + "/update-staging"));
+    }
+    {
+        // Pending file present but the staged NRO missing: resume refuses and
+        // cleans up, leaving Idle (a fresh check would download again).
+        CfgHolder h = spm_cfg(g_work + "/case_h2", true);
+        write_file(h.root + "/update-pending.txt", "0.1.3-beta\n");
+        selfupd::init(h.build());
+        CHECK(selfupd::status().state == State::Idle);
+        CHECK(!selfupd::resume_staged());
+        CHECK(!exists(h.root + "/update-pending.txt"));
     }
 
     section("");  // flush the last section line
