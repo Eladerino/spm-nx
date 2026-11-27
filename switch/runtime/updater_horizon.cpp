@@ -137,13 +137,13 @@ State GetState() {
     case selfupd::State::UpToDate: return State::UpToDate;
     case selfupd::State::Available: return State::Available;
     case selfupd::State::Downloading: return State::Downloading;
-    case selfupd::State::Verifying: return State::Downloading;  // header has no Verifying
-    case selfupd::State::Applying: return State::Downloading;   // brief busy state, same fold
+    case selfupd::State::Verifying: return State::Verifying;
+    case selfupd::State::Applying: return State::Applying;
     case selfupd::State::Failed: return State::Failed;
     case selfupd::State::ReadyToApply:
         // The core reports a completed apply as ReadyToApply + applied(); observing it
         // here is what fires the chain-load (§4), once. Before completion this is the
-        // staged-and-validated state the builder renders as "restart to apply".
+        // staged-and-validated state the builder offers as the restart tap.
         ObserveApplied();
         return State::ReadyToApply;
     case selfupd::State::Idle:
@@ -156,8 +156,8 @@ std::string Current() { return SPM_UPD_STR(SPM_BAKED_VERSION); }
 std::string Latest() { return selfupd::status().latest; }
 
 void Install() {
-    // The row tap, dispatched on the CORE state (the header's folded states would lose
-    // the Idle/ReadyToApply distinction this dispatch needs).
+    // The row tap, dispatched on the CORE state (the header folds Idle into Off,
+    // so the dispatch needs the core's Idle/UpToDate/Failed distinction).
     switch (selfupd::status().state) {
     case selfupd::State::Idle:
     case selfupd::State::UpToDate:

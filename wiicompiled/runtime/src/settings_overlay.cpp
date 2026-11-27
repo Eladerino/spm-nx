@@ -4220,7 +4220,9 @@ struct OptRow {
     std::string label;
     std::string value;             // empty: an action row
     std::function<void(int)> step; // -1 / +1 for a value, 0 for confirm
-    const char* help = "";
+    // Owned text, so a builder may compose it per state (the Update row's
+    // help carries the updater state); literals still convert implicitly.
+    std::string help;
     // A section heading (the Controls page's Movement / Actions / System
     // groups): drawn as a title, never selectable. Navigation skips these
     // rows and the draw never puts the selection box on one, so step is
@@ -4663,24 +4665,33 @@ std::vector<OptRow> OptionsRows(int tab) {
 #endif
             using S = Updater::State;
             const S st = Updater::GetState();
-            const std::string value = st == S::Available ? Updater::Latest() + " - download"
-                                    : st == S::ReadyToApply ? Updater::Latest() + " - restart to apply"
-                                    : st == S::Checking ? "Checking..."
-                                    : st == S::Downloading ? "Downloading..."
-                                    : st == S::UpToDate ? "Up to date (" + Updater::Current() + ")"
-                                    : st == S::Failed ? "Couldn't connect - retry"
-                                                      : "Off";
-            rows.push_back({"Update", value, [](int d) {
+            // Button row, not a selector (Brandon, Nov 26): the value stays
+            // empty so the row draws as a pressable plate with no cycling
+            // value (OptRow: empty value = action row); the state lives in
+            // the help text under the card instead. The tap is unchanged.
+            // Verifying/Applying get their own display here (the core's
+            // state_text already returns "Verifying..."/"Applying...");
+            // the Switch glue no longer folds them into Downloading.
+            const std::string updateHelp =
+                st == S::Available ? "Update " + Updater::Latest() + " is ready. Downloads the new version. You choose whether to restart into it right away. Saves and settings are kept."
+              : st == S::ReadyToApply ? "Update " + Updater::Latest() + " is downloaded and ready. Tap to apply the update and restart into the new version now."
+              : st == S::Checking ? "Checking... Looking for a new version."
+              : st == S::Downloading ? "Downloading... Getting the new version."
+              : st == S::Verifying ? "Verifying... Checking the download before it is staged."
+              : st == S::Applying ? "Applying... Swapping in the new version files."
+              : st == S::UpToDate ? "Up to date (" + Updater::Current() + "). Tap Update to check again."
+              : st == S::Failed ? "Couldn't connect - retry. Tap Update to try again."
+                                : "Tap Update to check for a new version.";
+            rows.push_back({"Update", "", [](int d) {
                 if (d == 0) Updater::Install();
-            }, st == S::Available ? "Downloads the new version. You choose whether to restart into it right away. Saves and settings are kept."
-                                  : st == S::ReadyToApply ? "Tap to apply the update and restart into the new version now."
-                                  : "Tap Update to check for a new version."});
+            }, updateHelp});
             // The restart offer (Phase 2): once the download concludes the update is
             // staged and the player chooses. Update (above) accepts: apply and restart
             // into the new version via appletRestartProgram. Later declines: the update
             // stays staged and the offer is made again on the next boot.
             if (st == S::ReadyToApply && !Updater::Applied()) {
-                rows.push_back({"Later", "keep playing", [](int d) {
+                // Button row, like Update above: no cycling value.
+                rows.push_back({"Later", "", [](int d) {
                     if (d == 0) Updater::DeclineRestart();
                 }, "Keeps the update staged. Tap Update later, or on the next boot, to restart into it."});
             }
@@ -5743,7 +5754,7 @@ void DrawOptionsMenu() {
     // one-liner and they rendered at a few points (Brandon, Nov 7). There
     // is no shrunk fallback any more: past six lines the block simply takes
     // the lines it needs at the floor size, and the rows give up the room.
-    const char* help = g_optRow >= 0 && g_optRow < int(rows.size()) ? rows[static_cast<size_t>(g_optRow)].help
+    const std::string help = g_optRow >= 0 && g_optRow < int(rows.size()) ? rows[static_cast<size_t>(g_optRow)].help
                                                                      : "Left and right pick a page.";
     constexpr float kHelpSize = 15.0f, kHelpLineStep = 20.0f;
     const float kHelpMaxW = 2 * hw - 40.0f;  // not constexpr: hw is a runtime value
