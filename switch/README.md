@@ -52,8 +52,9 @@ European disc (R8PP01) does not work with the Switch build yet.
 
    - Open Dolphin. If the game is not in its game list yet, open **Config**, go to the
      **Paths** tab and **Add** the folder your image is in.
-   - Right-click **Super Paper Mario** in the game list, choose **Properties**, then open
-     the **Filesystem** tab.
+   - Right-click **Super Paper Mario** in the game list, choose **Properties**. On the
+     **Info** tab, check the game ID is R8PE01 and the revision is 0 (USA first print).
+     Anything else will not work with the Switch build. Then open the **Filesystem** tab.
    - Right-click the top entry, **Disc**, choose **Extract Entire Disc...**, and pick an
      empty folder.
    - When it finishes, open the `DATA` folder inside the folder you picked, and copy
