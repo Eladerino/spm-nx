@@ -491,7 +491,7 @@ whenever the translated game or the hot runtime code changes, and build `pgo-use
 same tree you trained on whenever you can.
 
 After a full build the script also stages the SD card layout for you: under WSL it lands in the
-Windows profile's `Downloads\spm-nx-sd\switch\spm-nx\` (the NRO plus `dsp_coef.bin`,
+Windows profile's `Switch Ports\SPM\spm-nx-sd\switch\spm-nx\` (the NRO plus `dsp_coef.bin`,
 `cacert.pem`, `wii_bootstrap/`, a `licenses/` folder and `UserData/button_icons/`). Copy
 that staging `switch` folder over the SD card's, **merging**: do not delete the card's
 `spm-nx` folder first, because its `UserData/` (saves, settings, caches) and `game/` are

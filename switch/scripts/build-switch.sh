@@ -13,7 +13,7 @@
 # SDL/ImGui header downloads): the quick check after an upstream merge.
 # Sources are copied to ~/spm-switch first. Output: ~/spm-switch/build/spm-nx.nro
 # After a good build the NRO and its companion files are also copied, laid out like the SD card, to
-# <DIR>/switch/spm-nx/; DIR defaults to Downloads\spm-nx-sd in your Windows profile under WSL.
+# <DIR>/switch/spm-nx/; DIR defaults to Switch Ports\SPM\spm-nx-sd in your Windows profile under WSL.
 # Copy the NRO onto the card from there (plus UserData/button_icons when the icons changed),
 # merging: do not replace the whole spm-nx folder, because the card's UserData also holds
 # saves, settings and caches that the staging folder does not have. --out none skips the copy.
@@ -240,7 +240,7 @@ else
         out=
         if command -v wslpath >/dev/null && command -v cmd.exe >/dev/null; then
             profile=$(cd /mnt/c 2>/dev/null && cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')
-            [[ -n $profile ]] && out=$(wslpath -u "$profile")/Downloads/spm-nx-sd
+            [[ -n $profile ]] && out=$(wslpath -u "$profile")/Switch Ports/SPM/spm-nx-sd
         fi
     fi
     if [[ -n $out && $out != none ]]; then
