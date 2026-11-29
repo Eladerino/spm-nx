@@ -723,6 +723,138 @@ bool MarioHasControl(CpuContext* cpu) {
     return Memory::Read8(mw + 0x34) == 0 && Memory::Read8(mw + 0x35) == 0;
 }
 
+// ---- Francis NPC dump (issue #31) -------------------------------------------------
+// The decisive evidence for the invincible-Francis bug is one frame's NPC state while
+// Mario overlaps a visible Francis in ta4_13. Static analysis narrowed it to two
+// mutually exclusive proximate causes, both reducible to the same flag state
+// (issue31-francis-rediagnosis.md):
+//   (i) frozen: npcHitMain (0x801AA104) bails at its +1092 gate (loc_801AA300) before it
+//       ever reads +1568, when +1092 <= 0.0 -- which the movement update func_801AE5E4
+//       writes as 0.0 exactly when any freeze flag is set -- or the sweep func_801AF0F4
+//       skips the NPC, so +1568 never clears. Entry gates (corrected directions):
+//       (NPC+8)&1 SET; (NPC+8)&0x40000000, (NPC+12)&32, (NPC+1132)&131072 CLEAR
+//       (the freeze bit's only setter is npcMain's pane logic); global (r13-30008) ZERO.
+//   (ii) +1568 == 43: the timed hit-reaction state, set only by func_801CEB4C from the
+//       Mario-overlap workhorse call (npcHitMain line 4025, r7 = 32), duration 1.0 s
+//       for Francis's type 318 (+68 = 1000 ms), cleared by the sweep on t <= 0.0f.
+//   (+1688 == 0.35, via func_801CBF74, is the secondary arm, downstream of the +1092
+//   gate; +1588 is the third arm. npcHitMain's gate order is +1092, then +1588, +1688,
+//   +1568, and the float arms are <= 0.0, not == 0.0.)
+// This step dumps all of it, plus the game's own overlap flag (NPC+748, set by
+// func_801B7454 in move mode 3) and both positions, so one log line decides between
+// (i), (ii) and (+1688) with no further console work. It writes no guest memory;
+// the only guest call is the pure getter marioGetPtr (0x801214EC), the same one
+// MarioHasControl uses. Runs from Tick, on the game thread, after
+// TrackPlace has updated g_place.
+void FrancisDumpStep(CpuContext* cpu, uint32_t presentedFrames) {
+    static uint32_t s_kmrNpc[4] = {};
+    static uint32_t s_kmrCount = 0;
+    static bool s_notFoundLogged = false;
+    static uint32_t s_lastDumpFrame = 0;
+    static uint32_t s_prev1568[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    if (!cpu) return;
+    if (std::strncmp(g_place, "ta4_13", 6) != 0) {
+        // Not in the boss room: drop the cached pointers so a stale NPC address can
+        // never be read after a map change, and re-arm the per-entry one-shot lines.
+        s_kmrCount = 0;
+        s_notFoundLogged = false;
+        s_lastDumpFrame = 0;
+        for (uint32_t i = 0; i < 4; ++i) s_prev1568[i] = 0xFFFFFFFFu;
+        return;
+    }
+    const uint32_t r13 = cpu->gpr[13];
+    if (s_kmrCount == 0) {
+        // Resolve "kmr" the way npcNameToPtr (func_801B5EE4) does, by reading: manager
+        // = *(r13-32120), base = *(manager+8), count = *(manager+4), stride 1864,
+        // name = *(NPC+36), only NPCs with (NPC+8)&1 set. Never call the function:
+        // on a miss it calls __assert2 (npcdrv.c:7055) and kills the session.
+        uint32_t mgr = 0, base = 0, count = 0;
+        if (!Memory::TryRead32(r13 - 32120u, mgr) || !Memory::Contains(mgr, 16) ||
+            !Memory::TryRead32(mgr + 8, base) || !Memory::TryRead32(mgr + 4, count)) return;
+        for (uint32_t i = 0; i < count && i < 512 && s_kmrCount < 4; ++i) {
+            const uint32_t npc = base + i * 1864;
+            if (!Memory::Contains(npc, 40)) continue;
+            if ((Memory::Read32(npc + 8) & 1u) == 0) continue;
+            const uint32_t namePtr = Memory::Read32(npc + 36);
+            if (!namePtr || !Memory::Contains(namePtr, 4)) continue;
+            char name[8] = {};
+            for (int j = 0; j < 7 && Memory::Contains(namePtr + j, 1) &&
+                 (name[j] = char(Memory::Read8(namePtr + j))); ++j) {}
+            if (std::strcmp(name, "kmr") == 0) s_kmrNpc[s_kmrCount++] = npc;
+        }
+        if (s_kmrCount == 0) {
+            if (count > 0 && !s_notFoundLogged) {
+                s_notFoundLogged = true;
+                RT_LOGF(RT_TAG_RUNTIME, "[francis] f=%u map=%s kmr NOT FOUND (npcs=%u)\n",
+                        presentedFrames, g_place, count);
+            }
+            return;
+        }
+        RT_LOGF(RT_TAG_RUNTIME, "[francis] f=%u map=%s kmr resolved n=%u npc0=0x%08X type=%u\n",
+                presentedFrames, g_place, s_kmrCount, s_kmrNpc[0],
+                Memory::Contains(s_kmrNpc[0], 1184) ? Memory::Read32(s_kmrNpc[0] + 1180) : 0u);
+    }
+    // Dump cadence: every 60 presented frames (1/s at 60 fps) plus immediately on any
+    // +1568 change, so the set/clear events land with their exact frame.
+    bool due = (presentedFrames - s_lastDumpFrame) >= 60;
+    uint32_t s1568[4] = {};
+    for (uint32_t i = 0; i < s_kmrCount; ++i) {
+        if (!Memory::Contains(s_kmrNpc[i], 1692)) {
+            s1568[i] = s_prev1568[i];  // unreadable this frame: treat as unchanged
+            continue;
+        }
+        s1568[i] = Memory::Read32(s_kmrNpc[i] + 1568);
+        if (s1568[i] != s_prev1568[i]) due = true;
+    }
+    if (!due) return;
+    s_lastDumpFrame = presentedFrames;
+    uint32_t sysLevel = 0;
+    Memory::TryRead32(r13 - 30008u, sysLevel);
+    const uint32_t mw = CallGuest(cpu, 0x801214EC, 0);  // marioGetPtr
+    float mx = 0, my = 0, mz = 0;
+    if (Memory::Contains(mw, 0x70)) {
+        mx = Memory::ReadFloat32(mw + 0x5C);
+        my = Memory::ReadFloat32(mw + 0x60);
+        mz = Memory::ReadFloat32(mw + 0x64);
+    }
+    for (uint32_t i = 0; i < s_kmrCount; ++i) {
+        const uint32_t npc = s_kmrNpc[i];
+        if (!Memory::Contains(npc, 1692)) continue;
+        s_prev1568[i] = s1568[i];
+        const uint32_t f8 = Memory::Read32(npc + 8);
+        const uint32_t f12 = Memory::Read32(npc + 12);
+        const uint32_t f1132 = Memory::Read32(npc + 1132);
+        const uint32_t mode = Memory::Read32(npc + 760);
+        const float d1092 = Memory::ReadFloat32(npc + 1092);
+        const float s1588 = Memory::ReadFloat32(npc + 1588);
+        const float t1688 = Memory::ReadFloat32(npc + 1688);
+        // Sweep/movement freeze: any CLEAR-required bit set, (NPC+8)&1 clear, or the
+        // system level nonzero. npcHitMain's gate in order: freeze bit, move mode,
+        // +1092, +1588, +1688, +1568 == 43.
+        const bool frozen = ((f8 & 1u) == 0) || (f8 & 0x40000000u) || (f12 & 32u) ||
+                            (f1132 & 131072u) || (sysLevel != 0);
+        const char* hit = "OK";
+        if (f1132 & 131072u) hit = "SKIP-1132";
+        else if (mode == 7 || mode == 6 || mode == 0) hit = "SKIP-MODE";
+        else if (d1092 <= 0.0f) hit = "SKIP-1092";
+        else if (s1588 > 0.0f) hit = "SKIP-1588";
+        else if (t1688 > 0.0f) hit = "SKIP-1688";
+        else if (s1568[i] == 43) hit = "SKIP-43";
+        RT_LOGF(RT_TAG_RUNTIME,
+                "[francis] f=%u map=%s kmr#%u npc=0x%08X type=%u mode=%u ov748=%u "
+                "f8=0x%08X f12=0x%08X f1132=0x%08X sys=%u "
+                "s1568=%u t1572=%.4f e1576=%u d1092=%.6f s1588=%.6f t1688=%.6f "
+                "fpos=%.2f,%.2f,%.2f mpos=%.2f,%.2f,%.2f frozen=%d hit=%s\n",
+                presentedFrames, g_place, i, npc, Memory::Read32(npc + 1180), mode,
+                Memory::Read32(npc + 748), f8, f12, f1132, sysLevel,
+                s1568[i], Memory::ReadFloat32(npc + 1572), Memory::Read32(npc + 1576),
+                d1092, s1588, t1688,
+                Memory::ReadFloat32(npc + 672), Memory::ReadFloat32(npc + 676),
+                Memory::ReadFloat32(npc + 680), mx, my, mz, frozen ? 1 : 0, hit);
+    }
+}
+
+
 // ---- Return to Title hang log (the "rttlog" dk_diag key) ----------------------------
 // ReturnToTitle borrows the game-over path's seqSetSeq(SEQ_TITLE) from live gameplay,
 // and after a direct jump the file select never becomes usable: seq_load sits in stage 0
@@ -907,6 +1039,7 @@ void RttLogStep(CpuContext* cpu, uint32_t frames) {
 
 void Tick(CpuContext* cpu, uint32_t presentedFrames) {
     TrackPlace(cpu, presentedFrames);
+    FrancisDumpStep(cpu, presentedFrames);
     RttLogStep(cpu, presentedFrames);
     Assert57SelfTest(cpu);
     CheatSelfTest(cpu);
