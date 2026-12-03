@@ -905,8 +905,29 @@ void RttLogStep(CpuContext* cpu, uint32_t frames) {
     }
 }
 
+// Issue #31 (Francis, ta4_13): each reveal runs a brother evt that waits LW15 (500 ms, counted in
+// frames off his +1092 step) before clearing the body's no-hit bit, while the parent's wall-clock
+// fade-out + wait + end_evt deletes that brother. Below ~60 fps the parent wins and Francis stays
+// unhittable (the old Dolphin report too). Zero the brother's wait so the bit clears the frame after
+// the fade-in at any frame rate; the parent's pacing is untouched. Guarded on the four exact script
+// words (user_func 80109A38 "wait" with the LW15 argument), so nothing else is ever written.
+static void FrancisRevealFix(uint32_t presentedFrames) {
+    static bool s_logged = false;
+    uint32_t w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+    if (Memory::TryRead32(0x80447050u, w0) && Memory::TryRead32(0x80447054u, w1) &&
+        Memory::TryRead32(0x80447058u, w2) && Memory::TryRead32(0x8044705Cu, w3) &&
+        w0 == 0x0003005Cu && w1 == 0x80109A38u && w2 == 0x80573FD8u && w3 == 0xFE363C8Fu) {
+        Memory::Write32(0x8044705Cu, 0u);
+        if (!s_logged) {
+            s_logged = true;
+            RT_LOGF(RT_TAG_RUNTIME, "[francis-fix] reveal brother wait LW15 -> 0 at 0x8044705C (f=%u)\n", presentedFrames);
+        }
+    }
+}
+
 void Tick(CpuContext* cpu, uint32_t presentedFrames) {
     TrackPlace(cpu, presentedFrames);
+    FrancisRevealFix(presentedFrames);
     RttLogStep(cpu, presentedFrames);
     Assert57SelfTest(cpu);
     CheatSelfTest(cpu);
