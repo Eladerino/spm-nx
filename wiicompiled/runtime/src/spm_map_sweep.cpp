@@ -9,6 +9,7 @@ extern "C" int g_spmSweepDump;
 #include "mod_runtime.h"
 #include "ppc_runtime.h"
 #include "runtime_log.h"
+#include <switch.h>
 
 #include <dolphin/gx/GXAurora.h>
 
@@ -925,8 +926,86 @@ static void FrancisRevealFix(uint32_t presentedFrames) {
     }
 }
 
+// ---- [clocks] clock-regime printer -------------------------------------------------
+// One [clocks] line at boot and whenever the read-back regime changes, read from the
+// hardware via libnx clkrst -- the old pcvGetClockRate IPC only exists on firmware
+// 1.0.0-7.0.1 (pcv.h), while this console runs 23.0.1, so the S1b instrument's
+// clkrst sessions and JSRF's log_clocks are the proven patterns here (S1b printed
+// 47 [clocks] lines on this console; JSRF grades 26/26 uniform stock). Format is
+// the clock-gate grader's contract: "[clocks] cpu %u MHz, gpu %u MHz, mem %u MHz"
+// (clock-grade-draft.py). A module that cannot be read prints 0 in its slot --
+// never a silent gap, and the grader FAILs a 0 as non-stock, which is the correct
+// gate outcome for an unreadable regime. Always on, no new switch (the
+// Francis/dmutex3 precedent). Called from Tick on the game thread; each call
+// opens its own clkrst sessions and closes them (the JSRF pattern), so there is
+// no shared session state. The rates are still read every 60 presented frames
+// (~1/s at 60 fps); only the printing is boot + on-change, so logs stay small.
+static const PcvModuleId kClockModules[3] = {PcvModuleId_CpuBus, PcvModuleId_GPU, PcvModuleId_EMC};
+
+// Lazy clkrst init, shared by the printer and the clock floor: -1 untested, 0
+// unreadable, 1 readable. The bare libnx headers carry no extern "C" guard, so
+// this file includes the <switch.h> umbrella (top of file); never include the bare
+// clkrst/hosversion headers here (the printer build died at the final link on
+// C++-mangled clkrst references before the umbrella include landed).
+static bool ClocksInitOk() {
+    static int s_clocksOk = -1;
+    if (s_clocksOk < 0) {
+        s_clocksOk = (hosversionAtLeast(8, 0, 0) && R_SUCCEEDED(clkrstInitialize())) ? 1 : 0;
+    }
+    return s_clocksOk == 1;
+}
+
+// Reads all three rates in Hz; returns how many were read. A module that cannot
+// be read leaves 0 in its slot.
+static int ClocksReadHz(uint32_t hz[3]) {
+    if (!ClocksInitOk()) return 0;
+    int n = 0;
+    for (int i = 0; i < 3; ++i) {
+        hz[i] = 0;
+        ClkrstSession session;
+        if (R_SUCCEEDED(clkrstOpenSession(&session, kClockModules[i], 3))) {
+            uint32_t rate = 0;
+            if (R_SUCCEEDED(clkrstGetClockRate(&session, &rate))) hz[i] = rate;
+            clkrstCloseSession(&session);
+        }
+        if (hz[i]) ++n;
+    }
+    return n;
+}
+
+void ClocksStep(uint32_t presentedFrames) {
+    static uint32_t s_lastClocksFrame = 0;
+    static bool s_bootChecked = false;
+    const bool bootCheck = !s_bootChecked;
+    if (!bootCheck && presentedFrames - s_lastClocksFrame < 60) return;
+    s_bootChecked = true;
+    s_lastClocksFrame = presentedFrames;
+    if (!ClocksInitOk()) {
+        static bool s_unreadableLogged = false;
+        if (!s_unreadableLogged) {
+            s_unreadableLogged = true;
+            RT_LOGF(RT_TAG_RUNTIME, "[clocks] not readable here\n");
+        }
+        return;
+    }
+    uint32_t hz[3] = {0, 0, 0};
+    ClocksReadHz(hz);
+    static uint32_t s_lastPrinted[3] = {0, 0, 0};
+    static bool s_havePrinted = false;
+    if (bootCheck || !s_havePrinted || hz[0] != s_lastPrinted[0] || hz[1] != s_lastPrinted[1] ||
+        hz[2] != s_lastPrinted[2]) {
+        RT_LOGF(RT_TAG_RUNTIME, "[clocks] cpu %u MHz, gpu %u MHz, mem %u MHz\n",
+                hz[0] / 1000000u, hz[1] / 1000000u, hz[2] / 1000000u);
+        s_lastPrinted[0] = hz[0];
+        s_lastPrinted[1] = hz[1];
+        s_lastPrinted[2] = hz[2];
+        s_havePrinted = true;
+    }
+}
+
 void Tick(CpuContext* cpu, uint32_t presentedFrames) {
     TrackPlace(cpu, presentedFrames);
+    ClocksStep(presentedFrames);
     FrancisRevealFix(presentedFrames);
     RttLogStep(cpu, presentedFrames);
     Assert57SelfTest(cpu);
