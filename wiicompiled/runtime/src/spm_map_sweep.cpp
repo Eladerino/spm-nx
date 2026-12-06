@@ -593,6 +593,13 @@ std::atomic<bool> g_infiniteHp{false}, g_maxCoins{false}, g_infiniteFlip{false},
 // turn their own copy off without turning this one off.
 std::atomic<bool> g_godMode{false};
 
+// "clockfloor" (dk_diag / Diagnostics, default ON in this build): while on, the
+// clock floor (ClocksStep below) raises any handheld rate that reads below
+// stock back to stock. It never lowers a rate and never sets above stock.
+// Kept apart from the [clocks] printer: the readback logs regardless of this
+// key. diag_init forwards the dk_diag value (on or off) at boot.
+std::atomic<bool> g_clockFloor{true};
+
 void SaveAndCheatsStep(CpuContext* cpu) {
     uint32_t seq = 0;
     if (!cpu || !Memory::TryRead32(kNowSeq, seq) || seq != 2) return;
@@ -940,6 +947,11 @@ static void FrancisRevealFix(uint32_t presentedFrames) {
 // opens its own clkrst sessions and closes them (the JSRF pattern), so there is
 // no shared session state. The rates are still read every 60 presented frames
 // (~1/s at 60 fps); only the printing is boot + on-change, so logs stay small.
+// The clock floor shares the read: on the same checks, handheld only, it raises
+// any domain that reads below stock back to exactly stock -- never lowers a
+// rate, never sets above stock, does nothing while docked, and stands down for
+// the boot if something keeps moving a rate back down (see ClocksStep). All
+// floor sets are raise-only-to-stock; there is no restore leg.
 static const PcvModuleId kClockModules[3] = {PcvModuleId_CpuBus, PcvModuleId_GPU, PcvModuleId_EMC};
 
 // Lazy clkrst init, shared by the printer and the clock floor: -1 untested, 0
@@ -973,6 +985,30 @@ static int ClocksReadHz(uint32_t hz[3]) {
     return n;
 }
 
+// Stock floors, in Hz (NOT truncated MHz: stock EMC is 1331.2 MHz, and a set
+// to a non-step rate would read back as a permanent mismatch).
+static const uint32_t kClockFloorHz[3] = {1020000000u, 384000000u, 1331200000u};
+
+// Sets one domain's rate; returns whether the set succeeded. Only ever called
+// with the stock floor rate for a domain that read below it.
+static bool ClocksSetHz(int idx, uint32_t hz) {
+    if (!ClocksInitOk()) return false;
+    ClkrstSession session;
+    if (!R_SUCCEEDED(clkrstOpenSession(&session, kClockModules[idx], 3))) return false;
+    const bool ok = R_SUCCEEDED(clkrstSetClockRate(&session, hz));
+    clkrstCloseSession(&session);
+    return ok;
+}
+
+// Clock floor state (game thread only): ticks of the last 3 apply events
+// (oldest first), the apply-event count, and the tug-of-war stand-down latch.
+// Ticks are armGetSystemTick() values kept at full 64-bit width: a 32-bit
+// store wraps every ~223 s at 19.2 MHz, which could alias a minutes-old
+// apply back into the guard's 60 s window.
+static uint64_t s_floorApplyTick[3] = {0, 0, 0};
+static int s_floorApplyCount = 0;
+static bool s_floorStoodDown = false;
+
 void ClocksStep(uint32_t presentedFrames) {
     static uint32_t s_lastClocksFrame = 0;
     static bool s_bootChecked = false;
@@ -986,10 +1022,56 @@ void ClocksStep(uint32_t presentedFrames) {
             s_unreadableLogged = true;
             RT_LOGF(RT_TAG_RUNTIME, "[clocks] not readable here\n");
         }
+        if (bootCheck) {
+            RT_LOGF(RT_TAG_RUNTIME, "[clockfloor] rates not readable, floor inactive\n");
+        }
         return;
     }
     uint32_t hz[3] = {0, 0, 0};
     ClocksReadHz(hz);
+    // Clock floor: handheld only, per-domain below-floor test, raise-only. A
+    // partial read acts only on domains that read non-zero. An apply event is
+    // one check with at least one domain below floor; a 4th event inside a
+    // rolling 60 s window stands the floor down for the boot (the tug-of-war
+    // guard). After a successful set the local copy is updated to the floor
+    // value so the print block below shows the corrected regime; the next
+    // check's read verifies the set stuck (if it did not, that read is below
+    // floor again and counts toward the guard).
+    if (g_clockFloor.load(std::memory_order_relaxed) && !s_floorStoodDown &&
+        appletGetOperationMode() == AppletOperationMode_Handheld) {
+        static const char* const kClockDomainNames[3] = {"cpu", "gpu", "mem"};
+        bool below[3];
+        bool anyBelow = false;
+        for (int i = 0; i < 3; ++i) {
+            below[i] = hz[i] != 0 && hz[i] < kClockFloorHz[i];
+            anyBelow = anyBelow || below[i];
+        }
+        if (anyBelow) {
+            const uint64_t now = armGetSystemTick();
+            const uint64_t window = armGetSystemTickFreq() * 60;
+            if (s_floorApplyCount >= 3 && now - s_floorApplyTick[0] < window &&
+                now - s_floorApplyTick[1] < window && now - s_floorApplyTick[2] < window) {
+                s_floorStoodDown = true;
+                RT_LOGF(RT_TAG_RUNTIME,
+                        "[clockfloor] tug-of-war: %d applies in 60 s, standing down for this boot\n",
+                        s_floorApplyCount + 1);
+            } else {
+                ++s_floorApplyCount;
+                s_floorApplyTick[0] = s_floorApplyTick[1];
+                s_floorApplyTick[1] = s_floorApplyTick[2];
+                s_floorApplyTick[2] = now;
+                for (int i = 0; i < 3; ++i) {
+                    if (!below[i]) continue;
+                    if (ClocksSetHz(i, kClockFloorHz[i])) {
+                        RT_LOGF(RT_TAG_RUNTIME, "[clockfloor] %s %u -> %u MHz (apply #%d)\n",
+                                kClockDomainNames[i], hz[i] / 1000000u,
+                                kClockFloorHz[i] / 1000000u, s_floorApplyCount);
+                        hz[i] = kClockFloorHz[i];
+                    }
+                }
+            }
+        }
+    }
     static uint32_t s_lastPrinted[3] = {0, 0, 0};
     static bool s_havePrinted = false;
     if (bootCheck || !s_havePrinted || hz[0] != s_lastPrinted[0] || hz[1] != s_lastPrinted[1] ||
@@ -1794,3 +1876,4 @@ extern "C" bool spm_suppress_anim_pose(CpuContext* ctx) {
 }
 
 extern "C" void spm_godmode_set(bool enabled) { SpmMapSweep::g_godMode.store(enabled, std::memory_order_relaxed); }
+extern "C" void spm_clock_floor_set(bool enabled) { SpmMapSweep::g_clockFloor.store(enabled, std::memory_order_relaxed); }
