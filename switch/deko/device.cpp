@@ -57,6 +57,7 @@ extern "C" void spm_hitindexshadow_set(bool enabled);
 // way: diag_init and diag_set forward the "axfxnative" switch to it.
 extern "C" void spm_reverboff_set(bool enabled);  // ax_effects.cpp, the same pattern
 extern "C" void spm_godmode_set(bool enabled);    // spm_map_sweep.cpp, the same pattern
+extern "C" void spm_clock_floor_set(bool enabled);    // spm_map_sweep.cpp, the same pattern
 extern "C" void spm_axfx_native_set(bool enabled);
 // The runtime's GX setter dedup experiment (gx_vertex.cpp), declared here the same way:
 // diag_init and diag_set forward the "gxdedup" switch to it.
@@ -152,6 +153,7 @@ constexpr DiagKey kDiagKeys[] = {
     {"rttlog", &Diag::rttLog},        {"pmsmemo", &Diag::pmsMemo},      {"gxskip", &Diag::gxSkip},
     {"dlprobe", &Diag::dlProbe},      {"gxdedup", &Diag::gxDedup},      {"axfxnative", &Diag::axfxNative},
     {"reverboff", &Diag::reverbOff},  {"godmode", &Diag::godMode},
+    {"clockfloor", &Diag::clockFloor},
     {"dstep", &Diag::dstep},          {"dflushcoal", &Diag::dflushCoal}, {"vcache", &Diag::vcache},
     {"abtoggle", &Diag::abToggle},    {"wiisuppress", &Diag::wiiSuppress}, {"dcnosync", &Diag::dcNoSync},
     {"invtexq", &Diag::invTexQ},       {"kpadnosync", &Diag::kpadNoSync},
@@ -398,6 +400,9 @@ void diag_init() {
     // runtime's own default stays off (other ports never call this), so the boot value is
     // always handed over, on or off.
     spm_pmsmemo_set(g_diag.pmsMemo);
+    // The runtime's clock floor, on unless dk_diag.txt says clockfloor=0, armed the
+    // same way: hand the boot value (on or off) to the runtime unconditionally.
+    spm_clock_floor_set(g_diag.clockFloor);
     // A dkserver=1 in dk_diag.txt starts the debug server (TCP 6543, LAN only, no auth).
     // With the switch off this call returns at once: no socket, no thread.
     spm_debug_server_boot(g_diag.dkServer);
@@ -512,6 +517,7 @@ bool diag_set(const char* key, bool on) {
     else if (!std::strcmp(key, "axfxnative")) spm_axfx_native_set(on);
     else if (!std::strcmp(key, "reverboff")) spm_reverboff_set(on);
     else if (!std::strcmp(key, "godmode")) spm_godmode_set(on);
+    else if (!std::strcmp(key, "clockfloor")) spm_clock_floor_set(on);
     else if (!std::strcmp(key, "gxdedup")) spm_gxdedup_set(on);
     else if (!std::strcmp(key, "hashcheck")) spm_hashcheck_set(on);
     else if (!std::strcmp(key, "applymemo")) spm_applymemo_set(on);
