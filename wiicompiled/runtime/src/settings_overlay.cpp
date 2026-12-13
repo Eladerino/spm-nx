@@ -361,7 +361,7 @@ bool OverlayMenuVisible() {
 }
 bool g_exitPromptOpen = false;
 using Clock = std::chrono::steady_clock;
-// Options menu and fast-forward state (the menu itself is drawn further down, DrawOptionsMenu).
+// Options menu state (the menu itself is drawn further down, DrawOptionsMenu).
 enum : uint32_t {
     kOptLeft = 1, kOptRight = 2, kOptUp = 4, kOptDown = 8, kOptConfirm = 16, kOptBack = 32,
     kOptPrevTab = 64, kOptNextTab = 128
@@ -390,9 +390,7 @@ int g_clearCacheArmTab = -1, g_clearCacheArmRow = -1;
 
 bool OptionsMenuVisible() { return g_optOpen; }
 
-// Fast-forward (held or toggled) and faster menus / loading.
-int g_ffSpeed = RuntimeConfigFile::FastForwardSpeed(3);
-bool g_ffToggleMode = RuntimeConfigFile::FastForwardToggle(false);
+// Faster menus / loading.
 bool g_fasterMenus = RuntimeConfigFile::FasterMenus(true);
 bool g_saveAnywhere = RuntimeConfigFile::SaveAnywhere(true);
 // Options > Cheats (this session only) and Options > Controls captures.
@@ -400,7 +398,6 @@ bool g_cheatHp = false, g_cheatCoins = false;
 bool g_cheatFlip = false, g_cheatTokens = false;
 int g_warpGroup = 0, g_warpRoom = 0;
 int g_optPadCapture = -1;            // controller row waiting for a button, or -1
-std::atomic<bool> g_ffKeyHeld{false}, g_ffPadHeld{false}, g_ffToggled{false};
 uint32_t g_appliedSpeed = 1;
 void RequestOptionsToggle();
 bool g_rumbleEnabled = RuntimeConfigFile::RumbleEnabled(true);
@@ -1028,7 +1025,7 @@ std::string GamepadSlotCellText(int style, int action, const std::string& name,
 // or a PADEncodeAxisButton axis), through SDL's own name tables, with a
 // direction suffix for the stick axes. Empty when the input is outside the
 // bindable set: the stick clicks never bind (elsewhere in this file the
-// right click is fast-forward and the left click switches character);
+// right click cycles the Pixl and the left click switches character);
 // CompleteRebind spends them as the capture's own gestures instead, the
 // right click cancelling and the left click restoring the slot's default.
 std::string GamepadCaptureName(uint32_t value) {
@@ -3126,21 +3123,20 @@ void HandleEvents(const AuroraEvent* events) noexcept {
 #endif
             ApplyInputBlockState();
         }
-        // Fast-forward: F on the keyboard, a right stick click on a controller; the Guide button opens Options.
-        if (!g_rebind.active && ev->sdl.type == SDL_EVENT_KEY_DOWN && ev->sdl.key.scancode == SDL_SCANCODE_F) {
-            if (!ev->sdl.key.repeat) g_ffToggled = !g_ffToggled.load();
-            g_ffKeyHeld = true;
-        }
-        if (ev->sdl.type == SDL_EVENT_KEY_UP && ev->sdl.key.scancode == SDL_SCANCODE_F) g_ffKeyHeld = false;
-        if (ev->sdl.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev->sdl.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
-            const bool down = ev->sdl.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
-            if (ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
-                if (down) g_ffToggled = !g_ffToggled.load();
-                g_ffPadHeld = down;
-            } else if (down && ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+        // The stick clicks cycle without a menu: left the character, right the Pixl.
+        // The Guide button opens Options (no Switch button maps to it; held Minus is
+        // the console's way in). While a binding capture is up the clicks are the
+        // capture's own gestures (CompleteRebind), and while Options is open the
+        // game is frozen, so neither cycle may fire then.
+        if (ev->sdl.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !g_rebind.active) {
+            const bool cyclesFree = !g_optOpen && g_optPadCapture < 0 && g_optGamepadCapture < 0 &&
+                                    Keybinds::Capturing() < 0 && !controller_mapping_wizard::IsActive();
+            if (ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
                 RequestOptionsToggle();
-            } else if (down && ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK && !g_optOpen && g_optPadCapture < 0) {
+            } else if (cyclesFree && ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK) {
                 SpmMapSweep::CycleCharacter();  // issue #46: swap character without a menu
+            } else if (cyclesFree && ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
+                SpmMapSweep::CyclePixl();
             }
         }
         if (ev->sdl.type == SDL_EVENT_KEY_DOWN && !ev->sdl.key.repeat && ev->sdl.key.scancode == SDL_SCANCODE_V &&
@@ -4124,15 +4120,9 @@ void SetFrameInterpolationMode(int mode) {
 
 void UpdateGameSpeed() {
     uint32_t speed = 1;
-    if (!g_optOpen && !StartupScreenVisible()) {
-        static const bool testFf = std::getenv("SPM_TEST_FASTFORWARD") != nullptr;  // hidden test runs: always on
-        const bool ff = testFf || (g_ffToggleMode ? g_ffToggled.load() : (g_ffKeyHeld.load() || g_ffPadHeld.load()));
-        if (ff) {
-            speed = static_cast<uint32_t>(g_ffSpeed);
-        } else if (g_fasterMenus) {
-            const int seq = SpmMapSweep::Seq();
-            if (seq == 3 || seq == 5 || SpmMapSweep::PauseMenuOpen()) speed = 2;  // map changes, file load, pause menu
-        }
+    if (!g_optOpen && !StartupScreenVisible() && g_fasterMenus) {
+        const int seq = SpmMapSweep::Seq();
+        if (seq == 3 || seq == 5 || SpmMapSweep::PauseMenuOpen()) speed = 2;  // map changes, file load, pause menu
     }
     if (speed == g_appliedSpeed) return;
     // Faster than the display: presents must not wait for it, and interpolated frames would only slow it down.
@@ -4206,7 +4196,6 @@ void SetOptionsOpen(bool open) {
     if (open) {
         g_optOpenedAt = Clock::now();
         g_optRow = 0;
-        g_ffToggled = false;
     }
     SpmMapSweep::SetGamePaused(open);
 }
@@ -4510,10 +4499,6 @@ void SetGxWorkerMode(int mode) {
 // when their own rows change them.
 void ResetAllSettings() {
     // Game.
-    g_ffSpeed = 3;
-    RuntimeConfigFile::SetFastForwardSpeed(g_ffSpeed);
-    g_ffToggleMode = false;
-    RuntimeConfigFile::SetFastForwardToggle(false);
     g_fasterMenus = true;
     RuntimeConfigFile::SetFasterMenus(true);
     g_saveAnywhere = true;
@@ -4605,18 +4590,7 @@ std::vector<OptRow> OptionsRows(int tab) {
     if (tab == 0) {
 #if defined(__SWITCH__)
         rows.push_back(SectionHeading("Speed"));
-        const char* ffButtonHelp = "Click the right stick.";
-#else
-        const char* ffButtonHelp = "Keyboard: F.  Controller: click the right stick.";
 #endif
-        rows.push_back({"Fast-forward speed", std::to_string(g_ffSpeed) + "x", [](int d) {
-            g_ffSpeed = d == 0 ? (g_ffSpeed >= 8 ? 2 : g_ffSpeed + 1) : std::clamp(g_ffSpeed + d, 2, 8);
-            RuntimeConfigFile::SetFastForwardSpeed(g_ffSpeed);
-        }, "How fast the game runs while fast-forward is on."});
-        rows.push_back({"Fast-forward button", g_ffToggleMode ? "Press to toggle" : "Hold", [](int) {
-            g_ffToggleMode = !g_ffToggleMode;
-            RuntimeConfigFile::SetFastForwardToggle(g_ffToggleMode);
-        }, ffButtonHelp});
         rows.push_back({"Faster menus and loading", OnOff(g_fasterMenus), [](int) {
             g_fasterMenus = !g_fasterMenus;
             RuntimeConfigFile::SetFasterMenus(g_fasterMenus);

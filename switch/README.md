@@ -114,14 +114,20 @@ mapping keeps the same jobs on the Switch buttons:
 | R or ZR | Shake (hold), or shake the controller itself |
 | + | + |
 | -, L or ZL | - |
+| Left stick click (L3) | Switch character |
+| Right stick click (R3) | Switch Pixl |
 
-Two of those deserve a line each:
+Three of those deserve a line each:
 
 - **Shake:** hold R or ZR. The game receives repeated shake flicks for as long as you hold the
   button, which is what charging (for example a Thunder Rage) and breaking free use.
 - **Tippi's pointer:** push the right stick to raise the pointer and aim with it; press X while
   it is up to use it (the Flip / Use Tippi button, WPAD A, with the default bindings). Centre
   the stick and the pointer goes away again after a couple of seconds.
+- **The stick clicks** cycle without opening a menu: L3 moves to the next character you have,
+  R3 to the next Pixl. Both only work in a room, while you are in control: not in the pause
+  menu, a cutscene or dialogue, and not while the Options menu is open. There is no
+  fast-forward; faster menus and loading is still an Options > Game setting.
 
 ## Settings
 

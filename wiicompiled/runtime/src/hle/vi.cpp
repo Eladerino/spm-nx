@@ -475,7 +475,7 @@ void WriteGuestStateLocked() {
     }
 }
 
-// Fast-forward: the game's clock runs this many times faster (1 = normal).
+// The game's clock runs this many times faster (1 = normal): faster menus and loading.
 std::atomic<uint32_t> g_viSpeed{1};
 
 // The interval to the next retrace: the display lock's while V-Sync holds one (NTSC only).

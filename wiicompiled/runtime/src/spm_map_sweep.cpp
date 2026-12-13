@@ -2,6 +2,7 @@ extern "C" unsigned g_spmAudit[8];
 extern "C" unsigned g_spmGameClear;
 extern "C" int g_spmSweepDump;
 #include "spm_map_sweep.h"
+#include "spm_quick_cycle.h"
 #include <aurora/aurora.h>
 #include "spm_prepare_graphics.h"
 #include "abi_bridge.h"
@@ -1299,20 +1300,123 @@ void SwitchCharacter(int index) {
         RT_LOGF(RT_TAG_RUNTIME, "cheat: switched to character %d (now %d)\n", index, int8_t(Memory::Read8(mw + 0x38)));
     });
 }
+// ---- Quick character / Pixl cycles (the stick clicks, and V for the character) ----
+// Both run as jobs, so the game is in a map (RunJobs wants the sequence at 2 now and
+// next), and both refuse while the game's pause menu is up or Mario is not the
+// player's to move (MarioHasControl: no event, message or menu owns him, which is
+// the cutscene and dialogue test the port already had). The choice itself is pure
+// logic over the pouch slots (spm_quick_cycle.h): a slot is selectable, selected,
+// then the item id, and only a selectable slot may be cycled to, as in the game's
+// own menus. One log line per press, success or refusal, so a hardware run can tell
+// a dead button from a refused one.
+static bool QuickCycleRefused(CpuContext* cpu, const char* what) {
+    if (PauseMenuOpen()) {
+        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] %s refused: pause menu open\n", what);
+        return true;
+    }
+    if (!MarioHasControl(cpu)) {
+        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] %s refused: Mario not in the player's control\n", what);
+        return true;
+    }
+    return false;
+}
+static void ReadPouchSlots(uint32_t pouch, uint32_t base, SpmQuickCycle::PouchSlot* slots, int count) {
+    for (int i = 0; i < count; ++i) {
+        slots[i].selectable = Memory::Read8(pouch + base + 4 * i) != 0;
+        slots[i].id = int16_t(Memory::Read16(pouch + base + 4 * i + 2));
+    }
+}
 void CycleCharacter() {
+    if (Seq() != 2) {  // not queued for a later map: a press at the title is a no-op
+        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] character refused: not in a map (seq %d)\n", Seq());
+        return;
+    }
     Enqueue([](CpuContext* cpu) {
+        if (QuickCycleRefused(cpu, "character")) return;
         const uint32_t mw = CallGuest(cpu, 0x801214EC, 0);                                      // marioGetPtr
         const uint32_t pouch = CallGuest(cpu, 0x8014B594, 0);                                   // pouchGetPtr
         if (!Memory::Contains(mw, 0x40) || !Memory::Contains(pouch, 0xC4)) return;
         const int current = int8_t(Memory::Read8(mw + 0x38));
-        for (int step = 1; step < 4; ++step) {  // the next character the player has (pouch character slots, +0xB4)
-            const int next = (current + step) % 4;
-            if (int16_t(Memory::Read16(pouch + 0xB4 + 4 * next + 2)) == 216 + next) {
-                CallGuest(cpu, 0x80146A7C, uint32_t(next));                                    // marioChangeCharacter
-                return;
-            }
+        SpmQuickCycle::PouchSlot slots[4];
+        ReadPouchSlots(pouch, 0xB4, slots, 4);
+        const int next = SpmQuickCycle::NextCharacterIndex(slots, 4, current);
+        if (next < 0) {
+            RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] character refused: no other selectable character (current %d)\n", current);
+            return;
         }
+        CallGuest(cpu, 0x80146A7C, uint32_t(next));        // marioChangeCharacter, as the character menu does
+        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] character %d -> %d\n", current, next);
     });
+}
+// The Pixl cycle follows the game's own menu seam, in its order. The Pixl tab
+// (initPixlTab and its confirm) lists the non-empty slots, refuses a slot that is
+// not selectable, then clears every listed slot's selected byte and sets the chosen
+// one: pouchSetPixlSelected is the game's own call for exactly those bytes.
+// pausewinUpdate remembers pouchGetCurPixl() when the menu opens, and on the way out,
+// if it changed, polls animGroupBaseAsync on the new Pixl's item-data anim name until
+// it answers, then calls marioChangePixl(old, new), whose motion hides the old fairy
+// and rebuilds the fairies from the pouch's selected Pixl. The one difference here is
+// that the anim poll runs before the pouch changes, on the same id-derived name: the
+// menu can leave the pouch ahead of the motion because the game is paused, gameplay
+// cannot. A press whose anim never answers, or whose world moves on while it loads
+// (pause, cutscene, another Pixl), is dropped whole, pouch untouched.
+static std::atomic<bool> g_pixlCyclePending{false};
+static void PixlCycleStep(CpuContext* cpu, Clock::time_point deadline, int oldId, int newId) {
+    const auto done = [] { g_pixlCyclePending = false; };
+    if (QuickCycleRefused(cpu, "pixl")) return done();
+    const uint32_t pouch = CallGuest(cpu, 0x8014B594, 0);                                       // pouchGetPtr
+    if (!Memory::Contains(pouch, 0x104)) return done();
+    SpmQuickCycle::PouchSlot slots[16];
+    ReadPouchSlots(pouch, 0xC4, slots, 16);
+    const int current = int(CallGuest(cpu, 0x8014E828, 0));                                     // pouchGetCurPixl
+    if (newId == 0) {
+        oldId = current;
+        if (oldId == SpmQuickCycle::kTippiId) {
+            RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: Tippi is the selected slot\n");
+            return done();
+        }
+        newId = SpmQuickCycle::NextPixlId(slots, 16, oldId);
+        if (newId == 0) {
+            RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: fewer than two selectable Pixls (current %d)\n", oldId);
+            return done();
+        }
+    } else if (current != oldId || SpmQuickCycle::NextPixlId(slots, 16, oldId) != newId) {
+        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: the pouch changed while %d loaded\n", newId);
+        return done();
+    }
+    const uint32_t item = 0x803B6978 + 44 * uint32_t(newId);                                    // itemDataTable entry
+    const uint32_t animName = Memory::Contains(item, 44) ? Memory::Read32(item + 8) : 0;
+    if (animName == 0) {
+        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: no item data for %d\n", newId);
+        return done();
+    }
+    CpuContext call = *cpu;
+    call.gpr[3] = animName;
+    call.gpr[4] = 2;
+    call.gpr[5] = 0;
+    InvokeIndirectCpu(0x8004C400, &call);                                                       // animGroupBaseAsync
+    if (call.gpr[3] == 0) {
+        if (Clock::now() >= deadline) {
+            RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: anim for %d never loaded\n", newId);
+            return done();
+        }
+        Enqueue([deadline, oldId, newId](CpuContext* next) { PixlCycleStep(next, deadline, oldId, newId); });
+        return;
+    }
+    CallGuest(cpu, 0x8014E914, uint32_t(newId));                                                 // pouchSetPixlSelected
+    CallGuest(cpu, 0x80147324, uint32_t(oldId), uint32_t(newId));                                // marioChangePixl(old, new)
+    RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl %d -> %d (pouch now %d)\n", oldId, newId,
+            int(CallGuest(cpu, 0x8014E828, 0)));
+    done();
+}
+void CyclePixl() {
+    if (Seq() != 2) {
+        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: not in a map (seq %d)\n", Seq());
+        return;
+    }
+    if (g_pixlCyclePending.exchange(true)) return;  // one press loading at a time
+    const Clock::time_point deadline = Clock::now() + std::chrono::seconds(5);
+    Enqueue([deadline](CpuContext* cpu) { PixlCycleStep(cpu, deadline, 0, 0); });
 }
 void AddItemRange(int first, int last) {
     Enqueue([=](CpuContext* cpu) {

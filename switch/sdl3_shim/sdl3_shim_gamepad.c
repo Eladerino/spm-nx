@@ -1,8 +1,8 @@
 // SDL 3 gamepads for the Switch shim, over libnx HID, with HD rumble. The console's main
 // controller (handheld Joy-Cons or player 1: a Pro Controller or paired
 // Joy-Cons) is one SDL gamepad, instance 1. The event pump samples it on the
-// thread that polls events; the getters read that sample, so any thread may
-// call them.
+// thread that polls events, queues a button down or up event per change in
+// the sample, and the getters read that sample, so any thread may call them.
 //
 // Buttons map by position, the SDL convention: south is SDL "south" whatever
 // letter is printed on it, so Switch B is "south", A is "east", Y is "west" and
@@ -16,6 +16,7 @@
 #include <switch.h>
 
 #include "sdl3_shim.h"
+#include "sdl3_shim_button_edges.h"
 
 #define INSTANCE_ID 1
 #define SWITCH_PAD_VENDOR_ID 0x057e
@@ -158,12 +159,12 @@ static void send_rumble(float low, float high) {
 
 // The settings menu opens on F10, a key the console does not have, so a long
 // press of Minus stands in for it (the gesture SwitchWaker uses for its own
-// menu). A short press must stay the game's Minus, and this shim only ever
-// publishes button samples, so a press is held back until it proves short or
-// long: released under the threshold, it is published as a brief press of its
-// own; still down at the threshold, the F10 key events are queued instead and
-// the press is swallowed for as long as it lasts. Holding Minus again closes
-// the menu, because the queued key toggles it.
+// menu). A short press must stay the game's Minus, so a press is held back
+// until it proves short or long: released under the threshold, it is published
+// as a brief press of its own (and the button events below see that same brief
+// BACK press); still down at the threshold, the F10 key events are queued
+// instead and the press is swallowed for as long as it lasts, events and all.
+// Holding Minus again closes the menu, because the queued key toggles it.
 #define MINUS_MENU_HOLD_MS 500
 #define MINUS_TAP_MS 50
 
@@ -219,6 +220,35 @@ static u64 minus_menu_filter(u64 buttons) {
 // tracks its own selection, so the pump publishes the pad as sampled. The
 // runtime blocks the guest while the menu is open (ApplyInputBlockState).
 
+// Button down and up events, from the same published sample the getters read
+// (so the synthetic Minus tap and the debug server's presses count, and a
+// swallowed held Minus does not). Only the buttons in kButtons exist as SDL
+// buttons: ZL and ZR are the trigger axes, and no Switch button is Guide.
+// The edge state itself is in sdl3_shim_button_edges.h: the first sample
+// after a controller appears sends nothing, and a disconnect releases
+// whatever was held. At most one event per button per pump, against a
+// 256-deep queue the consumer drains every poll.
+static Sdl3ShimButtonEdges g_button_edges;
+
+static void queue_button_events(u64 published, bool connected) {
+    uint64_t effective = 0;
+    const uint64_t changed = sdl3_shim_button_edges_update(&g_button_edges, published, connected, &effective);
+    for (size_t i = 0; i < sizeof kButtons / sizeof kButtons[0]; ++i) {
+        if ((changed & kButtons[i].mask) == 0)
+            continue;
+        const bool down = (effective & kButtons[i].mask) != 0;
+        SDL_Event event;
+        memset(&event, 0, sizeof event);
+        event.type = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+        event.gbutton.type = event.type;
+        event.gbutton.timestamp = SDL_GetTicks() * 1000000ULL;
+        event.gbutton.which = INSTANCE_ID;
+        event.gbutton.button = (Uint8)kButtons[i].button;
+        event.gbutton.down = down;
+        sdl3_shim_queue_event(&event);
+    }
+}
+
 void sdl3_shim_gamepad_pump(void) {
     if (!g_initialized)
         return;
@@ -243,6 +273,7 @@ void sdl3_shim_gamepad_pump(void) {
         g_sticks[1].x = sticks[2], g_sticks[1].y = sticks[3];
     }
     g_buttons = minus_menu_filter(buttons);
+    const u64 published = g_buttons;
     // Motion, beside the buttons it belongs with: the newest state of the first
     // connected sensor (hidGetSixAxisSensorStates returns newest first, so one
     // state is the latest). A sensor whose sampling number stops advancing goes
@@ -271,9 +302,16 @@ void sdl3_shim_gamepad_pump(void) {
         s_attached = attached;
         fprintf(stderr, "[switch] controller %s (handheld or player 1)\n", attached ? "connected" : "not connected");
     }
-    if (connected != g_connected) {
-        g_connected = connected;
-        queue_device_event(connected ? SDL_EVENT_GAMEPAD_ADDED : SDL_EVENT_GAMEPAD_REMOVED);
+    // Added before any button event, removed after the disconnect's ups.
+    const bool was_connected = g_connected;
+    if (connected && !was_connected) {
+        g_connected = true;
+        queue_device_event(SDL_EVENT_GAMEPAD_ADDED);
+    }
+    queue_button_events(published, connected);
+    if (!connected && was_connected) {
+        g_connected = false;
+        queue_device_event(SDL_EVENT_GAMEPAD_REMOVED);
     }
 }
 

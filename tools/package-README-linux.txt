@@ -15,8 +15,7 @@ Save anywhere: Options > Game > Save game saves to the file you are playing, rig
 
 Switch character: press V on the keyboard or click the left stick on a controller.
 
-Fast-forward: hold F on the keyboard, or click the right stick on a controller (Options > Game sets the speed,
-or makes it a toggle).
+Switch Pixl: click the right stick on a controller to cycle to the next Pixl you have.
 
 Cheats: Options > Cheats has them all built in: infinite HP, 999 coins, infinite 3D time, 9999 arcade tokens,
 score, attack and max HP boosts, any item or dish, all catch cards and maps, every character and Pixl, switching

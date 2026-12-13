@@ -1,6 +1,7 @@
 // SDL 3 events for the Switch shim: a bounded queue, event watches, user
 // event registration, and a pump that turns libnx applet and controller state
-// into the SDL events Aurora handles (quit, gamepad added/removed).
+// into the SDL events Aurora handles (quit, gamepad added/removed, button
+// down/up).
 #include <SDL3/SDL.h>
 #include <string.h>
 #include <switch.h>
