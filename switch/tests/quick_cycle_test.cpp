@@ -1,9 +1,12 @@
 // Host test for the quick character / Pixl choice logic and the SDL shim's
 // button edge detection. No guest, no libnx: both headers are pure.
 //   c++ -std=c++17 -Wall -Wextra switch/tests/quick_cycle_test.cpp -o /tmp/quick-cycle-test
+#include <cmath>
 #include <cstdio>
+#include <initializer_list>
 
 #include "../../wiicompiled/runtime/include/spm_quick_cycle.h"
+#include "../../wiicompiled/runtime/include/spm_radial.h"
 #include "../sdl3_shim/sdl3_shim_button_edges.h"
 
 namespace {
@@ -71,6 +74,69 @@ int main() {
           "edges reconnect primes again");
     Check(sdl3_shim_button_edges_update(&edges, 0, true, &effective) == 0x8 && effective == 0,
           "edges release after reconnect");
+
+    // Radial revalidation helpers.
+    Check(SpmQuickCycle::PixlSelectable(pixls, 16, 224), "radial pixl selectable");
+    Check(!SpmQuickCycle::PixlSelectable(pixls, 16, 223), "radial pixl not selectable");
+    Check(!SpmQuickCycle::PixlSelectable(pixls, 16, 220), "radial Tippi never");
+    Check(!SpmQuickCycle::PixlSelectable(pixls, 16, 0), "radial pixl none");
+    Check(SpmQuickCycle::CharacterSelectable(chars, 4, 3), "radial hero selectable");
+    Check(!SpmQuickCycle::CharacterSelectable(chars, 4, 2), "radial hero not selectable");
+    Check(!SpmQuickCycle::CharacterSelectable(wrong, 4, 1), "radial hero wrong slot");
+
+    // Radial geometry: entry 0 at the top, clockwise, deadzone inside.
+    Check(SpmRadial::IndexForStick(4, 0.0f, -1.0f) == 0, "radial top");
+    Check(SpmRadial::IndexForStick(4, 1.0f, 0.0f) == 1, "radial right");
+    Check(SpmRadial::IndexForStick(4, 0.0f, 1.0f) == 2, "radial bottom");
+    Check(SpmRadial::IndexForStick(4, -1.0f, 0.0f) == 3, "radial left");
+    Check(SpmRadial::IndexForStick(4, 0.2f, -0.2f) == -1, "radial deadzone");
+    Check(SpmRadial::IndexForStick(0, 1.0f, 0.0f) == -1, "radial no entries");
+    for (int count : {2, 3, 4, 11, 13, 16}) {
+        for (int i = 0; i < count; ++i) {
+            const float a = 6.283185307f * float(i) / float(count);
+            Check(SpmRadial::IndexForStick(count, std::sin(a), -std::cos(a)) == i,
+                  "radial every disc centre aims at itself");
+        }
+    }
+    // Just either side of the boundary between disc 0 and disc 1 of 13.
+    {
+        const float half = 3.141592654f / 13.0f;
+        Check(SpmRadial::IndexForStick(13, std::sin(half - 0.01f), -std::cos(half - 0.01f)) == 0,
+              "radial boundary low side");
+        Check(SpmRadial::IndexForStick(13, std::sin(half + 0.01f), -std::cos(half + 0.01f)) == 1,
+              "radial boundary high side");
+    }
+
+    // Recentring: a click while moving preselects nothing.
+    SpmRadial::Selector sel;
+    sel.Open(4, 2, 1000);
+    Check(sel.open && sel.highlighted == 2, "radial opens on current");
+    Check(!sel.Aim(1.0f, 0.0f, 1100) && sel.highlighted == 2, "radial held stick ignored");
+    Check(!sel.Aim(0.3f, 0.0f, 1200) && !sel.stickArmed, "radial near centre is not centred");
+    Check(!sel.Aim(0.0f, 0.0f, 1300) && sel.stickArmed, "radial recentre arms");
+    Check(sel.Aim(1.0f, 0.0f, 1400) && sel.highlighted == 1, "radial aim after recentre");
+    Check(!sel.Aim(0.0f, 0.0f, 1500) && sel.highlighted == 1, "radial centred stick keeps highlight");
+
+    // D-pad steps wrap both ways; timeout is inactivity, not age.
+    sel.Step(-1, 2000);
+    Check(sel.highlighted == 0, "radial step back");
+    sel.Step(-1, 2100);
+    Check(sel.highlighted == 3, "radial step wraps back");
+    sel.Step(1, 2200);
+    Check(sel.highlighted == 0, "radial step wraps forward");
+    Check(!sel.TimedOut(2200 + SpmRadial::kTimeoutMs - 1), "radial not timed out yet");
+    Check(sel.TimedOut(2200 + SpmRadial::kTimeoutMs), "radial timed out");
+    sel.Aim(1.0f, 0.0f, 5000);
+    Check(!sel.TimedOut(5000 + SpmRadial::kTimeoutMs - 1), "radial aim resets timeout");
+
+    // Cancel and confirm close exactly once.
+    sel.Cancel();
+    Check(!sel.open && sel.Confirm() == -1 && !sel.TimedOut(999999), "radial cancel");
+    sel.Open(13, 12, 0);
+    sel.Step(1, 10);
+    Check(sel.Confirm() == 0 && !sel.open && sel.Confirm() == -1, "radial confirm once");
+    sel.Open(4, 99, 0);
+    Check(sel.highlighted == 0, "radial bad current falls to first");
 
     if (failures != 0) {
         std::printf("%d failure(s)\n", failures);

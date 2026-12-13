@@ -64,6 +64,7 @@ extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
 #include "spm_map_sweep.h"
+#include "spm_radial.h"
 #include "spm_prepare_graphics.h"
 #include "updater.h"
 #include "mod_install.h"
@@ -393,6 +394,7 @@ bool OptionsMenuVisible() { return g_optOpen; }
 // Faster menus / loading.
 bool g_fasterMenus = RuntimeConfigFile::FasterMenus(true);
 bool g_saveAnywhere = RuntimeConfigFile::SaveAnywhere(true);
+bool g_stickClickRadial = RuntimeConfigFile::StickClickRadial(false);  // Cycle until the radial is proven
 // Options > Cheats (this session only) and Options > Controls captures.
 bool g_cheatHp = false, g_cheatCoins = false;
 bool g_cheatFlip = false, g_cheatTokens = false;
@@ -3029,6 +3031,242 @@ void PersistDisplayModeIfChanged() {
     RuntimeConfigFile::SetDisplayMode(std::string(kDisplayModeConfigNames[static_cast<size_t>(active)]));
 }
 
+// ---- The L3/R3 radial ----------------------------------------------------------
+// The stick clicks' other mode (Options > Game > Stick clicks; Cycle stays the
+// default until this is hardware-proven). A click asks the game thread for a
+// guarded snapshot (SpmMapSweep::RequestRadialSnapshot: in a map, no pause
+// menu, Mario in the player's control, the world not already frozen), and only
+// a snapshot that comes back opens the ring: a refused press shows nothing and
+// logs its reason. While the ring is up the world is frozen the Options way
+// (SetGamePaused, guest system level 2), guest input is blocked and every held
+// button stays suppressed until let go, and Options cannot open over it, so the
+// one saved freeze level is never shared. The same stick aims, but only after
+// it has recentred once, so clicking while moving preselects nothing; the
+// D-pad steps, A chooses, B, the same click, eight idle seconds, leaving the
+// map or losing the pad backs out. Confirming unfreezes FIRST and only then
+// queues the exact change, which revalidates in live gameplay: the change
+// never runs while the world is frozen, and the job queue is FIFO, so the
+// unfreeze job is ahead of it even in the same frame. Labels on paper discs,
+// in the runtime game font where the disc provides it: no shipped art, and
+// icons wait for the logging-only instrument in spm_map_sweep.cpp to prove
+// where the game's own pictures live.
+void ApplyInputBlockState();
+std::atomic<bool> g_radialOpen{false};  // read by the input filter on the game thread
+bool g_radialPending = false, g_radialPendingPixl = false;
+SDL_JoystickID g_radialPad = 0;
+Clock::time_point g_radialPendingSince{}, g_radialOpenedAt{};
+SpmMapSweep::RadialSnapshot g_radial;
+SpmRadial::Selector g_radialSel;
+
+int64_t RadialNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+const char* RadialWhat(bool pixl) { return pixl ? "pixl" : "character"; }
+std::string RadialEntryName(const SpmMapSweep::RadialEntry& entry, bool pixl) {
+    for (const DebugItemName& item : kDebugItems)
+        if (item.id == entry.itemId) return DebugName(item);
+    char fallback[32];
+    std::snprintf(fallback, sizeof fallback, "%s %d", pixl ? "Pixl" : "Character", entry.itemId);
+    return fallback;
+}
+void EndRadial() {
+    g_radialOpen = false;
+    g_radialSel.Cancel();
+    SpmMapSweep::SetGamePaused(false);
+    ApplyInputBlockState();
+}
+void CancelRadial(const char* why) {
+    if (!g_radialOpen) return;
+    RT_LOGF(RT_TAG_RUNTIME, "[radial] %s cancelled: %s (highlighted %d, current %d)\n", RadialWhat(g_radial.pixl), why,
+            g_radial.entries[g_radialSel.highlighted].value, g_radial.current);
+    EndRadial();
+}
+void ConfirmRadial() {
+    if (!g_radialOpen) return;
+    const SpmMapSweep::RadialSnapshot snapshot = g_radial;
+    const int index = g_radialSel.Confirm();
+    if (index < 0 || index >= snapshot.count) {
+        EndRadial();
+        return;
+    }
+    const int value = snapshot.entries[index].value;
+    RT_LOGF(RT_TAG_RUNTIME, "[radial] %s confirmed: %d (current %d), unfreezing before the change\n",
+            RadialWhat(snapshot.pixl), value, snapshot.current);
+    EndRadial();  // the unfreeze job goes in first, always
+    if (value == snapshot.current) {
+        RT_LOGF(RT_TAG_RUNTIME, "[radial] %s %d already in use, no change queued\n", RadialWhat(snapshot.pixl), value);
+    } else if (snapshot.pixl) {
+        SpmMapSweep::SelectPixl(value);
+    } else {
+        SpmMapSweep::SelectCharacter(value);
+    }
+}
+void BeginRadial(bool pixl, SDL_JoystickID pad) {
+    if (g_radialOpen || g_radialPending) return;
+    if (SpmPrepareGraphics::GetStatus().running) {
+        RT_LOGF(RT_TAG_RUNTIME, "[radial] %s refused: Prepare graphics is running\n", RadialWhat(pixl));
+        return;
+    }
+    if (!SpmMapSweep::RequestRadialSnapshot(pixl)) return;
+    g_radialPending = true;
+    g_radialPendingPixl = pixl;
+    g_radialPad = pad;
+    g_radialPendingSince = Clock::now();
+}
+void UpdateRadial() {
+    if (g_radialPending) {
+        if (g_optOpen) {  // Options won the frame: the ring never stacks on it
+            SpmMapSweep::CancelRadialSnapshot();
+            g_radialPending = false;
+            RT_LOGF(RT_TAG_RUNTIME, "[radial] %s cancelled: Options opened first\n", RadialWhat(g_radialPendingPixl));
+            return;
+        }
+        SpmMapSweep::RadialSnapshot snapshot;
+        const int taken = SpmMapSweep::TakeRadialSnapshot(snapshot);
+        if (taken == 0) {
+            if (Clock::now() - g_radialPendingSince >= std::chrono::milliseconds(2500)) {
+                SpmMapSweep::CancelRadialSnapshot();
+                g_radialPending = false;
+                RT_LOGF(RT_TAG_RUNTIME, "[radial] %s cancelled: the snapshot never came back\n",
+                        RadialWhat(g_radialPendingPixl));
+            }
+            return;
+        }
+        g_radialPending = false;
+        if (taken < 0) return;  // refused on the game thread, with its log line there
+        g_radial = snapshot;
+        int current = 0;
+        for (int i = 0; i < g_radial.count; ++i)
+            if (g_radial.entries[i].value == g_radial.current) current = i;
+        g_radialSel.Open(g_radial.count, current, RadialNowMs());
+        g_radialOpen = true;
+        g_radialOpenedAt = Clock::now();
+        SpmMapSweep::SetGamePaused(true);
+        ApplyInputBlockState();
+        RT_LOGF(RT_TAG_RUNTIME, "[radial] %s open: %d selectable, current %d, highlighted %d\n",
+                RadialWhat(g_radial.pixl), g_radial.count, g_radial.current,
+                g_radial.entries[g_radialSel.highlighted].value);
+        return;
+    }
+    if (!g_radialOpen) return;
+    if (SpmMapSweep::Seq() != 2) {
+        CancelRadial("left the map");
+        return;
+    }
+    if (g_radialSel.TimedOut(RadialNowMs())) {
+        CancelRadial("timeout");
+        return;
+    }
+    SDL_Gamepad* pad = SDL_GetGamepadFromID(g_radialPad);
+    if (pad == nullptr) pad = SDL_OpenGamepad(g_radialPad);
+    if (pad == nullptr) return;  // a real disconnect arrives as its own event
+    const auto axis = [&](SDL_GamepadAxis which) {
+        return std::clamp(float(SDL_GetGamepadAxis(pad, which)) / 32767.0f, -1.0f, 1.0f);
+    };
+    if (g_radial.pixl) {
+        g_radialSel.Aim(axis(SDL_GAMEPAD_AXIS_RIGHTX), axis(SDL_GAMEPAD_AXIS_RIGHTY), RadialNowMs());
+    } else {
+        g_radialSel.Aim(axis(SDL_GAMEPAD_AXIS_LEFTX), axis(SDL_GAMEPAD_AXIS_LEFTY), RadialNowMs());
+    }
+}
+// A gamepad button while a radial stands. True when the radial owns the press,
+// which while it is open is every press: Guide and the other click included.
+// A and B are the printed buttons: on the Switch shim A is EAST and B SOUTH;
+// elsewhere SDL's positional A/B are SOUTH and EAST.
+bool RadialButton(int button, SDL_JoystickID which) {
+#if defined(__SWITCH__)
+    constexpr int kConfirm = SDL_GAMEPAD_BUTTON_EAST, kBack = SDL_GAMEPAD_BUTTON_SOUTH;
+#else
+    constexpr int kConfirm = SDL_GAMEPAD_BUTTON_SOUTH, kBack = SDL_GAMEPAD_BUTTON_EAST;
+#endif
+    const int click = (g_radialPending ? g_radialPendingPixl : g_radial.pixl) ? SDL_GAMEPAD_BUTTON_RIGHT_STICK
+                                                                              : SDL_GAMEPAD_BUTTON_LEFT_STICK;
+    if (g_radialPending) {
+        if (which == g_radialPad && button == click) {
+            SpmMapSweep::CancelRadialSnapshot();
+            g_radialPending = false;
+            RT_LOGF(RT_TAG_RUNTIME, "[radial] %s cancelled: same click before it opened\n",
+                    RadialWhat(g_radialPendingPixl));
+        }
+        return button == SDL_GAMEPAD_BUTTON_LEFT_STICK || button == SDL_GAMEPAD_BUTTON_RIGHT_STICK;
+    }
+    if (!g_radialOpen) return false;
+    if (which != g_radialPad) return true;
+    if (button == click) {
+        CancelRadial("same click");
+    } else if (button == kConfirm) {
+        ConfirmRadial();
+    } else if (button == kBack) {
+        CancelRadial("B");
+    } else if (button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
+        g_radialSel.Step(1, RadialNowMs());
+    } else if (button == SDL_GAMEPAD_BUTTON_DPAD_LEFT || button == SDL_GAMEPAD_BUTTON_DPAD_UP) {
+        g_radialSel.Step(-1, RadialNowMs());
+    }
+    return true;
+}
+void DrawRadial() {
+    if (!g_radialOpen) return;
+    static const std::shared_ptr<GameLayout::Font> font = GameLayout::LoadFont("papermarioset_US.bfn");
+    const bool gameFont = GameLayout::FontReady(font.get());
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImDrawList* list = ImGui::GetForegroundDrawList();
+    const GameLayout::View view = GameLayout::GameView();
+    const float k = view.scale;
+    const float t = std::chrono::duration<float>(Clock::now() - g_radialOpenedAt).count();
+    const float pop = std::min(1.0f, t * 6.0f);
+    auto S = [&](float x, float y) { return ImVec2(view.centerX + x * k, view.centerY - y * k); };
+    auto Txt = [&](const std::string& s, float x, float y, float size, uint32_t rgba) {
+        if (!gameFont) {
+            const ImU32 col = IM_COL32(rgba >> 24, (rgba >> 16) & 255, (rgba >> 8) & 255, rgba & 255);
+            const float px = size * k * 0.9f;
+            const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(px, FLT_MAX, 0.0f, s.c_str());
+            const ImVec2 p = S(x, y);
+            list->AddText(ImGui::GetFont(), px, ImVec2(p.x - sz.x * 0.5f, p.y - sz.y * 0.5f), col, s.c_str());
+            return;
+        }
+        GameLayout::DrawText(list, view, *font, GameLayout::Utf16(s), x, y, size, rgba, rgba, 1.0f, 1, 1);
+    };
+    auto Fit = [&](const std::string& text, float size, float maxW) {
+        const float w = gameFont ? GameLayout::MeasureText(*font, GameLayout::Utf16(text), size)
+                                 : ImGui::GetFont()->CalcTextSizeA(size * k * 0.9f, FLT_MAX, 0.0f, text.c_str()).x / k;
+        return w > maxW && w > 0.0f ? size * maxW / w : size;
+    };
+    list->AddRectFilled(viewport->Pos, ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y),
+                        IM_COL32(10, 16, 40, 150));
+    const int count = g_radial.count;
+    const float ring = (count <= 4 ? 142.0f : 158.0f) * (0.88f + 0.12f * pop);
+    const float disc = count <= 4 ? 46.0f : count <= 8 ? 38.0f : 31.0f;
+    // The ring the discs sit on, a paper circle behind them.
+    list->AddCircle(S(0.0f, 0.0f), ring * k, IM_COL32(255, 252, 240, 120), 64, 3.0f * k);
+    for (int i = 0; i < count; ++i) {
+        const float a = 6.283185307f * float(i) / float(count);
+        const float x = std::sin(a) * ring, y = std::cos(a) * ring;
+        const bool sel = i == g_radialSel.highlighted;
+        const bool current = g_radial.entries[i].value == g_radial.current;
+        const float r = disc * (sel ? 1.12f : 1.0f);
+        list->AddCircleFilled(S(x + 4.0f, y - 4.0f), r * k, IM_COL32(0, 0, 0, 90), 40);
+        list->AddCircleFilled(S(x, y), r * k,
+                              sel ? IM_COL32(254, 230, 133, 255)
+                                  : current ? IM_COL32(214, 230, 246, 255) : IM_COL32(255, 252, 240, 255),
+                              40);
+        list->AddCircle(S(x, y), r * k, sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255), 40,
+                        (sel ? 5.0f : 3.0f) * k);
+        const std::string name = RadialEntryName(g_radial.entries[i], g_radial.pixl);
+        Txt(name, x, y, Fit(name, count <= 4 ? 19.0f : 15.0f, r * 1.7f), 0x18120CFFu);
+        if (current)  // the one in use, under its name
+            list->AddCircleFilled(S(x, y - r * 0.58f), 4.0f * k, IM_COL32(220, 60, 40, 255), 16);
+    }
+    // The centre: what the ring is for, and the highlighted name at reading size.
+    list->AddCircleFilled(S(4.0f, -4.0f), 70.0f * k, IM_COL32(0, 0, 0, 90), 48);
+    list->AddCircleFilled(S(0.0f, 0.0f), 70.0f * k, IM_COL32(255, 252, 240, 255), 48);
+    list->AddCircle(S(0.0f, 0.0f), 70.0f * k, IM_COL32(24, 18, 12, 255), 48, 4.0f * k);
+    Txt(g_radial.pixl ? "Pixl" : "Character", 0.0f, 30.0f, 16.0f, 0x6A5A48FFu);
+    const std::string name = RadialEntryName(g_radial.entries[g_radialSel.highlighted], g_radial.pixl);
+    Txt(name, 0.0f, -2.0f, Fit(name, 27.0f, 124.0f), 0x18120CFFu);
+    Txt("A choose    B back", 0.0f, -34.0f, 13.0f, 0x6A5A48FFu);
+}
+
 void ApplyInputBlockState() {
     // The startup cover is NOT in this list on purpose. It stays up for the whole logo
     // sequence (sequence 0), and that sequence skips its long stages on a button press:
@@ -3037,7 +3275,7 @@ void ApplyInputBlockState() {
     // no press could ever shorten the roughly 33 s wait. The cover owns no input; its
     // dismiss press is the same press the game is waiting for.
     const bool blocked = controller_mapping_wizard::IsActive() || g_rebind.active ||
-                         g_exitPromptOpen || OverlayMenuVisible() || g_optOpen;
+                         g_exitPromptOpen || OverlayMenuVisible() || g_optOpen || g_radialOpen.load();
     PADBlockInput(blocked);
     InputBindings::SetInputBlocked(blocked);
 }
@@ -3094,6 +3332,13 @@ void HandleEvents(const AuroraEvent* events) noexcept {
             continue;
         }
         controller_mapping_wizard::HandleSdlEvent(ev->sdl);
+        if (ev->sdl.type == SDL_EVENT_GAMEPAD_REMOVED && ev->sdl.gdevice.which == g_radialPad) {
+            if (g_radialPending) {
+                SpmMapSweep::CancelRadialSnapshot();
+                g_radialPending = false;
+            }
+            CancelRadial("controller disconnected");
+        }
         if (g_rebind.active && (IsToggleKey(ev->sdl, SDL_SCANCODE_BACKSPACE) ||
                                 IsToggleKey(ev->sdl, SDL_SCANCODE_DELETE))) {
             CompleteRebind(g_rebind.kind == RebindKind::Controller ? PAD_NATIVE_BUTTON_DISABLED
@@ -3128,19 +3373,29 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         // the console's way in). While a binding capture is up the clicks are the
         // capture's own gestures (CompleteRebind), and while Options is open the
         // game is frozen, so neither cycle may fire then.
-        if (ev->sdl.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !g_rebind.active) {
-            const bool cyclesFree = !g_optOpen && g_optPadCapture < 0 && g_optGamepadCapture < 0 &&
-                                    Keybinds::Capturing() < 0 && !controller_mapping_wizard::IsActive();
+        if (ev->sdl.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !g_rebind.active &&
+            !RadialButton(ev->sdl.gbutton.button, ev->sdl.gbutton.which)) {
+            const bool cyclesFree = !g_optOpen && !g_exitPromptOpen && g_optPadCapture < 0 &&
+                                    g_optGamepadCapture < 0 && Keybinds::Capturing() < 0 &&
+                                    !controller_mapping_wizard::IsActive();
             if (ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
                 RequestOptionsToggle();
             } else if (cyclesFree && ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK) {
-                SpmMapSweep::CycleCharacter();  // issue #46: swap character without a menu
+                if (g_stickClickRadial) {
+                    BeginRadial(false, ev->sdl.gbutton.which);
+                } else {
+                    SpmMapSweep::CycleCharacter();  // issue #46: swap character without a menu
+                }
             } else if (cyclesFree && ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
-                SpmMapSweep::CyclePixl();
+                if (g_stickClickRadial) {
+                    BeginRadial(true, ev->sdl.gbutton.which);
+                } else {
+                    SpmMapSweep::CyclePixl();
+                }
             }
         }
         if (ev->sdl.type == SDL_EVENT_KEY_DOWN && !ev->sdl.key.repeat && ev->sdl.key.scancode == SDL_SCANCODE_V &&
-            !g_rebind.active && Keybinds::Capturing() < 0 && !g_optOpen) {
+            !g_rebind.active && Keybinds::Capturing() < 0 && !g_optOpen && !g_radialOpen && !g_radialPending) {
             SpmMapSweep::CycleCharacter();
         }
         if (!g_rebind.active && g_muteHotkey != PAD_KEY_INVALID &&
@@ -4120,7 +4375,7 @@ void SetFrameInterpolationMode(int mode) {
 
 void UpdateGameSpeed() {
     uint32_t speed = 1;
-    if (!g_optOpen && !StartupScreenVisible() && g_fasterMenus) {
+    if (!g_optOpen && !g_radialOpen && !StartupScreenVisible() && g_fasterMenus) {
         const int seq = SpmMapSweep::Seq();
         if (seq == 3 || seq == 5 || SpmMapSweep::PauseMenuOpen()) speed = 2;  // map changes, file load, pause menu
     }
@@ -4185,7 +4440,7 @@ bool OptionsCapturing() {
 }
 
 void SetOptionsOpen(bool open) {
-    if (open == g_optOpen) return;
+    if (open == g_optOpen || (open && g_radialOpen)) return;  // one freeze, one menu
     g_optOpen = open;
     g_optLastToggle = Clock::now();
     g_optQuitPrompt = false;
@@ -4201,7 +4456,9 @@ void SetOptionsOpen(bool open) {
 }
 
 void RequestOptionsToggle() {
-    if (StartupScreenVisible() || Clock::now() - g_optLastToggle < std::chrono::milliseconds(250)) return;
+    if (StartupScreenVisible() || g_radialOpen || g_radialPending ||
+        Clock::now() - g_optLastToggle < std::chrono::milliseconds(250))
+        return;
     g_optToggleRequest = true;
 }
 
@@ -4503,6 +4760,8 @@ void ResetAllSettings() {
     RuntimeConfigFile::SetFasterMenus(true);
     g_saveAnywhere = true;
     RuntimeConfigFile::SetSaveAnywhere(true);
+    g_stickClickRadial = false;
+    RuntimeConfigFile::SetStickClickRadial(false);
 #if SPM_REGION_PAL
     RuntimeConfigFile::SetLanguage("en");
 #endif
@@ -4608,6 +4867,14 @@ std::vector<OptRow> OptionsRows(int tab) {
                 if (d == 0 && SpmMapSweep::SaveStatus() != 1) SpmMapSweep::SaveGame();
             }, "Saves to the file you are playing, like a Save Block. Loading it puts you right here."});
         }
+#if defined(__SWITCH__)
+        rows.push_back(SectionHeading("Quick swap"));
+#endif
+        rows.push_back({"Stick clicks", g_stickClickRadial ? "Radial" : "Cycle", [](int) {
+            g_stickClickRadial = !g_stickClickRadial;
+            RuntimeConfigFile::SetStickClickRadial(g_stickClickRadial);
+        }, "Cycle: L3 and R3 move to the next character or Pixl. Radial: they open a ring and the game "
+           "waits while you pick with the same stick or the D-pad. A chooses, B backs out."});
 #if defined(__SWITCH__)
         // The rows from here on (language, updates, Prepare graphics, return
         // to title) sit under one System heading; which of them exist
@@ -5922,6 +6189,11 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
     s_prevShoulders = shoulders;
     // Buttons that closed the menu stay away from the game until they are let go.
     g_optSuppress &= hold;
+    if (g_radialOpen) {  // the ring owns the pad: nothing reaches the game, held buttons stay suppressed after it
+        g_optSuppress |= hold;
+        sample.hold &= ~g_optSuppress;
+        return;
+    }
     if (pressed & kHome) {  // the game's own HOME Menu never opens: Options takes its place
         RequestOptionsToggle();
         g_optSuppress |= kHome;
@@ -5992,6 +6264,7 @@ void Draw() noexcept {
     RebindSelfTest();
     if (g_optToggleRequest.exchange(false)) SetOptionsOpen(!g_optOpen);
     if (g_optOpen) HandleOptionsInput();
+    UpdateRadial();
     UpdateGameSpeed();
     DrawFpsOverlay();
     DrawDebugHud();
@@ -6001,6 +6274,7 @@ void Draw() noexcept {
     controller_mapping_wizard::Draw();
     ApplyInputBlockState();
     DrawControlsPanel();
+    DrawRadial();
     DrawOptionsMenu();
     DrawUpdateNotice();
     DrawPrepareGraphicsNotice();

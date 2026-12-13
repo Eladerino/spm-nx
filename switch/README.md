@@ -124,9 +124,12 @@ Three of those deserve a line each:
 - **Tippi's pointer:** push the right stick to raise the pointer and aim with it; press X while
   it is up to use it (the Flip / Use Tippi button, WPAD A, with the default bindings). Centre
   the stick and the pointer goes away again after a couple of seconds.
-- **The stick clicks** cycle without opening a menu: L3 moves to the next character you have,
-  R3 to the next Pixl. Both only work in a room, while you are in control: not in the pause
-  menu, a cutscene or dialogue, and not while the Options menu is open. There is no
+- **The stick clicks** swap without the game's menu: L3 is the character, R3 the Pixl.
+  Options > Game > Stick clicks picks how. Cycle, the default, moves to the next one you
+  have. Radial opens a ring of everyone selectable and the game waits while you pick with
+  the same stick or the D-pad; A chooses, and B, the same click again, or a few idle
+  seconds backs out. Both modes only work in a room, while you are in control: not in the
+  pause menu, a cutscene or dialogue, and not while the Options menu is open. There is no
   fast-forward; faster menus and loading is still an Options > Game setting.
 
 ## Settings

@@ -108,6 +108,7 @@ struct RuntimeUserConfig {
     std::optional<int32_t> muteHotkey;
     std::optional<bool> fasterMenus;          // [game] faster_menus: menus, saves and loads run faster
     std::optional<bool> saveAnywhere;         // [game] save_anywhere: Options > Game has "Save game"
+    std::optional<bool> stickClickRadial;     // [game] stick_click_radial: L3/R3 open a radial instead of cycling
     std::optional<bool> checkUpdates;         // [game] check_updates: look for a new release at start
     std::map<std::string, std::string> controllerExpressions;
     // NSMBW: [keyboard] action = "comma-separated SDL scancode names" (keybinds.h).
@@ -547,6 +548,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     // preserves the lines, so an old Config.toml needs no migration.
     config.fasterMenus = FindConfigValue<bool>(document, "game", "faster_menus");
     config.saveAnywhere = FindConfigValue<bool>(document, "game", "save_anywhere");
+    config.stickClickRadial = FindConfigValue<bool>(document, "game", "stick_click_radial");
     config.checkUpdates = FindConfigValue<bool>(document, "game", "check_updates");
 
     if (const auto* section = document.contains("controller") ? &document.at("controller") : nullptr;
@@ -1055,6 +1057,15 @@ inline bool SaveAnywhere(bool fallback = true) {
 inline bool SetSaveAnywhere(bool value) {
     Mutable().saveAnywhere = value;
     return WriteSetting("game", "save_anywhere", value ? "true" : "false");
+}
+
+inline bool StickClickRadial(bool fallback = false) {
+    return Get().stickClickRadial.value_or(fallback);
+}
+
+inline bool SetStickClickRadial(bool value) {
+    Mutable().stickClickRadial = value;
+    return WriteSetting("game", "stick_click_radial", value ? "true" : "false");
 }
 
 inline bool FasterMenus(bool fallback = true) {

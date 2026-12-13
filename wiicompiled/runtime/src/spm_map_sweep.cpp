@@ -732,6 +732,60 @@ bool MarioHasControl(CpuContext* cpu) {
     return Memory::Read8(mw + 0x34) == 0 && Memory::Read8(mw + 0x35) == 0;
 }
 
+// ---- Radial icon instrument (logging only) ------------------------------------
+// The radial ships labels: whether the game's pause tabs draw heroes and Pixls
+// from a TPL icon set or from live anim poses is not desk-proven, and guessing
+// indices would put the wrong art (or a crash) in the menu. This logs the
+// evidence a hardware run needs to settle it, and nothing else: on every pause
+// menu open and close, and on every radial snapshot, whether pausewinGetTpl
+// answers, the TPL header (magic, image count, table offset), how many table
+// entries are non-empty and the first and last such index, and for a radial
+// snapshot how many of its entries carry an item-data anim name. Pointers and
+// counts only: no art, no table contents, no guest writes. The getter is the
+// game's own (pausewin work + 8) and is only called once the work struct is
+// known readable, so a null work pointer is a log line, never a guest read
+// through it. The table is walked only behind the TPL magic, a sane count and
+// a contains check over the whole table.
+static void RadialIconLog(CpuContext* cpu, const char* context, int animNames, int animTotal) {
+    uint32_t wp = 0;
+    Memory::TryRead32(kPauseWinWp, wp);
+    if (!wp || !Memory::Contains(wp, 12)) {
+        RT_LOGF(RT_TAG_RUNTIME, "[radial-icons] %s pausewin %08X unreadable, anim names %d/%d\n", context, wp,
+                animNames, animTotal);
+        return;
+    }
+    const uint32_t flags = Memory::Read32(wp);
+    const uint32_t tpl = CallGuest(cpu, 0x801832D8, 0);  // pausewinGetTpl
+    if (!tpl || !Memory::Contains(tpl, 12)) {
+        RT_LOGF(RT_TAG_RUNTIME, "[radial-icons] %s pausewin %08X flags %08X tpl %08X absent, anim names %d/%d\n",
+                context, wp, flags, tpl, animNames, animTotal);
+        return;
+    }
+    const uint32_t magic = Memory::Read32(tpl), images = Memory::Read32(tpl + 4), table = Memory::Read32(tpl + 8);
+    int nonempty = 0, first = -1, last = -1;
+    if (magic == 0x0020AF30u && images <= 1024 && table < 0x1000000u &&
+        Memory::Contains(tpl + table, size_t(images) * 8)) {
+        for (uint32_t i = 0; i < images; ++i) {
+            if (Memory::Read32(tpl + table + i * 8) == 0) continue;  // the entry's image offset
+            ++nonempty;
+            if (first < 0) first = int(i);
+            last = int(i);
+        }
+    }
+    RT_LOGF(RT_TAG_RUNTIME,
+            "[radial-icons] %s pausewin %08X flags %08X tpl %08X magic %08X images %u table %u nonempty %d first %d "
+            "last %d, anim names %d/%d\n",
+            context, wp, flags, tpl, magic, images, table, nonempty, first, last, animNames, animTotal);
+}
+static void RadialIconStep(CpuContext* cpu) {
+    if (!cpu || Seq() != 2) return;
+    static bool s_pauseWasOpen = false;
+    const bool open = PauseMenuOpen();
+    if (open == s_pauseWasOpen) return;
+    s_pauseWasOpen = open;
+    RadialIconLog(cpu, open ? "pause-open" : "pause-close", 0, 0);
+}
+
 // ---- Return to Title hang log (the "rttlog" dk_diag key) ----------------------------
 // ReturnToTitle borrows the game-over path's seqSetSeq(SEQ_TITLE) from live gameplay,
 // and after a direct jump the file select never becomes usable: seq_load sits in stage 0
@@ -1134,6 +1188,7 @@ void Tick(CpuContext* cpu, uint32_t presentedFrames) {
             }
         }
     }
+    RadialIconStep(cpu);
     ServiceWarp(cpu);
     static Sweep sweep;
     sweep.Tick(cpu, presentedFrames);
@@ -1309,13 +1364,23 @@ void SwitchCharacter(int index) {
 // then the item id, and only a selectable slot may be cycled to, as in the game's
 // own menus. One log line per press, success or refusal, so a hardware run can tell
 // a dead button from a refused one.
-static bool QuickCycleRefused(CpuContext* cpu, const char* what) {
+static bool QuickCycleRefused(CpuContext* cpu, const char* what, const char* tag = "[quickcycle]") {
     if (PauseMenuOpen()) {
-        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] %s refused: pause menu open\n", what);
+        RT_LOGF(RT_TAG_RUNTIME, "%s %s refused: pause menu open\n", tag, what);
         return true;
     }
     if (!MarioHasControl(cpu)) {
-        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] %s refused: Mario not in the player's control\n", what);
+        RT_LOGF(RT_TAG_RUNTIME, "%s %s refused: Mario not in the player's control\n", tag, what);
+        return true;
+    }
+    // Level 2 is a stopped world (an item-get, or a port menu's own freeze):
+    // a cycle must not fire into it, a radial must not open over it (the
+    // freeze keeps one saved level, so menus never stack), and a radial
+    // confirm, which unfreezes before it queues the change, must find the
+    // world running again by the time its job runs.
+    const int level = int(CallGuest(cpu, 0x801A7A4C, 0));  // spmarioGetSystemLevel
+    if (level >= 2) {
+        RT_LOGF(RT_TAG_RUNTIME, "%s %s refused: the world is frozen (system level %d)\n", tag, what, level);
         return true;
     }
     return false;
@@ -1326,27 +1391,60 @@ static void ReadPouchSlots(uint32_t pouch, uint32_t base, SpmQuickCycle::PouchSl
         slots[i].id = int16_t(Memory::Read16(pouch + base + 4 * i + 2));
     }
 }
-void CycleCharacter() {
-    if (Seq() != 2) {  // not queued for a later map: a press at the title is a no-op
-        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] character refused: not in a map (seq %d)\n", Seq());
+// One hero change in live gameplay: chosen -1 cycles to the next selectable
+// character, 0..3 is the radial's exact pick, revalidated here because the
+// snapshot it came from is already a menu visit old.
+static void CharacterStep(CpuContext* cpu, int chosen, const char* tag) {
+    if (QuickCycleRefused(cpu, "character", tag)) return;
+    const uint32_t mw = CallGuest(cpu, 0x801214EC, 0);                                      // marioGetPtr
+    const uint32_t pouch = CallGuest(cpu, 0x8014B594, 0);                                   // pouchGetPtr
+    if (!Memory::Contains(mw, 0x40) || !Memory::Contains(pouch, 0xC4)) {
+        RT_LOGF(RT_TAG_RUNTIME, "%s character refused: Mario or the pouch is unreadable\n", tag);
         return;
     }
-    Enqueue([](CpuContext* cpu) {
-        if (QuickCycleRefused(cpu, "character")) return;
-        const uint32_t mw = CallGuest(cpu, 0x801214EC, 0);                                      // marioGetPtr
-        const uint32_t pouch = CallGuest(cpu, 0x8014B594, 0);                                   // pouchGetPtr
-        if (!Memory::Contains(mw, 0x40) || !Memory::Contains(pouch, 0xC4)) return;
-        const int current = int8_t(Memory::Read8(mw + 0x38));
-        SpmQuickCycle::PouchSlot slots[4];
-        ReadPouchSlots(pouch, 0xB4, slots, 4);
-        const int next = SpmQuickCycle::NextCharacterIndex(slots, 4, current);
+    const int current = int8_t(Memory::Read8(mw + 0x38));
+    SpmQuickCycle::PouchSlot slots[4];
+    ReadPouchSlots(pouch, 0xB4, slots, 4);
+    int next = chosen;
+    if (next < 0) {
+        next = SpmQuickCycle::NextCharacterIndex(slots, 4, current);
         if (next < 0) {
-            RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] character refused: no other selectable character (current %d)\n", current);
+            RT_LOGF(RT_TAG_RUNTIME, "%s character refused: no other selectable character (current %d)\n", tag, current);
             return;
         }
-        CallGuest(cpu, 0x80146A7C, uint32_t(next));        // marioChangeCharacter, as the character menu does
-        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] character %d -> %d\n", current, next);
+    } else if (!SpmQuickCycle::CharacterSelectable(slots, 4, next)) {
+        RT_LOGF(RT_TAG_RUNTIME, "%s character refused: %d is not selectable any more (current %d)\n", tag, next, current);
+        return;
+    } else if (next == current) {
+        RT_LOGF(RT_TAG_RUNTIME, "%s character %d already in play, no change\n", tag, current);
+        return;
+    }
+    CallGuest(cpu, 0x80146A7C, uint32_t(next));        // marioChangeCharacter, as the character menu does
+    RT_LOGF(RT_TAG_RUNTIME, "%s character %d -> %d\n", tag, current, next);
+}
+static void QueueCharacter(int chosen, const char* tag) {
+    if (Seq() != 2) {  // not queued for a later map: a press at the title is a no-op
+        RT_LOGF(RT_TAG_RUNTIME, "%s character refused: not in a map (seq %d)\n", tag, Seq());
+        return;
+    }
+    // Jobs only run in a map and otherwise wait, so a press whose map goes
+    // away under it carries a deadline instead of firing in a later room.
+    const Clock::time_point deadline = Clock::now() + std::chrono::seconds(5);
+    Enqueue([chosen, tag, deadline](CpuContext* cpu) {
+        if (Clock::now() >= deadline) {
+            RT_LOGF(RT_TAG_RUNTIME, "%s character refused: the press went stale\n", tag);
+            return;
+        }
+        CharacterStep(cpu, chosen, tag);
     });
+}
+void CycleCharacter() { QueueCharacter(-1, "[quickcycle]"); }
+void SelectCharacter(int index) {
+    if (index < 0 || index > 3) {
+        RT_LOGF(RT_TAG_RUNTIME, "[radial] character refused: %d is not a character\n", index);
+        return;
+    }
+    QueueCharacter(index, "[radial]");
 }
 // The Pixl cycle follows the game's own menu seam, in its order. The Pixl tab
 // (initPixlTab and its confirm) lists the non-empty slots, refuses a slot that is
@@ -1361,33 +1459,63 @@ void CycleCharacter() {
 // cannot. A press whose anim never answers, or whose world moves on while it loads
 // (pause, cutscene, another Pixl), is dropped whole, pouch untouched.
 static std::atomic<bool> g_pixlCyclePending{false};
-static void PixlCycleStep(CpuContext* cpu, Clock::time_point deadline, int oldId, int newId) {
+// exact is the radial's pick (newId chosen up front, oldId -1 until the first
+// step reads the pouch); otherwise newId 0 means cycle to the next. Either
+// way the seam, the deadline and the drop-whole refusals are the cycle's own:
+// while the anim loads the pouch must stay exactly as the first step found it,
+// which for an exact pick is the chosen Pixl still selectable.
+static void PixlCycleStep(CpuContext* cpu, Clock::time_point deadline, int oldId, int newId, bool exact) {
+    const char* tag = exact ? "[radial]" : "[quickcycle]";
     const auto done = [] { g_pixlCyclePending = false; };
-    if (QuickCycleRefused(cpu, "pixl")) return done();
+    if (Clock::now() >= deadline) {
+        RT_LOGF(RT_TAG_RUNTIME, "%s pixl refused: %s\n", tag,
+                newId == 0 ? "the press went stale" : "the anim never loaded in time");
+        return done();
+    }
+    if (QuickCycleRefused(cpu, "pixl", tag)) return done();
     const uint32_t pouch = CallGuest(cpu, 0x8014B594, 0);                                       // pouchGetPtr
-    if (!Memory::Contains(pouch, 0x104)) return done();
+    if (!Memory::Contains(pouch, 0x104)) {
+        RT_LOGF(RT_TAG_RUNTIME, "%s pixl refused: the pouch is unreadable\n", tag);
+        return done();
+    }
     SpmQuickCycle::PouchSlot slots[16];
     ReadPouchSlots(pouch, 0xC4, slots, 16);
     const int current = int(CallGuest(cpu, 0x8014E828, 0));                                     // pouchGetCurPixl
     if (newId == 0) {
         oldId = current;
         if (oldId == SpmQuickCycle::kTippiId) {
-            RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: Tippi is the selected slot\n");
+            RT_LOGF(RT_TAG_RUNTIME, "%s pixl refused: Tippi is the selected slot\n", tag);
             return done();
         }
         newId = SpmQuickCycle::NextPixlId(slots, 16, oldId);
         if (newId == 0) {
-            RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: fewer than two selectable Pixls (current %d)\n", oldId);
+            RT_LOGF(RT_TAG_RUNTIME, "%s pixl refused: fewer than two selectable Pixls (current %d)\n", tag, oldId);
             return done();
         }
-    } else if (current != oldId || SpmQuickCycle::NextPixlId(slots, 16, oldId) != newId) {
-        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: the pouch changed while %d loaded\n", newId);
+    } else if (oldId < 0) {  // the radial's first step, back in live gameplay
+        oldId = current;
+        if (oldId == SpmQuickCycle::kTippiId) {
+            RT_LOGF(RT_TAG_RUNTIME, "%s pixl refused: Tippi is the selected slot\n", tag);
+            return done();
+        }
+        if (!SpmQuickCycle::PixlSelectable(slots, 16, newId)) {
+            RT_LOGF(RT_TAG_RUNTIME, "%s pixl refused: %d is not selectable any more (current %d)\n", tag, newId, oldId);
+            return done();
+        }
+        if (newId == oldId) {
+            RT_LOGF(RT_TAG_RUNTIME, "%s pixl %d already in use, no change\n", tag, oldId);
+            return done();
+        }
+    } else if (current != oldId ||
+               (exact ? !SpmQuickCycle::PixlSelectable(slots, 16, newId)
+                      : SpmQuickCycle::NextPixlId(slots, 16, oldId) != newId)) {
+        RT_LOGF(RT_TAG_RUNTIME, "%s pixl refused: the pouch changed while %d loaded\n", tag, newId);
         return done();
     }
     const uint32_t item = 0x803B6978 + 44 * uint32_t(newId);                                    // itemDataTable entry
     const uint32_t animName = Memory::Contains(item, 44) ? Memory::Read32(item + 8) : 0;
     if (animName == 0) {
-        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: no item data for %d\n", newId);
+        RT_LOGF(RT_TAG_RUNTIME, "%s pixl refused: no item data for %d\n", tag, newId);
         return done();
     }
     CpuContext call = *cpu;
@@ -1396,27 +1524,138 @@ static void PixlCycleStep(CpuContext* cpu, Clock::time_point deadline, int oldId
     call.gpr[5] = 0;
     InvokeIndirectCpu(0x8004C400, &call);                                                       // animGroupBaseAsync
     if (call.gpr[3] == 0) {
-        if (Clock::now() >= deadline) {
-            RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: anim for %d never loaded\n", newId);
-            return done();
-        }
-        Enqueue([deadline, oldId, newId](CpuContext* next) { PixlCycleStep(next, deadline, oldId, newId); });
+        Enqueue([deadline, oldId, newId, exact](CpuContext* next) { PixlCycleStep(next, deadline, oldId, newId, exact); });
         return;
     }
     CallGuest(cpu, 0x8014E914, uint32_t(newId));                                                 // pouchSetPixlSelected
     CallGuest(cpu, 0x80147324, uint32_t(oldId), uint32_t(newId));                                // marioChangePixl(old, new)
-    RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl %d -> %d (pouch now %d)\n", oldId, newId,
+    RT_LOGF(RT_TAG_RUNTIME, "%s pixl %d -> %d (pouch now %d)\n", tag, oldId, newId,
             int(CallGuest(cpu, 0x8014E828, 0)));
     done();
 }
-void CyclePixl() {
+static void QueuePixl(int chosen, bool exact) {
+    const char* tag = exact ? "[radial]" : "[quickcycle]";
     if (Seq() != 2) {
-        RT_LOGF(RT_TAG_RUNTIME, "[quickcycle] pixl refused: not in a map (seq %d)\n", Seq());
+        RT_LOGF(RT_TAG_RUNTIME, "%s pixl refused: not in a map (seq %d)\n", tag, Seq());
         return;
     }
-    if (g_pixlCyclePending.exchange(true)) return;  // one press loading at a time
+    if (g_pixlCyclePending.exchange(true)) {  // one press loading at a time
+        RT_LOGF(RT_TAG_RUNTIME, "%s pixl refused: another Pixl change is still loading\n", tag);
+        return;
+    }
     const Clock::time_point deadline = Clock::now() + std::chrono::seconds(5);
-    Enqueue([deadline](CpuContext* cpu) { PixlCycleStep(cpu, deadline, 0, 0); });
+    Enqueue([deadline, chosen, exact](CpuContext* cpu) {
+        PixlCycleStep(cpu, deadline, exact ? -1 : 0, chosen, exact);
+    });
+}
+void CyclePixl() { QueuePixl(0, false); }
+void SelectPixl(int id) {
+    if (id <= 0 || id == SpmQuickCycle::kTippiId) {
+        RT_LOGF(RT_TAG_RUNTIME, "[radial] pixl refused: %d is not a pouch Pixl\n", id);
+        return;
+    }
+    QueuePixl(id, true);
+}
+
+// ---- The radial snapshot --------------------------------------------------------
+// One request at a time, generation-counted so a cancelled or stale job can
+// never open a menu when it eventually runs (jobs wait out a map change).
+// State: 0 none, 1 pending, 2 ready, 3 refused.
+static std::mutex g_radialMutex;
+static int g_radialState = 0;
+static uint32_t g_radialGeneration = 0;
+static RadialSnapshot g_radialSnapshot;
+static void FinishRadial(uint32_t generation, const RadialSnapshot* snapshot) {
+    std::lock_guard<std::mutex> lock(g_radialMutex);
+    if (generation != g_radialGeneration || g_radialState != 1) return;
+    if (snapshot != nullptr) g_radialSnapshot = *snapshot;
+    g_radialState = snapshot != nullptr ? 2 : 3;
+}
+bool RequestRadialSnapshot(bool pixl) {
+    const char* what = pixl ? "pixl" : "character";
+    if (Seq() != 2) {
+        RT_LOGF(RT_TAG_RUNTIME, "[radial] %s refused: not in a map (seq %d)\n", what, Seq());
+        return false;
+    }
+    uint32_t generation = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_radialMutex);
+        if (g_radialState == 1 || g_radialState == 2) return false;
+        g_radialState = 1;
+        generation = ++g_radialGeneration;
+    }
+    const Clock::time_point deadline = Clock::now() + std::chrono::seconds(2);
+    Enqueue([pixl, what, generation, deadline](CpuContext* cpu) {
+        const auto refuse = [&] { FinishRadial(generation, nullptr); };
+        if (Clock::now() >= deadline) {
+            RT_LOGF(RT_TAG_RUNTIME, "[radial] %s refused: the press went stale\n", what);
+            return refuse();
+        }
+        if (QuickCycleRefused(cpu, what, "[radial]")) return refuse();
+        const uint32_t mw = CallGuest(cpu, 0x801214EC, 0);                                      // marioGetPtr
+        const uint32_t pouch = CallGuest(cpu, 0x8014B594, 0);                                   // pouchGetPtr
+        if (!Memory::Contains(mw, 0x40) || !Memory::Contains(pouch, 0x104)) {
+            RT_LOGF(RT_TAG_RUNTIME, "[radial] %s refused: Mario or the pouch is unreadable\n", what);
+            return refuse();
+        }
+        RadialSnapshot snapshot;
+        snapshot.pixl = pixl;
+        if (pixl) {
+            snapshot.current = int(CallGuest(cpu, 0x8014E828, 0));                             // pouchGetCurPixl
+            if (snapshot.current == SpmQuickCycle::kTippiId) {
+                RT_LOGF(RT_TAG_RUNTIME, "[radial] pixl refused: Tippi is the selected slot\n");
+                return refuse();
+            }
+            SpmQuickCycle::PouchSlot slots[16];
+            ReadPouchSlots(pouch, 0xC4, slots, 16);
+            for (const SpmQuickCycle::PouchSlot& slot : slots) {
+                if (!SpmQuickCycle::PixlEligible(slot)) continue;
+                bool seen = false;
+                for (int i = 0; i < snapshot.count; ++i) seen = seen || snapshot.entries[i].value == slot.id;
+                if (!seen) snapshot.entries[snapshot.count++] = {slot.id, slot.id};
+            }
+        } else {
+            snapshot.current = int8_t(Memory::Read8(mw + 0x38));
+            SpmQuickCycle::PouchSlot slots[4];
+            ReadPouchSlots(pouch, 0xB4, slots, 4);
+            for (int i = 0; i < 4; ++i)
+                if (SpmQuickCycle::CharacterSelectable(slots, 4, i))
+                    snapshot.entries[snapshot.count++] = {i, 216 + i};
+            if (snapshot.current < 0 || snapshot.current > 3) {
+                RT_LOGF(RT_TAG_RUNTIME, "[radial] character refused: current %d is not a character\n", snapshot.current);
+                return refuse();
+            }
+        }
+        if (snapshot.count < 2) {
+            RT_LOGF(RT_TAG_RUNTIME, "[radial] %s refused: fewer than two selectable (current %d, %d selectable)\n",
+                    what, snapshot.current, snapshot.count);
+            return refuse();
+        }
+        int animNames = 0;
+        for (int i = 0; i < snapshot.count; ++i) {
+            const uint32_t item = 0x803B6978 + 44 * uint32_t(snapshot.entries[i].itemId);      // itemDataTable entry
+            if (Memory::Contains(item, 44) && Memory::Read32(item + 8) != 0) ++animNames;
+        }
+        RadialIconLog(cpu, pixl ? "radial-pixl" : "radial-character", animNames, snapshot.count);
+        FinishRadial(generation, &snapshot);
+    });
+    return true;
+}
+int TakeRadialSnapshot(RadialSnapshot& out) {
+    std::lock_guard<std::mutex> lock(g_radialMutex);
+    if (g_radialState == 1) return 0;
+    if (g_radialState != 2) {
+        g_radialState = 0;
+        return -1;
+    }
+    out = g_radialSnapshot;
+    g_radialState = 0;
+    return 1;
+}
+void CancelRadialSnapshot() {
+    std::lock_guard<std::mutex> lock(g_radialMutex);
+    ++g_radialGeneration;  // the queued job, whenever it runs, finishes nothing
+    g_radialState = 0;
 }
 void AddItemRange(int first, int last) {
     Enqueue([=](CpuContext* cpu) {

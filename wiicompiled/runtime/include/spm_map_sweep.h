@@ -43,6 +43,29 @@ void AddMaxHp(int amount);           // and refills HP
 void AddItemRange(int first, int last);
 void CycleCharacter();               // the next character the player has (V key / left stick click)
 void CyclePixl();                    // the next selectable Pixl the player has (right stick click)
+// The L3/R3 radial (settings_overlay.cpp). The snapshot is taken by a game-thread job
+// under the quick cycles' own guards (in a map, no pause menu, Mario in the player's
+// control, the world not already frozen), so the overlay never reads the pouch from the
+// UI thread and a refused press simply never opens. TakeRadialSnapshot answers 1 with
+// the entries, 0 while the job has not run yet, and -1 when the press was refused or no
+// request stands. Confirming unfreezes first and only then queues SelectCharacter /
+// SelectPixl, which revalidate everything in live gameplay; the change never runs while
+// the world is frozen. Entries are selectable only, in pouch slot order, Tippi never.
+struct RadialEntry {
+    int value = 0;                   // character index 0..3, or Pixl item id
+    int itemId = 0;                  // the pouch item, for the name
+};
+struct RadialSnapshot {
+    bool pixl = false;
+    int current = -1;                // character index in play, or Pixl item id in use (0 = none)
+    int count = 0;
+    RadialEntry entries[16] = {};
+};
+bool RequestRadialSnapshot(bool pixl);   // false: not in a map, or a request already stands
+int TakeRadialSnapshot(RadialSnapshot& out);
+void CancelRadialSnapshot();             // a pending request is dropped whole, whenever its job runs
+void SelectCharacter(int index);         // the radial's exact hero, the cycle's guards and seam
+void SelectPixl(int id);                 // the radial's exact Pixl, the cycle's guards and seam
 void SwitchCharacter(int index);     // 0 Mario, 1 Peach, 2 Bowser, 3 Luigi: anywhere, joining first if needed  // pouchAddItem for each id not owned yet (maps, catch cards)
 void RemoveCharOrPixl(int itemId);   // character / Pixl slot; not the character played or the Pixl in use
 void Unlock(int itemId, bool pixl);   // add the character / Pixl item, then make it selectable

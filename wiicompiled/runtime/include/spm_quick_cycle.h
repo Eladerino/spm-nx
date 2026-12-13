@@ -23,6 +23,22 @@ inline bool PixlEligible(const PouchSlot& slot) {
     return slot.selectable && slot.id != 0 && slot.id != kTippiId;
 }
 
+// The radial's revalidation at confirm time: the chosen Pixl is still in a
+// selectable slot (the world may have moved on while the menu was up).
+inline bool PixlSelectable(const PouchSlot* slots, int count, int id) {
+    if (slots == nullptr || id == 0 || id == kTippiId) return false;
+    for (int i = 0; i < count; ++i)
+        if (PixlEligible(slots[i]) && slots[i].id == id) return true;
+    return false;
+}
+
+// The same test for a character index: its own slot, holding its own item,
+// selectable.
+inline bool CharacterSelectable(const PouchSlot* slots, int count, int index) {
+    return slots != nullptr && index >= 0 && index < count && slots[index].selectable &&
+           slots[index].id == 216 + index;
+}
+
 // The next Pixl to cycle to, in pouch slot order after the one in use,
 // wrapping. 0 when there is nowhere to go: fewer than two distinct eligible
 // Pixls, or the only eligible one is already in use. A current id that is in
@@ -61,7 +77,7 @@ inline int NextCharacterIndex(const PouchSlot* slots, int count, int current) {
     if (slots == nullptr || count <= 0 || current < 0 || current >= count) return -1;
     for (int step = 1; step < count; ++step) {
         const int next = (current + step) % count;
-        if (slots[next].selectable && slots[next].id == 216 + next) return next;
+        if (CharacterSelectable(slots, count, next)) return next;
     }
     return -1;
 }
