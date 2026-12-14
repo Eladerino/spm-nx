@@ -45,7 +45,7 @@ static HidSixAxisSensorHandle g_sixaxis[SIXAXIS_HANDLES];
 static int g_sixaxis_count;
 static bool g_imu_enabled;   // an SDL consumer asked for sensor data
 static float g_imu_accel[3]; // in g, HID frame (x right, y up, z toward the player)
-static float g_imu_gyro[3];  // rad/s, same frame
+static float g_imu_gyro[3];  // revolutions/s as HID reports them, same frame
 static u64 g_imu_sampling;   // sampling_number of the stashed sample; 0 = none yet
 static Uint64 g_imu_tick;    // SDL_GetTicks() when it was stashed
 
@@ -561,9 +561,11 @@ bool SDL_GetGamepadSensorData(SDL_Gamepad* gamepad, SDL_SensorType type, float* 
         data[1] = v[1] * 9.80665f;
         data[2] = v[2] * 9.80665f;
     } else {
-        data[0] = v[0];
-        data[1] = v[1];
-        data[2] = v[2];
+        // HID reports revolutions per second (1.0 = 360 degrees/s); SDL wants rad/s.
+        const float kRadPerRev = 6.28318530718f;
+        data[0] = v[0] * kRadPerRev;
+        data[1] = v[1] * kRadPerRev;
+        data[2] = v[2] * kRadPerRev;
     }
     return true;
 }
