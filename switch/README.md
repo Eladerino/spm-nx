@@ -124,6 +124,9 @@ Three of those deserve a line each:
 - **Tippi's pointer:** push the right stick to raise the pointer and aim with it; press X while
   it is up to use it (the Flip / Use Tippi button, WPAD A, with the default bindings). Centre
   the stick and the pointer goes away again after a couple of seconds.
+  With Options > Controls > Gyro aiming on, turning the console (or a Pro Controller or
+  paired Joy-Cons) steers the pointer once the stick has brought it up; the gyro never
+  raises it by itself, so a console that moves in your hands never stops Mario.
 - **The stick clicks** swap without the game's menu: L3 is the character, R3 the Pixl.
   Options > Game > Stick clicks picks how. Cycle, the default, moves to the next one you
   have. Radial opens a ring of everyone selectable and the game waits while you pick with
@@ -154,7 +157,7 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   fresh-install defaults, through the same setters the rows themselves use. Saves, mods and
   the shader cache are not settings and are not touched. Aspect and texture replacements
   apply at the next launch, exactly as they do from their own rows.
-- **Controls** remaps the gamepad, and holds the vibration setting and the Touch Tippi switch (off by default: in handheld mode, drag on the touchscreen to aim Tippi, and let go to examine what she points at). Player 1's actions
+- **Controls** remaps the gamepad, and holds the vibration setting, the Touch Tippi switch (off by default: in handheld mode, drag on the touchscreen to aim Tippi, and let go to examine what she points at) and Gyro aiming (Off, Low, Med or High; off by default: turning the controller steers a pointer the stick or the touchscreen brought up). Player 1's actions
   sit under Movement, Actions and System headings, as a table: one row per action,
   with a column for the first slot and a column for the second. Ten actions are shown
   (the config table has twelve; the Tilt left/right pair is not shown, because the

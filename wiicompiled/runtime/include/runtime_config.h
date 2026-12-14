@@ -56,6 +56,7 @@ struct RuntimeUserConfig {
     std::optional<bool> showFps;
     std::optional<bool> mousePointer;   // [input] mouse_pointer: the mouse aims the Wii pointer (default on)
     std::optional<bool> touchTippi;     // [input] touch_tippi: a touchscreen drag aims the Wii pointer (default off)
+    std::optional<int32_t> gyroTippi;   // [input] gyro_tippi: gyro steers the Wii pointer, 0 off .. 3 high (default off)
     std::optional<bool> spinningCoins;  // NSMBW: [video] spinning_coins, animated tiles
     std::optional<bool> frameGraph;     // NSMBW: [video] frame_graph, frame times under the FPS counter
     std::optional<bool> showDeveloperOptions;  // [dev] show_developer_options: the Switch menu's Developer section gate
@@ -626,6 +627,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.showDeveloperOptions = FindConfigValue<bool>(document, "dev", "show_developer_options");
     config.mousePointer = FindConfigValue<bool>(document, "input", "mouse_pointer");
     config.touchTippi = FindConfigValue<bool>(document, "input", "touch_tippi");
+    config.gyroTippi = FindConfigInt(document, "input", "gyro_tippi");
     config.spinningCoins = FindConfigValue<bool>(document, "video", "spinning_coins");
     config.frameGraph = FindConfigValue<bool>(document, "video", "frame_graph");
     config.vsync = FindConfigValue<bool>(document, "video", "vsync");
@@ -934,6 +936,17 @@ inline bool TouchTippi(bool fallback = false) {
 inline bool SetTouchTippi(bool value) {
     Mutable().touchTippi = value;
     return WriteSetting("input", "touch_tippi", value ? "true" : "false");
+}
+
+inline int32_t GyroTippi(int32_t fallback = 0) {
+    const int32_t value = Get().gyroTippi.value_or(fallback);
+    return value < 0 ? 0 : value > 3 ? 3 : value;
+}
+
+inline bool SetGyroTippi(int32_t value) {
+    value = value < 0 ? 0 : value > 3 ? 3 : value;
+    Mutable().gyroTippi = value;
+    return WriteSetting("input", "gyro_tippi", std::to_string(value));
 }
 
 inline bool SpinningCoins(bool fallback = true) {
