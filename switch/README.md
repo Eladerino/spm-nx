@@ -528,8 +528,9 @@ player's own console; see its section above.
   takeover (hold R while starting a game), not from the album, and check that the extracted disc
   is in `sdmc:/switch/spm-nx/game/` (that folder itself contains `files` and `sys`).
 - **Reporting a bug.** Attach `UserData/Logs/stderr.log` from the SD card; it is written fresh
-  every run. If the game crashed, also attach `UserData/Logs/crash.txt`, which holds the crash
-  handler's register dump and backtrace.
+  every run, and the run before it is kept as `UserData/Logs/stderr.prev.log`, so if you launched
+  the game again after the problem, attach that one too. If the game crashed, also attach
+  `UserData/Logs/crash.txt`, which holds the crash handler's register dump and backtrace.
 - **Graphics glitches after an update.** Delete `UserData/dksh_cache.bin` to force every shader
   to recompile on the next run. Shaders that fail to compile are dumped to
   `UserData/Logs/shaderfail_*`; attach those to a graphics bug report.
