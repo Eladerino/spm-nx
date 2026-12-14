@@ -25,6 +25,7 @@
 #include <unwind.h>
 
 #include "guest_flat_memory.h"
+#include "spm_stderr_rotation.h"
 
 namespace {
 // Without the "sdmc:" prefix: fsdevMountSdmc makes the SD card the default device, so "/switch/..."
@@ -35,6 +36,11 @@ constexpr const char* kRoot = "/switch/spm-nx";
 constexpr const char* kUserData = "/switch/spm-nx/UserData";
 constexpr const char* kLogs = "/switch/spm-nx/UserData/Logs";
 constexpr const char* kStderrLog = "/switch/spm-nx/UserData/Logs/stderr.log";
+// The previous run's log, and the staging file rotation verifies before it replaces that log
+// (switch/include/spm_stderr_rotation.h). Reporters often relaunch before copying the log off the
+// card, and a fresh stderr.log then holds a clean session instead of the one that crashed.
+constexpr const char* kStderrPrevLog = "/switch/spm-nx/UserData/Logs/stderr.prev.log";
+constexpr const char* kStderrPrevStaging = "/switch/spm-nx/UserData/Logs/stderr.prev.tmp";
 
 // The crash report goes to its own file through write(): through stderr it came out interleaved with,
 // and overwritten by, the other threads' log lines (boot 6).
@@ -236,8 +242,35 @@ void userAppInit(void) {
     MakeDirectory(kRoot);
     MakeDirectory(kUserData);
     MakeDirectory(kLogs);
-    if (std::freopen(kStderrLog, "w", stderr) != nullptr) {
+    // Keep one run back before this run starts writing. On any rotation failure stderr.log is
+    // appended to instead of truncated, so a failed rotation can never lose both logs.
+    const SpmStderrRotation::Result rotation =
+        SpmStderrRotation::Rotate(kStderrLog, kStderrPrevLog, kStderrPrevStaging);
+    if (std::freopen(kStderrLog, rotation.FailedToRotate() ? "a" : "w", stderr) != nullptr) {
         std::setvbuf(stderr, nullptr, _IOLBF, 0);  // line-buffered: a crash keeps the last lines
+        using SpmStderrRotation::Outcome;
+        switch (rotation.outcome) {
+        case Outcome::NoCurrent:
+            std::fprintf(stderr, "[switch] stderr rotation: no previous stderr.log, stderr.prev.log kept as it was\n");
+            break;
+        case Outcome::EmptyCurrent:
+            std::fprintf(stderr, "[switch] stderr rotation: stderr.log was empty, stderr.prev.log kept as it was\n");
+            break;
+        case Outcome::Rotated:
+            std::fprintf(stderr, "[switch] stderr rotation: previous run kept as stderr.prev.log (%lld bytes)\n",
+                         rotation.previousBytes);
+            break;
+        case Outcome::RotatedTruncated:
+            std::fprintf(stderr,
+                         "[switch] stderr rotation: previous run kept as stderr.prev.log, capped at %lld of %lld bytes (head and tail)\n",
+                         rotation.previousBytes, rotation.currentBytes);
+            break;
+        case Outcome::Failed:
+            std::fprintf(stderr,
+                         "[switch] stderr rotation FAILED at %s (errno %d): appending to stderr.log so no log is lost\n",
+                         rotation.stage, rotation.error);
+            break;
+        }
     }
     spm_switch_tls_check_main_thread();
     // The PGO capture build starts its dump thread now that the SD layout and stderr exist.
