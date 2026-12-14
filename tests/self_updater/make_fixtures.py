@@ -44,6 +44,14 @@ ZIPS = {
         ("switch/other/file.txt", "x"),
         ("switch/spm-nx/spm-nx.nro", nro(b"NEW!")),
     ],
+    # Case d: folder entries above the prefix, as zip -r, 7-Zip and Explorer
+    # write them -> skipped, the update stages normally.
+    "dirs.zip": [
+        ("switch/", ""),
+        ("switch/spm-nx/", ""),
+        ("switch/spm-nx/spm-nx.nro", nro(b"NEW!")),
+        ("switch/spm-nx/cacert.pem", "CA-DATA"),
+    ],
     # Case e: JSRF table material (options.txt Deny, game/ CreateOnly,
     # random.txt unlisted under a Deny default).
     "jsrf.zip": [

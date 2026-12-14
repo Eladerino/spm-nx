@@ -664,8 +664,17 @@ selfupd::FailReason extract_zip(const char* zipfile) {
             // match, so those zips extract instead of failing Layout.
             for (char& c : name) if (c == '\\') c = '/';
             bool is_dir = !name.empty() && name.back() == '/';
-            // (1) prefix strip
-            if (name.compare(0, prefix.size(), prefix) != 0) { fail = FailReason::Layout; break; }
+            // (1) prefix strip. A folder entry above the prefix ("switch/") is
+            // what zip -r, 7-Zip, Explorer and Python write for every folder;
+            // it carries nothing to stage, so it is passed over rather than
+            // failing the whole update. Any file outside the prefix still aborts.
+            if (name.compare(0, prefix.size(), prefix) != 0) {
+                if (is_dir && prefix.compare(0, name.size(), name) == 0) {
+                    if (unzGoToNextFile(uf) != UNZ_OK) break;
+                    continue;
+                }
+                fail = FailReason::Layout; break;
+            }
             std::string rel = name.substr(prefix.size());
             if (!rel.empty()) {
                 // (2) zip-slip defence
