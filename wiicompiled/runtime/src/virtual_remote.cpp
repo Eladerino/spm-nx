@@ -321,6 +321,11 @@ void MigratePreFixPadBindings() {
     for (const auto& [key, value] : result.rotatedValues) {
         RuntimeConfigFile::Mutable().gamepadBindings[key] = value;
     }
+    // Keep the stamp in memory too, so the menu's binding writer sees the file
+    // is already marked and doesn't write a second, different stamp.
+    RuntimeConfigFile::Mutable().gamepadBindings[PadBindingMigration::kStampKey] =
+        result.outcome == Outcome::kKeptNoProvenance ? PadBindingMigration::kStampUnknown
+                                                     : PadBindingMigration::kStampPositional;
     switch (result.outcome) {
     case Outcome::kRotated:
         RT_LOGF(RT_TAG_CONFIG,

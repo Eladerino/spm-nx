@@ -25,6 +25,9 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "memory.h"
 #include "wii_remote_input.h"
 #include "virtual_remote.h"
+#if defined(__SWITCH__)
+#include "pad_binding_migration.h"
+#endif
 
 #include <imgui.h>
 #include <SDL3/SDL_events.h>
@@ -912,6 +915,15 @@ void WriteGamepadBindingNames(int style, int action, std::vector<std::string> na
     const char* styleName = VirtualRemote::PadStyleName(style);
     const char* actionKey = VirtualRemote::PadActionKey(action);
     if (styleName == nullptr || actionKey == nullptr) return;
+#if defined(__SWITCH__)
+    // A fresh Switch Config.toml has no [gamepad] section, so the one-time
+    // pad binding migration finds nothing and leaves no stamp. Without one,
+    // the first binding written here would look like a pre-fix capture on
+    // the next launch and be rotated (A/B and X/Y swapped). This build only
+    // ever writes positional names, so mark the file before the first write.
+    if (RuntimeConfigFile::GamepadBinding(PadBindingMigration::kStampKey).empty())
+        RuntimeConfigFile::SetGamepadBinding(PadBindingMigration::kStampKey, PadBindingMigration::kStampPositional);
+#endif
     RuntimeConfigFile::SetGamepadBinding(std::string(styleName) + "_" + actionKey, joined);
 }
 
