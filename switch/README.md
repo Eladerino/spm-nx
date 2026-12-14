@@ -188,7 +188,8 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   the state the file select waits on when Return to Title hangs, and the state at
   the moment Return to Title is chosen (edit the `rttlog` line). Others are set from the file only: wiisuppress (the tutorial Wii Remote suppression, on by
   default), gxfutex and gxsvclate (the GX worker switches described below), and
-  padrec and padreplay (the input recorder and its replay), and the hit index and bounds cache switches described below. One more is abtoggle,
+  padrec and padreplay (the input recorder and its replay), touchlog (logs each Touch Tippi
+  drag next to the game's own pointer, for `switch/scripts/touch-fit.py`), and the hit index and bounds cache switches described below. One more is abtoggle,
   which carries parameters and is covered in its own paragraph below. One of the page's rows is a display option rather than a
   check: 30 fps cap (`fps30`), under Performance, shows gameplay frames one in two
   for a locked 30 fps while the game keeps its own pace; the title screen and the

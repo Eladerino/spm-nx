@@ -39,6 +39,10 @@ extern "C" void spm_wii_suppress_set(bool enabled);
 // diag_init and diag_set forward the "rttlog" switch to it.
 extern "C" void spm_rtt_log_set(bool enabled);
 
+// The runtime's Touch Tippi log (virtual_remote.cpp), declared here the same way:
+// diag_init and diag_set forward the "touchlog" switch to it.
+extern "C" void spm_touch_log_set(bool enabled);
+
 // The runtime's GX-suppression spike (gx_worker.cpp), declared here the same way:
 // diag_init and diag_set forward the "gxskip" switch to it.
 extern "C" void spm_gxskip_set(bool enabled);
@@ -151,6 +155,7 @@ constexpr DiagKey kDiagKeys[] = {
     {"gxthread", &Diag::gxThread},    {"poselog", &Diag::poseLog},      {"dkcmd", &Diag::dkCmd},
     {"zcull", &Diag::zcull},          {"guestcore", &Diag::guestCore},  {"dkserver", &Diag::dkServer},
     {"rttlog", &Diag::rttLog},        {"pmsmemo", &Diag::pmsMemo},      {"gxskip", &Diag::gxSkip},
+    {"touchlog", &Diag::touchLog},
     {"dlprobe", &Diag::dlProbe},      {"gxdedup", &Diag::gxDedup},      {"axfxnative", &Diag::axfxNative},
     {"reverboff", &Diag::reverbOff},  {"godmode", &Diag::godMode},
     {"clockfloor", &Diag::clockFloor},
@@ -410,6 +415,9 @@ void diag_init() {
     // so the session covers the boot's own file select too: the working arrival the hanging
     // one gets compared against.
     if (g_diag.rttLog) spm_rtt_log_set(true);
+    // A touchlog=1 in dk_diag.txt arms the Touch Tippi log from the start; it writes nothing
+    // until a finger is down with Touch Tippi on.
+    if (g_diag.touchLog) spm_touch_log_set(true);
     // A gxskip=1 in dk_diag.txt arms the runtime's GX-suppression spike from the start. The
     // runtime only sinks frames while its gameplay gate is open, so boot and the title are
     // untouched either way.
@@ -508,6 +516,7 @@ bool diag_set(const char* key, bool on) {
     else if (!std::strcmp(key, "wiisuppress")) spm_wii_suppress_set(on);
     else if (!std::strcmp(key, "pmsmemo")) spm_pmsmemo_set(on);
     else if (!std::strcmp(key, "rttlog")) spm_rtt_log_set(on);
+    else if (!std::strcmp(key, "touchlog")) spm_touch_log_set(on);
     else if (!std::strcmp(key, "gxskip")) spm_gxskip_set(on);
     else if (!std::strcmp(key, "dlprobe")) spm_dlprobe_set(on);
     else if (!std::strcmp(key, "bboxcache")) spm_bboxcache_set(on);

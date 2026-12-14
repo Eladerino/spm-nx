@@ -28,6 +28,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -35,6 +36,19 @@
 #include <mutex>
 #include <string>
 #include <vector>
+
+// The Touch Tippi log ("touchlog" in dk_diag.txt, armed through spm_touch_log_set). The
+// touch mapping was calibrated by judging where the cursor sat under a finger, and the
+// game's own step from KPAD position to on-screen pointer (wpadMain) is not decompiled,
+// so its gain could only be guessed. Each line records the finger next to the position
+// the port fed the game and the game's results read back from wpadmgr: its copy of the
+// KPAD position and the pointer it derived. A slow drag across the panel then measures
+// that step directly; switch/scripts/touch-fit.py does the fit.
+namespace {
+std::atomic<bool> g_touchLog{false};
+}  // namespace
+
+extern "C" void spm_touch_log_set(bool enabled) { g_touchLog.store(enabled, std::memory_order_relaxed); }
 
 namespace VirtualRemote {
 namespace {
@@ -671,6 +685,34 @@ bool Present(uint32_t chan) {
 // mouse (or one moved to start a screen recording) would bring Tippi's pointer up and freeze Mario mid-run.
 bool g_lastInputWasPad = false;
 
+// One [touchlog] line (see g_touchLog above). The game's copy trails the fed position by
+// one sample, because the game derives it after this read hands the sample over; the fit
+// script pairs each fed value with the game's later copy of it rather than trusting the
+// lines to line up. Offsets are spm-decomp's (WpadWork: pointingPos[0] at 0x4C, statuses
+// at 0x6C; KPADStatus: pos at 0x20, dpd status at 0x5E), and the wpadmgr pointer is the
+// same r13-relative read the map sweep's SPM_SWEEP_WPAD line uses (USA rev 0 only).
+void LogTouchSample(const char* phase, float fingerX, float fingerY, uint32_t surfaceW, uint32_t surfaceH,
+                    const float pos[2]) {
+    static uint32_t sequence = 0;
+    constexpr uint32_t kWpadWorkPtr = 0x80574F20u - 0x7D68u;
+    const auto settings = DisplaySettings::Current();
+    char game[160] = "game n/a";
+    uint32_t wp = 0;
+    if (Memory::TryRead32(kWpadWorkPtr, wp) && Memory::Contains(wp, 0x9DC8)) {
+        const uint32_t status = wp + 0x6C;
+        std::snprintf(game, sizeof game, "game kpad %.4f,%.4f dpd %d pointing %.3f,%.3f cursor %d",
+                      Memory::ReadFloat32(status + 0x20), Memory::ReadFloat32(status + 0x24),
+                      static_cast<int>(static_cast<int8_t>(Memory::Read8(status + 0x5E))),
+                      Memory::ReadFloat32(wp + 0x4C), Memory::ReadFloat32(wp + 0x50),
+                      (Memory::Read32(wp) & 2u) ? 1 : 0);
+    }
+    RT_LOGF(RT_TAG_RUNTIME,
+            "[touchlog] %u %s aspect %d wide %d surface %ux%u finger %.1f,%.1f fed %.4f,%.4f %s\n", sequence++,
+            phase, static_cast<int>(settings.aspect), DisplaySettings::GameWidescreen() ? 1 : 0, surfaceW,
+            surfaceH, fingerX * static_cast<float>(surfaceW), fingerY * static_cast<float>(surfaceH), pos[0],
+            pos[1], game);
+}
+
 void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     static float pos[2] = {0.0f, 0.0f};
     static uint64_t lastNs = 0, visibleUntilNs = 0;
@@ -850,8 +892,18 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
                     pos[0] *= kTouchPointerXScale;
                 }
                 touchDown = true;
+                if (g_touchLog.load(std::memory_order_relaxed)) {
+                    LogTouchSample("drag", fingerX, fingerY, surfaceW, surfaceH, pos);
+                }
             }
         } else {
+            if (touchDown && g_touchLog.load(std::memory_order_relaxed)) {
+                // The game's copy of the last drag point lands with this sample, so the
+                // release line closes the pair the final drag line opened.
+                uint32_t surfaceW = 0, surfaceH = 0;
+                AuroraGetSurfaceSize(&surfaceW, &surfaceH);
+                LogTouchSample("release", 0.0f, 0.0f, surfaceW, surfaceH, pos);
+            }
             if (touchDown) {
                 // Release: pos already holds the last drag point, so the latch is just
                 // keeping it. A finger that slides off the panel stops being reported,
