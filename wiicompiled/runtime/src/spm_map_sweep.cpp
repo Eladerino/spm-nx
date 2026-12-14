@@ -593,6 +593,10 @@ std::atomic<bool> g_infiniteHp{false}, g_maxCoins{false}, g_infiniteFlip{false},
 // from g_infiniteHp so the Cheats toggle and the Prepare graphics sweep's Quiet() can
 // turn their own copy off without turning this one off.
 std::atomic<bool> g_godMode{false};
+// The Prepare graphics sweep's own Infinite HP. Kept apart from g_infiniteHp for
+// the same reason: the sweep's Quiet(false) at the end of a run used to clear the
+// Cheats page's Infinite HP while that row still read On.
+std::atomic<bool> g_sweepHp{false};
 
 // "clockfloor" (dk_diag / Diagnostics, default ON in this build): while on, the
 // clock floor (ClocksStep below) raises any handheld rate that reads below
@@ -608,7 +612,7 @@ void SaveAndCheatsStep(CpuContext* cpu) {
         g_saveStatus = 2;
         RT_LOGF(RT_TAG_RUNTIME, "save anywhere: saved\n");
     }
-    const bool infiniteHp = g_infiniteHp || g_godMode.load(std::memory_order_relaxed);
+    const bool infiniteHp = g_infiniteHp || g_sweepHp || g_godMode.load(std::memory_order_relaxed);
     if (!infiniteHp && !g_maxCoins && !g_infiniteFlip && !g_maxTokens) return;
     const uint32_t pouch = CallGuest(cpu, 0x8014B594, 0);                                // pouchGetPtr
     if (!Memory::Contains(pouch, 0x20)) return;
@@ -1333,6 +1337,7 @@ void SaveGame() {
 }
 int SaveStatus() { return g_saveStatus.load(); }
 void SetInfiniteHp(bool on) { g_infiniteHp = on; }
+void SetSweepInfiniteHp(bool on) { g_sweepHp = on; }
 void SetMaxCoins(bool on) { g_maxCoins = on; }
 void SetInfiniteFlip(bool on) { g_infiniteFlip = on; }
 void SetMaxArcadeTokens(bool on) { g_maxTokens = on; }
