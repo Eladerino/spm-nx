@@ -90,8 +90,11 @@ package seeds it with `button_icons/`; the game creates the rest on the first ru
 delete that folder to "clean up": your saves and the caches that make later launches fast
 are in it.
 
-**Updating:** replace the .nro file with the new one. Nothing else needs to change unless
-the release notes say so.
+**Updating:** use the **Update** row under Options > Game, which checks for a newer release
+only when you tap it, downloads it and restarts into it. Saves and settings are kept.
+Replacing the .nro file by hand works too. Nothing else needs to change unless the release
+notes say so. The in-game update never writes `UserData/`, so new button prompt icons only
+arrive if you copy `UserData/button_icons/` from the release zip yourself.
 
 One catch: the game never rewrites an existing
 `UserData/Config.toml`, so an install that started on an older release keeps the settings it
@@ -617,7 +620,8 @@ Each is a few lines, guarded by `__SWITCH__` or `MKW_PLATFORM_SWITCH`:
   the guest input block and status window offsets follow the Options menu's visibility. The
   Options menu also gains this port's Developer and Diagnostics pages on Switch. A handful of rows do not apply on the Switch and are not
   shown (keyboard bindings, the window row, open-folder rows, quit-to-desktop); the updater
-  is an inert stub (`switch/runtime/updater_horizon.cpp`), so its rows hide themselves.
+  rows run the shared self-updater core through `switch/runtime/updater_horizon.cpp`, and
+  only after a tap.
 - `runtime/src/kpad.cpp`: one call routes guest pad input through the overlay's menu gate
   while a menu is open, at the same place upstream put it.
 - `runtime/src/mod_runtime.cpp`: the native code-mod loader is compiled out on Switch; data
