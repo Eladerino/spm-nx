@@ -1640,7 +1640,14 @@ bool RequestRadialSnapshot(bool pixl) {
         int animNames = 0;
         for (int i = 0; i < snapshot.count; ++i) {
             const uint32_t item = 0x803B6978 + 44 * uint32_t(snapshot.entries[i].itemId);      // itemDataTable entry
-            if (Memory::Contains(item, 44) && Memory::Read32(item + 8) != 0) ++animNames;
+            if (!Memory::Contains(item, 44)) continue;
+            if (Memory::Read32(item + 8) != 0) ++animNames;
+            // The entry's icon id (+4): the radial draws the game's own
+            // picture for the item, read from the player's disc by the UI.
+            // Read here, on the game thread, from the running game, so no
+            // icon table is copied into the port and a region whose table
+            // differs still names its own icons.
+            snapshot.entries[i].iconId = Memory::Read16(item + 4);
         }
         RadialIconLog(cpu, pixl ? "radial-pixl" : "radial-character", animNames, snapshot.count);
         FinishRadial(generation, &snapshot);

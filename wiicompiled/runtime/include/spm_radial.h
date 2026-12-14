@@ -18,29 +18,43 @@ inline constexpr int64_t kTimeoutMs = 8000;
 // picture's height, so 228 to the top or bottom edge; a 4:3 picture is 304
 // to either side, 16:9 about 405). The ring is an ellipse, wider than it is
 // tall because every picture the port presents is, and the entries are
-// horizontal paper name plates rather than discs: a name is a wide, short
-// thing, and the first hardware run showed plain circles either clipping it
-// or shrinking it past reading. Every tier is sized so no two plates touch
+// paper cards carrying the game's own icon for the item over its name,
+// rather than discs: a name is a wide, short thing, and the first hardware
+// run showed plain circles either clipping it or shrinking it past reading.
+// Every tier is sized so no two cards touch
 // and the whole ring fits the narrowest picture (4:3), which the host test
-// checks for every count it covers; the selected plate keeps the same
-// geometry (colour and border carry the highlight), so the fit never
-// changes while the menu is up. Text is measured at run time in whatever
+// checks for every count it covers; the selected card is drawn last,
+// lifted a touch over its neighbours, but its resting geometry is the
+// tier's, so the fit the test checks is the fit on screen. Text is measured at run time in whatever
 // font and language the player has and one uniform size is fitted to the
 // longest name (FitTextSize below), so no name is hard-coded here and a
 // long localized name shrinks the ring's text together instead of
 // overflowing its plate. The centre card always carries the highlighted
 // name at reading size.
 struct Layout {
-    float ringX, ringY;    // the ellipse the plate centres sit on
-    float plateW, plateH;  // one name plate
+    float ringX, ringY;    // the ellipse the card centres sit on
+    float plateW, plateH;  // one card: the game's icon over the name
     float textSize;        // before fitting to the longest measured name
+    float iconSize;        // the icon's square, inside the card with the name under it
 };
 inline Layout LayoutFor(int count) {
-    if (count <= 4) return {175.0f, 150.0f, 132.0f, 44.0f, 20.0f};
-    if (count <= 8) return {205.0f, 168.0f, 112.0f, 38.0f, 18.0f};
-    if (count <= 11) return {215.0f, 172.0f, 100.0f, 36.0f, 17.0f};
-    if (count <= 13) return {225.0f, 176.0f, 92.0f, 34.0f, 16.0f};
-    return {232.0f, 180.0f, 80.0f, 32.0f, 15.0f};
+    if (count <= 4) return {190.0f, 150.0f, 156.0f, 116.0f, 20.0f, 74.0f};
+    if (count <= 8) return {220.0f, 172.0f, 112.0f, 80.0f, 17.0f, 50.0f};
+    if (count <= 11) return {228.0f, 176.0f, 100.0f, 70.0f, 16.0f, 42.0f};
+    if (count <= 13) return {238.0f, 186.0f, 94.0f, 56.0f, 15.0f, 32.0f};
+    return {242.0f, 190.0f, 76.0f, 50.0f, 14.0f, 28.0f};
+}
+// The centre card, one size for every ring: title tab, the highlighted
+// icon large, its name at reading size, and the buttons. Sized to clear
+// every tier's cards, which the host test checks count by count.
+inline constexpr float kCentreW = 168.0f, kCentreH = 128.0f;
+// Opening pop: 0 at the click, a paper overshoot, then exactly 1. Pure so
+// the host test can pin the ends; the draw staggers it a little per card.
+inline float EaseOutBack(float t) {
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    const float u = t - 1.0f;
+    return 1.0f + 2.70158f * u * u * u + 1.70158f * u * u;
 }
 struct Point {
     float x, y;  // layout units, +y up, entry 0 at the top, clockwise

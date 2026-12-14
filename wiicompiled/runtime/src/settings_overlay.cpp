@@ -3053,9 +3053,11 @@ void PersistDisplayModeIfChanged() {
 // Tippi's pointer walked in over the frozen world, because the guest input
 // block never blanks the emulated IR pointer. The menu closes first, its
 // buttons stay suppressed until let go, and the pointer is the ring's while
-// it is up. Labels on paper name plates, in the runtime game font where the
-// disc provides it: no shipped art, and icons wait for the logging-only
-// instrument in spm_map_sweep.cpp to prove where the game's own pictures live.
+// it is up. Paper cards in the port's menu style, carrying the game's own
+// icon for each item and its font, both read at run time from the player's
+// disc (GameLayout::LoadGameIcon / LoadFont): no shipped art, and a disc
+// without the icon set keeps the names alone. The logging-only instrument
+// in spm_map_sweep.cpp stays, for the pause menu's own TPL.
 void ApplyInputBlockState();
 std::atomic<bool> g_radialOpen{false};  // read by the input filter on the game thread
 bool g_radialPending = false, g_radialPendingPixl = false;
@@ -3257,41 +3259,97 @@ void DrawRadial() {
         list->AddRectFilled(S(x - w * 0.5f, y + h * 0.5f), S(x + w * 0.5f, y - h * 0.5f), fill, rounding);
         list->AddRect(S(x - w * 0.5f, y + h * 0.5f), S(x + w * 0.5f, y - h * 0.5f), border, rounding, 0, borderW * k);
     };
+    // A storybook page over the frozen world: the overlay menus' navy dim,
+    // halftone dots like the startup cover, and a stitched paper ring.
     list->AddRectFilled(viewport->Pos, ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y),
-                        IM_COL32(10, 16, 40, 150));
+                        IM_COL32(10, 16, 40, 165));
+    for (int row = 0; row < 17; ++row)
+        for (float x = -420.0f + (row % 2) * 14.0f; x <= 420.0f; x += 28.0f)
+            list->AddCircleFilled(S(x, -224.0f + row * 28.0f), 2.2f * k, IM_COL32(255, 252, 240, 26), 8);
     const int count = g_radial.count;
     const SpmRadial::Layout layout = SpmRadial::LayoutFor(count);
+    const float elapsed = std::chrono::duration<float>(Clock::now() - g_radialOpenedAt).count();
     // One text size for the whole ring, fitted to the longest name as
     // measured in the player's font and language: names are never clipped,
     // never hard-coded, and never a different size from their neighbours.
     std::vector<std::string> names;
+    std::vector<GameLayout::Texture> icons;
     float longest = 0.0f;
     for (int i = 0; i < count; ++i) {
         names.push_back(RadialEntryName(g_radial.entries[i], g_radial.pixl));
+        icons.push_back(GameLayout::LoadGameIcon(g_radial.entries[i].iconId));
         longest = std::max(longest, Measure(names.back(), layout.textSize));
     }
-    const float textSize = SpmRadial::FitTextSize(layout.textSize, longest, layout.plateW - 18.0f);
-    // The ellipse the plates sit on, a paper ring behind them.
-    list->AddEllipse(S(0.0f, 0.0f), ImVec2(layout.ringX * k, layout.ringY * k), IM_COL32(255, 252, 240, 120), 0.0f, 64,
-                     3.0f * k);
-    for (int i = 0; i < count; ++i) {
-        const SpmRadial::Point p = SpmRadial::EntryPoint(count, i);
+    const float textSize = SpmRadial::FitTextSize(layout.textSize, longest, layout.plateW - 14.0f);
+    // The stitching the cards sit on: cream dashes with an ink shadow.
+    constexpr float kPi = 3.14159265358979323846f;
+    for (int i = 0; i < 72; i += 2) {
+        const auto at = [&](int j, float dy) {
+            const float a = 2.0f * kPi * float(j) / 72.0f;
+            return S(std::sin(a) * layout.ringX, std::cos(a) * layout.ringY + dy);
+        };
+        list->AddLine(at(i, -3.0f), at(i + 1, -3.0f), IM_COL32(0, 0, 0, 80), 4.0f * k);
+        list->AddLine(at(i, 0.0f), at(i + 1, 0.0f), IM_COL32(255, 252, 240, 190), 4.0f * k);
+    }
+    const auto Icon = [&](const GameLayout::Texture& icon, float x, float y, float size) {
+        if (!icon.id || icon.width == 0 || icon.height == 0) return false;
+        const float fit = size / float(std::max(icon.width, icon.height));
+        const float w = float(icon.width) * fit, h = float(icon.height) * fit;
+        list->AddImage(ImTextureID(icon.id), S(x - w * 0.5f, y + h * 0.5f), S(x + w * 0.5f, y - h * 0.5f),
+                       ImVec2(0, 0), ImVec2(1, 1));
+        return true;
+    };
+    const auto Card = [&](int i) {
+        const float pop = SpmRadial::EaseOutBack((elapsed - float(i) * 0.018f) / 0.28f);
+        if (pop <= 0.0f) return;
         const bool sel = i == g_radialSel.highlighted;
         const bool current = g_radial.entries[i].value == g_radial.current;
-        Plate(p.x, p.y, layout.plateW, layout.plateH,
+        const SpmRadial::Point resting = SpmRadial::EntryPoint(count, i);
+        const float x = resting.x * pop, y = resting.y * pop;
+        const float s = pop * (sel ? 1.07f : 1.0f);
+        const float w = layout.plateW * s, h = layout.plateH * s, icon = layout.iconSize * s;
+        Plate(x, y, w, h,
               sel ? IM_COL32(254, 230, 133, 255) : current ? IM_COL32(214, 230, 246, 255) : IM_COL32(255, 252, 240, 255),
-              sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255), sel ? 5.0f : 3.0f);
-        Txt(names[i], p.x, p.y, textSize, 0x18120CFFu);
-        if (current)  // the one in use, pinned to the top edge of its plate
-            list->AddCircleFilled(S(p.x, p.y + layout.plateH * 0.5f), 5.0f * k, IM_COL32(220, 60, 40, 255), 16);
+              sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255), (sel ? 5.0f : 3.5f) * s);
+        const float iconY = y + h * 0.5f - icon * 0.5f - 5.0f * s;
+        list->AddCircleFilled(S(x, iconY), icon * 0.56f * k,
+                              sel ? IM_COL32(255, 252, 240, 255) : IM_COL32(236, 228, 210, 255), 32);
+        list->AddCircle(S(x, iconY), icon * 0.56f * k, IM_COL32(170, 200, 230, 160), 32, 2.0f * k);
+        if (Icon(icons[size_t(i)], x, iconY, icon)) {
+            Txt(names[size_t(i)], x, y - h * 0.5f + (h - icon - 5.0f * s) * 0.5f, textSize * s, 0x18120CFFu);
+        } else {  // no icon set on this disc: the name takes the whole card
+            Txt(names[size_t(i)], x, y, textSize * s, 0x18120CFFu);
+        }
+        if (current) {  // the one in use, pinned to the top edge of its card
+            list->AddCircleFilled(S(x, y + h * 0.5f), 6.0f * s * k, IM_COL32(220, 60, 40, 255), 16);
+            list->AddCircleFilled(S(x - 1.5f * s, y + h * 0.5f + 1.5f * s), 2.0f * s * k, IM_COL32(255, 252, 240, 255), 8);
+        }
+    };
+    for (int i = 0; i < count; ++i)
+        if (i != g_radialSel.highlighted) Card(i);
+    // The centre card, ruled like Options with its yellow title tab: the
+    // highlighted icon large, its name at reading size, and the buttons.
+    const float centrePop = SpmRadial::EaseOutBack(elapsed / 0.30f);
+    if (centrePop > 0.0f) {
+        const float s = centrePop, w = SpmRadial::kCentreW * s, h = SpmRadial::kCentreH * s;
+        Plate(0.0f, 0.0f, w, h, IM_COL32(255, 252, 240, 255), IM_COL32(24, 18, 12, 255), 5.0f * s);
+        for (float ly = -44.0f; ly <= 44.0f; ly += 22.0f)
+            list->AddLine(S(-w * 0.5f + 12.0f * s, ly * s), S(w * 0.5f - 12.0f * s, ly * s),
+                          IM_COL32(170, 200, 230, 90), 2.0f * k);
+        const int chosen = g_radialSel.highlighted;
+        list->AddCircleFilled(S(0.0f, 20.0f * s), 31.0f * s * k, IM_COL32(236, 228, 210, 255), 40);
+        list->AddCircle(S(0.0f, 20.0f * s), 31.0f * s * k, IM_COL32(170, 200, 230, 180), 40, 2.0f * k);
+        Icon(icons[size_t(chosen)], 0.0f, 20.0f * s, 56.0f * s);
+        const std::string name = names[size_t(chosen)];
+        Txt(name, 0.0f, -24.0f * s, Fit(name, 25.0f, SpmRadial::kCentreW - 18.0f) * s, 0x18120CFFu);
+        const bool inUse = g_radial.entries[chosen].value == g_radial.current;
+        const std::string buttons = inUse ? "in use    B back" : "A choose    B back";
+        Txt(buttons, 0.0f, -50.0f * s, Fit(buttons, 13.0f, SpmRadial::kCentreW - 18.0f) * s,
+            inUse ? 0xDC3C28FFu : 0x6A5A48FFu);
+        Plate(0.0f, h * 0.5f, 104.0f * s, 30.0f * s, IM_COL32(255, 214, 64, 255), IM_COL32(24, 18, 12, 255), 4.0f * s);
+        Txt(g_radial.pixl ? "Pixls" : "Heroes", 0.0f, h * 0.5f, 18.0f * s, 0x18120CFFu);
     }
-    // The centre card: what the ring is for, and the highlighted name at
-    // reading size, fitted to the card the same measured way.
-    Plate(0.0f, 0.0f, 184.0f, 98.0f, IM_COL32(255, 252, 240, 255), IM_COL32(24, 18, 12, 255), 4.0f);
-    Txt(g_radial.pixl ? "Pixl" : "Character", 0.0f, 32.0f, 15.0f, 0x6A5A48FFu);
-    const std::string name = names[g_radialSel.highlighted];
-    Txt(name, 0.0f, 2.0f, Fit(name, 27.0f, 164.0f), 0x18120CFFu);
-    Txt("A choose    B back", 0.0f, -30.0f, Fit("A choose    B back", 13.0f, 164.0f), 0x6A5A48FFu);
+    Card(g_radialSel.highlighted);  // last, so the lifted card sits over the ring
 }
 
 void ApplyInputBlockState() {

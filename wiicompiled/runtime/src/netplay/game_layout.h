@@ -92,6 +92,13 @@ private:
 // The game's text, measured and drawn with one of its fonts ("mj2d00_MessageFont_32_I4.brfnt",
 // "mj2d01_marioFont_64_IA4.brfnt", "mj2d00_PictureFont_32_RGBA8.brfnt").
 std::shared_ptr<Font> LoadFont(const std::string& name);
+// One of Super Paper Mario's own item icons, by the icon id its item data
+// carries, read at run time from the player's disc (wicon.bin names the
+// wicon.tpl picture for each icon; the first frame of an animated icon is
+// used). Cached for the session; an empty texture (id 0) when the disc has
+// no such icon, so callers keep a labels-only fallback. Nothing is shipped:
+// without the player's own copy there is no art to draw.
+Texture LoadGameIcon(int iconId);
 bool FontReady(const Font* font);
 float MeasureText(const Font& font, const std::u16string& text, float fontSize);
 // Breaks `text` at spaces into lines no wider than `maxWidth` layout units.

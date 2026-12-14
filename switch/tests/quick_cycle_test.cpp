@@ -91,7 +91,10 @@ int main() {
     Check(SpmRadial::IndexForStick(4, -1.0f, 0.0f) == 3, "radial left");
     Check(SpmRadial::IndexForStick(4, 0.2f, -0.2f) == -1, "radial deadzone");
     Check(SpmRadial::IndexForStick(0, 1.0f, 0.0f) == -1, "radial no entries");
-    for (int count : {2, 3, 4, 11, 13, 16}) {
+    Check(SpmRadial::EaseOutBack(0.0f) == 0.0f && SpmRadial::EaseOutBack(-1.0f) == 0.0f, "radial pop starts shut");
+    Check(SpmRadial::EaseOutBack(1.0f) == 1.0f && SpmRadial::EaseOutBack(2.0f) == 1.0f, "radial pop lands exact");
+    Check(SpmRadial::EaseOutBack(0.8f) > 1.0f, "radial pop overshoots like paper");
+    for (int count = 2; count <= 16; ++count) {
         for (int i = 0; i < count; ++i) {
             const float a = 6.283185307f * float(i) / float(count);
             Check(SpmRadial::IndexForStick(count, std::sin(a), -std::cos(a)) == i,
@@ -226,7 +229,8 @@ int main() {
             Check(std::fabs(p.x) + layout.plateW * 0.5f + 4.0f <= 304.0f, "radial plate fits a 4:3 picture");
             Check(std::fabs(p.x) + layout.plateW * 0.5f + 4.0f <= 405.0f, "radial plate fits a 16:9 picture");
             Check(std::fabs(p.y) + layout.plateH * 0.5f + 4.0f <= 228.0f, "radial plate fits the height");
-            Check(std::fabs(p.x) >= 92.0f + layout.plateW * 0.5f || std::fabs(p.y) >= 49.0f + layout.plateH * 0.5f,
+            Check(std::fabs(p.x) >= SpmRadial::kCentreW * 0.5f + layout.plateW * 0.5f ||
+                      std::fabs(p.y) >= SpmRadial::kCentreH * 0.5f + layout.plateH * 0.5f,
                   "radial plate clears the centre card");
             const float len = std::sqrt(p.x * p.x + p.y * p.y);
             Check(SpmRadial::IndexForStick(count, p.x / len, -p.y / len) == i,
@@ -247,6 +251,8 @@ int main() {
               "radial short name keeps the base size");
         Check(SpmRadial::FitTextSize(layout.textSize, 0.0f, inner) == layout.textSize,
               "radial unmeasured name keeps the base size");
+        Check(layout.iconSize + layout.textSize <= layout.plateH, "radial icon and name fit the card");
+        Check(layout.iconSize <= layout.plateW - 12.0f, "radial icon fits the card width");
     }
 
     if (failures != 0) {

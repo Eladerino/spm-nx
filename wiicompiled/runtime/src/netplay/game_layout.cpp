@@ -297,11 +297,11 @@ struct Image {
     std::vector<uint8_t> rgba;
 };
 
-bool ParseTpl(const uint8_t* data, size_t size, Image& image) {
-    if (size < 12 || BE32(data) != 0x0020AF30u || BE32(data + 4) == 0) {
+bool ParseTpl(const uint8_t* data, size_t size, Image& image, uint32_t index = 0) {
+    if (size < 12 || BE32(data) != 0x0020AF30u || index >= BE32(data + 4)) {
         return false;
     }
-    const uint32_t table = BE32(data + 8);
+    const uint32_t table = BE32(data + 8) + index * 8;
     if (table + 8 > size) {
         return false;
     }
@@ -364,6 +364,45 @@ std::mutex g_cacheMutex;
 std::unordered_map<std::string, std::shared_ptr<Font>> g_fonts;
 
 } // namespace
+
+// ---------------------------------------------------------------- game icons
+Texture LoadGameIcon(int iconId) {
+    // Draw-thread only, like the menus that call it, so the cache needs no lock.
+    static std::unordered_map<int, Texture> cache;
+    static std::vector<uint8_t> index, pictures;
+    static bool tried = false;
+    if (const auto it = cache.find(iconId); it != cache.end()) {
+        return it->second;
+    }
+    Texture texture;
+    if (!tried) {
+        tried = true;
+        // The game's icon set, beside each other at the disc root. Read once:
+        // a couple of megabytes, kept so later icons cost a decode, not a read.
+        if (!ReadDiscFile("/wicon.bin", index) || !ReadDiscFile("/wicon.tpl", pictures)) {
+            index.clear();
+            pictures.clear();
+        }
+    }
+    // wicon.bin: a u16 count, a u16 offset per icon, then each icon as three
+    // u16s, a u16 frame count and (TPL picture, duration) u16 pairs. Every
+    // step is bounds-checked against the file as read, so a disc that is not
+    // this game (or a truncated copy) yields no icon, never a wild read.
+    if (iconId >= 0 && index.size() >= 2 && iconId < BE16(index.data()) &&
+        2 + size_t(iconId) * 2 + 2 <= index.size()) {
+        const size_t record = BE16(&index[2 + size_t(iconId) * 2]);
+        if (record + 10 <= index.size() && BE16(&index[record + 6]) > 0) {
+            Image image;
+            if (ParseTpl(pictures.data(), pictures.size(), image, BE16(&index[record + 8]))) {
+                texture.width = image.width;
+                texture.height = image.height;
+                texture.id = Upload(image);
+            }
+        }
+    }
+    cache.emplace(iconId, texture);
+    return texture;
+}
 
 // ---------------------------------------------------------------- fonts
 std::shared_ptr<Font> LoadFont(const std::string& name) {

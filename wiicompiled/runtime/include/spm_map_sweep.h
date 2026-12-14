@@ -54,6 +54,7 @@ void CyclePixl();                    // the next selectable Pixl the player has 
 struct RadialEntry {
     int value = 0;                   // character index 0..3, or Pixl item id
     int itemId = 0;                  // the pouch item, for the name
+    int iconId = -1;                 // the item data's own icon, for the game's picture (-1 = none read)
 };
 struct RadialSnapshot {
     bool pixl = false;
