@@ -1023,6 +1023,16 @@ bool resume_staged() {
     size_t len = std::strlen(tag);
     while (len > 0 && (tag[len - 1] == '\n' || tag[len - 1] == '\r')) tag[--len] = '\0';
     if (len == 0) { remove_pending(); remove_tree(staging_root()); return false; }
+    // The staged build must still be newer than the one running: the player can
+    // decline an update and then install a newer (or the same) NRO by hand, and
+    // resuming the old stage would offer, and install, a downgrade. While
+    // ReadyToApply a fresh check is refused, so this is the only place to catch it.
+    if (!g_cfg.compare || g_cfg.compare(g_cfg.baked_version, tag, g_cfg.channel) != Verdict::Newer) {
+        std::fprintf(stderr, "[updater] dropped staged update %s: not newer than the running %s\n", tag,
+                     g_cfg.baked_version ? g_cfg.baked_version : "?");
+        remove_pending(); remove_tree(staging_root()); std::remove(zip_path().c_str());
+        return false;
+    }
     if (!validate_staged_nro()) { remove_pending(); remove_tree(staging_root()); return false; }
     std::vector<std::string> staged;
     collect_files(staging_root(), "", staged);
