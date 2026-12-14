@@ -4868,7 +4868,14 @@ void ResetAllSettings() {
 #else
     SetResolutionScale(1.0f);
 #endif
+#if defined(__SWITCH__)
+    // 16:9 is what a fresh Switch install seeds, and Fill Window is the one
+    // value the Switch aspect row steps past, so resetting to it left a label
+    // the player could not cycle back to.
+    SetAspectMode(DisplaySettings::kAspect16x9);
+#else
     SetAspectMode(DisplaySettings::kAspectFill);
+#endif
     SetShowFps(false);
 #if defined(__SWITCH__)
     RuntimeConfigFile::Mutable().textureReplacements = true;
@@ -4905,7 +4912,11 @@ void ResetAllSettings() {
     // Controls: vibration, the keyboard table, and every gamepad style's bindings
     // (kPadStyleCount in virtual_remote.cpp: Xbox, PlayStation, Nintendo).
     g_rumbleEnabled = true;
+    PAD_HLE_SetRumbleEnabled(true);  // the live gate, as the Vibration row sets it
     RuntimeConfigFile::SetRumbleEnabled(true);
+#if defined(__SWITCH__)
+    RuntimeConfigFile::SetTouchTippi(false);  // off is the default (issue #13's row)
+#endif
     Keybinds::ResetDefaults();
     for (int style = 0; style < 3; ++style) ResetGamepadBindings(style);
 #if defined(__SWITCH__)
