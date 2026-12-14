@@ -3046,10 +3046,16 @@ void PersistDisplayModeIfChanged() {
 // map or losing the pad backs out. Confirming unfreezes FIRST and only then
 // queues the exact change, which revalidates in live gameplay: the change
 // never runs while the world is frozen, and the job queue is FIFO, so the
-// unfreeze job is ahead of it even in the same frame. Labels on paper discs,
-// in the runtime game font where the disc provides it: no shipped art, and
-// icons wait for the logging-only instrument in spm_map_sweep.cpp to prove
-// where the game's own pictures live.
+// unfreeze job is ahead of it even in the same frame. Closing arms the input
+// guard before anything else (spm_radial.h): the first hardware run leaked
+// the confirming A and the cancelling B into the game, because the SDL press
+// closes the menu before the game thread samples the button held, and
+// Tippi's pointer walked in over the frozen world, because the guest input
+// block never blanks the emulated IR pointer. The menu closes first, its
+// buttons stay suppressed until let go, and the pointer is the ring's while
+// it is up. Labels on paper name plates, in the runtime game font where the
+// disc provides it: no shipped art, and icons wait for the logging-only
+// instrument in spm_map_sweep.cpp to prove where the game's own pictures live.
 void ApplyInputBlockState();
 std::atomic<bool> g_radialOpen{false};  // read by the input filter on the game thread
 bool g_radialPending = false, g_radialPendingPixl = false;
@@ -3057,6 +3063,8 @@ SDL_JoystickID g_radialPad = 0;
 Clock::time_point g_radialPendingSince{}, g_radialOpenedAt{};
 SpmMapSweep::RadialSnapshot g_radial;
 SpmRadial::Selector g_radialSel;
+std::atomic<bool> g_radialClosePending{false};  // a close the input filter has not captured yet
+SpmRadial::InputGuard g_radialGuard;             // game thread only (FilterMenuInput)
 
 int64_t RadialNowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
@@ -3070,9 +3078,15 @@ std::string RadialEntryName(const SpmMapSweep::RadialEntry& entry, bool pixl) {
     return fallback;
 }
 void EndRadial() {
+    // The order is the fix: arm the capture first, then close the menu, then
+    // unfreeze, so a game sample racing any step of it either still sees the
+    // menu open or captures whatever the closing press is holding. No game
+    // input resumes ahead of the guard.
+    g_radialClosePending = true;
     g_radialOpen = false;
     g_radialSel.Cancel();
     SpmMapSweep::SetGamePaused(false);
+    SpmMapSweep::LogRadialSystemLevel("closed");
     ApplyInputBlockState();
 }
 void CancelRadial(const char* why) {
@@ -3141,8 +3155,12 @@ void UpdateRadial() {
         g_radialSel.Open(g_radial.count, current, RadialNowMs());
         g_radialOpen = true;
         g_radialOpenedAt = Clock::now();
-        SpmMapSweep::SetGamePaused(true);
+        // Host input stops now; the guest freeze is the same queued level-2
+        // job Options rides, and the readback queued behind it proves in
+        // the log that it engaged.
         ApplyInputBlockState();
+        SpmMapSweep::SetGamePaused(true);
+        SpmMapSweep::LogRadialSystemLevel("open");
         RT_LOGF(RT_TAG_RUNTIME, "[radial] %s open: %d selectable, current %d, highlighted %d\n",
                 RadialWhat(g_radial.pixl), g_radial.count, g_radial.current,
                 g_radial.entries[g_radialSel.highlighted].value);
@@ -3213,8 +3231,6 @@ void DrawRadial() {
     ImDrawList* list = ImGui::GetForegroundDrawList();
     const GameLayout::View view = GameLayout::GameView();
     const float k = view.scale;
-    const float t = std::chrono::duration<float>(Clock::now() - g_radialOpenedAt).count();
-    const float pop = std::min(1.0f, t * 6.0f);
     auto S = [&](float x, float y) { return ImVec2(view.centerX + x * k, view.centerY - y * k); };
     auto Txt = [&](const std::string& s, float x, float y, float size, uint32_t rgba) {
         if (!gameFont) {
@@ -3227,44 +3243,55 @@ void DrawRadial() {
         }
         GameLayout::DrawText(list, view, *font, GameLayout::Utf16(s), x, y, size, rgba, rgba, 1.0f, 1, 1);
     };
+    auto Measure = [&](const std::string& text, float size) {
+        return gameFont ? GameLayout::MeasureText(*font, GameLayout::Utf16(text), size)
+                        : ImGui::GetFont()->CalcTextSizeA(size * k * 0.9f, FLT_MAX, 0.0f, text.c_str()).x / k;
+    };
     auto Fit = [&](const std::string& text, float size, float maxW) {
-        const float w = gameFont ? GameLayout::MeasureText(*font, GameLayout::Utf16(text), size)
-                                 : ImGui::GetFont()->CalcTextSizeA(size * k * 0.9f, FLT_MAX, 0.0f, text.c_str()).x / k;
-        return w > maxW && w > 0.0f ? size * maxW / w : size;
+        return SpmRadial::FitTextSize(size, Measure(text, size), maxW);
+    };
+    auto Plate = [&](float x, float y, float w, float h, ImU32 fill, ImU32 border, float borderW) {
+        const float rounding = std::min(h * 0.5f, 18.0f) * k;  // a plate, never an oval the text can fall out of
+        list->AddRectFilled(S(x - w * 0.5f + 4.0f, y + h * 0.5f - 4.0f), S(x + w * 0.5f + 4.0f, y - h * 0.5f - 4.0f),
+                            IM_COL32(0, 0, 0, 90), rounding);
+        list->AddRectFilled(S(x - w * 0.5f, y + h * 0.5f), S(x + w * 0.5f, y - h * 0.5f), fill, rounding);
+        list->AddRect(S(x - w * 0.5f, y + h * 0.5f), S(x + w * 0.5f, y - h * 0.5f), border, rounding, 0, borderW * k);
     };
     list->AddRectFilled(viewport->Pos, ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y),
                         IM_COL32(10, 16, 40, 150));
     const int count = g_radial.count;
-    const float ring = (count <= 4 ? 142.0f : 158.0f) * (0.88f + 0.12f * pop);
-    const float disc = count <= 4 ? 46.0f : count <= 8 ? 38.0f : 31.0f;
-    // The ring the discs sit on, a paper circle behind them.
-    list->AddCircle(S(0.0f, 0.0f), ring * k, IM_COL32(255, 252, 240, 120), 64, 3.0f * k);
+    const SpmRadial::Layout layout = SpmRadial::LayoutFor(count);
+    // One text size for the whole ring, fitted to the longest name as
+    // measured in the player's font and language: names are never clipped,
+    // never hard-coded, and never a different size from their neighbours.
+    std::vector<std::string> names;
+    float longest = 0.0f;
     for (int i = 0; i < count; ++i) {
-        const float a = 6.283185307f * float(i) / float(count);
-        const float x = std::sin(a) * ring, y = std::cos(a) * ring;
+        names.push_back(RadialEntryName(g_radial.entries[i], g_radial.pixl));
+        longest = std::max(longest, Measure(names.back(), layout.textSize));
+    }
+    const float textSize = SpmRadial::FitTextSize(layout.textSize, longest, layout.plateW - 18.0f);
+    // The ellipse the plates sit on, a paper ring behind them.
+    list->AddEllipse(S(0.0f, 0.0f), ImVec2(layout.ringX * k, layout.ringY * k), IM_COL32(255, 252, 240, 120), 0.0f, 64,
+                     3.0f * k);
+    for (int i = 0; i < count; ++i) {
+        const SpmRadial::Point p = SpmRadial::EntryPoint(count, i);
         const bool sel = i == g_radialSel.highlighted;
         const bool current = g_radial.entries[i].value == g_radial.current;
-        const float r = disc * (sel ? 1.12f : 1.0f);
-        list->AddCircleFilled(S(x + 4.0f, y - 4.0f), r * k, IM_COL32(0, 0, 0, 90), 40);
-        list->AddCircleFilled(S(x, y), r * k,
-                              sel ? IM_COL32(254, 230, 133, 255)
-                                  : current ? IM_COL32(214, 230, 246, 255) : IM_COL32(255, 252, 240, 255),
-                              40);
-        list->AddCircle(S(x, y), r * k, sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255), 40,
-                        (sel ? 5.0f : 3.0f) * k);
-        const std::string name = RadialEntryName(g_radial.entries[i], g_radial.pixl);
-        Txt(name, x, y, Fit(name, count <= 4 ? 19.0f : 15.0f, r * 1.7f), 0x18120CFFu);
-        if (current)  // the one in use, under its name
-            list->AddCircleFilled(S(x, y - r * 0.58f), 4.0f * k, IM_COL32(220, 60, 40, 255), 16);
+        Plate(p.x, p.y, layout.plateW, layout.plateH,
+              sel ? IM_COL32(254, 230, 133, 255) : current ? IM_COL32(214, 230, 246, 255) : IM_COL32(255, 252, 240, 255),
+              sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255), sel ? 5.0f : 3.0f);
+        Txt(names[i], p.x, p.y, textSize, 0x18120CFFu);
+        if (current)  // the one in use, pinned to the top edge of its plate
+            list->AddCircleFilled(S(p.x, p.y + layout.plateH * 0.5f), 5.0f * k, IM_COL32(220, 60, 40, 255), 16);
     }
-    // The centre: what the ring is for, and the highlighted name at reading size.
-    list->AddCircleFilled(S(4.0f, -4.0f), 70.0f * k, IM_COL32(0, 0, 0, 90), 48);
-    list->AddCircleFilled(S(0.0f, 0.0f), 70.0f * k, IM_COL32(255, 252, 240, 255), 48);
-    list->AddCircle(S(0.0f, 0.0f), 70.0f * k, IM_COL32(24, 18, 12, 255), 48, 4.0f * k);
-    Txt(g_radial.pixl ? "Pixl" : "Character", 0.0f, 30.0f, 16.0f, 0x6A5A48FFu);
-    const std::string name = RadialEntryName(g_radial.entries[g_radialSel.highlighted], g_radial.pixl);
-    Txt(name, 0.0f, -2.0f, Fit(name, 27.0f, 124.0f), 0x18120CFFu);
-    Txt("A choose    B back", 0.0f, -34.0f, 13.0f, 0x6A5A48FFu);
+    // The centre card: what the ring is for, and the highlighted name at
+    // reading size, fitted to the card the same measured way.
+    Plate(0.0f, 0.0f, 184.0f, 98.0f, IM_COL32(255, 252, 240, 255), IM_COL32(24, 18, 12, 255), 4.0f);
+    Txt(g_radial.pixl ? "Pixl" : "Character", 0.0f, 32.0f, 15.0f, 0x6A5A48FFu);
+    const std::string name = names[g_radialSel.highlighted];
+    Txt(name, 0.0f, 2.0f, Fit(name, 27.0f, 164.0f), 0x18120CFFu);
+    Txt("A choose    B back", 0.0f, -30.0f, Fit("A choose    B back", 13.0f, 164.0f), 0x6A5A48FFu);
 }
 
 void ApplyInputBlockState() {
@@ -6155,8 +6182,20 @@ void DrawOptionsMenu() {
 }
 } // namespace
 
+bool RadialMenuOpen() noexcept { return g_radialOpen.load(); }
+
 void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept {
     if (chan != 0) return;
+    // The radial first, and only the radial: while it is up nothing of the
+    // pad reaches the game, pointer included, and the first sample after it
+    // closes captures whatever the closing press is still holding, so A, B
+    // and the rest stay suppressed until let go (spm_radial.h). With no
+    // radial up and nothing suppressed this changes no sample, so Options
+    // below keeps its own working freeze and input path exactly.
+    const bool radialOpen = g_radialOpen.load();
+    if (g_radialClosePending.exchange(false)) g_radialGuard.MenuClosed();
+    g_radialGuard.Apply(radialOpen, sample.hold, sample.clHold, sample.pointerValid);
+    if (radialOpen) return;
     constexpr uint32_t kLeft = 0x0001, kRight = 0x0002, kDown = 0x0004, kUp = 0x0008, kTwo = 0x0100, kOne = 0x0200,
                        kB = 0x0400, kA = 0x0800, kHome = 0x8000;
     const uint32_t hold = sample.hold;
@@ -6189,11 +6228,6 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
     s_prevShoulders = shoulders;
     // Buttons that closed the menu stay away from the game until they are let go.
     g_optSuppress &= hold;
-    if (g_radialOpen) {  // the ring owns the pad: nothing reaches the game, held buttons stay suppressed after it
-        g_optSuppress |= hold;
-        sample.hold &= ~g_optSuppress;
-        return;
-    }
     if (pressed & kHome) {  // the game's own HOME Menu never opens: Options takes its place
         RequestOptionsToggle();
         g_optSuppress |= kHome;

@@ -6,7 +6,7 @@
 // The choice half of the L3/R3 radial (settings_overlay.cpp), kept free of
 // SDL, ImGui and guest memory so a host test can cover it
 // (switch/tests/quick_cycle_test.cpp). Entry 0 sits at the top and the rest
-// run clockwise, the same order the discs are drawn in. Stick coordinates
+// run clockwise, the same order the plates are drawn in. Stick coordinates
 // are SDL's: +x right, +y down, about -1..1.
 namespace SpmRadial {
 
@@ -14,12 +14,118 @@ inline constexpr float kRecentreRadius = 0.25f;
 inline constexpr float kAimRadius = 0.45f;
 inline constexpr int64_t kTimeoutMs = 8000;
 
+// Where the name plates sit, in the overlay's layout units (456 across the
+// picture's height, so 228 to the top or bottom edge; a 4:3 picture is 304
+// to either side, 16:9 about 405). The ring is an ellipse, wider than it is
+// tall because every picture the port presents is, and the entries are
+// horizontal paper name plates rather than discs: a name is a wide, short
+// thing, and the first hardware run showed plain circles either clipping it
+// or shrinking it past reading. Every tier is sized so no two plates touch
+// and the whole ring fits the narrowest picture (4:3), which the host test
+// checks for every count it covers; the selected plate keeps the same
+// geometry (colour and border carry the highlight), so the fit never
+// changes while the menu is up. Text is measured at run time in whatever
+// font and language the player has and one uniform size is fitted to the
+// longest name (FitTextSize below), so no name is hard-coded here and a
+// long localized name shrinks the ring's text together instead of
+// overflowing its plate. The centre card always carries the highlighted
+// name at reading size.
+struct Layout {
+    float ringX, ringY;    // the ellipse the plate centres sit on
+    float plateW, plateH;  // one name plate
+    float textSize;        // before fitting to the longest measured name
+};
+inline Layout LayoutFor(int count) {
+    if (count <= 4) return {175.0f, 150.0f, 132.0f, 44.0f, 20.0f};
+    if (count <= 8) return {205.0f, 168.0f, 112.0f, 38.0f, 18.0f};
+    if (count <= 11) return {215.0f, 172.0f, 100.0f, 36.0f, 17.0f};
+    if (count <= 13) return {225.0f, 176.0f, 92.0f, 34.0f, 16.0f};
+    return {232.0f, 180.0f, 80.0f, 32.0f, 15.0f};
+}
+struct Point {
+    float x, y;  // layout units, +y up, entry 0 at the top, clockwise
+};
+inline Point EntryPoint(int count, int index) {
+    const Layout layout = LayoutFor(count);
+    constexpr float kPi = 3.14159265358979323846f;
+    const float a = 2.0f * kPi * float(index) / float(count > 0 ? count : 1);
+    return {std::sin(a) * layout.ringX, std::cos(a) * layout.ringY};
+}
+// The size at which text measured `measuredAtBase` wide at `base` fits
+// `maxWidth`, never larger than the base. No floor: a floor would be a
+// promise to overflow, and the centre card carries the name large anyway.
+inline float FitTextSize(float base, float measuredAtBase, float maxWidth) {
+    return measuredAtBase > maxWidth && measuredAtBase > 0.0f ? base * maxWidth / measuredAtBase : base;
+}
+
+// The buttons a radial menu owns, across its close. The first hardware run
+// leaked the confirming A and the cancelling B into the game: the press is
+// handled as an SDL event, which closes the menu before the game thread's
+// next KPAD sample ever sees the button held, so suppression that only
+// records buttons sampled while the menu is open records nothing. Closing
+// therefore arms a capture: the first sample after the close, whatever it
+// holds, is suppressed until each button is let go. That one rule covers
+// A confirm, B cancel, the same click, the timeout, leaving the map and a
+// disconnect (a vanished pad samples as nothing held, which clears the
+// suppression instead of sticking it), and it is radial-only state, so
+// Options keeps its own working path untouched. The pointer is blanked
+// while the menu is open: the guest input block zeroes buttons and sticks
+// but never the emulated IR pointer, so Tippi's pointer walked in over a
+// frozen world when the Pixl stick moved.
+struct InputGuard {
+    uint32_t suppressed = 0, suppressedClassic = 0;
+    bool captureNext = false;
+
+    void MenuClosed() { captureNext = true; }
+
+    void Apply(bool menuOpen, uint32_t& hold, uint32_t& classic, bool& pointerValid) {
+        suppressed &= hold;  // let go is let go: nothing stays suppressed past its release
+        suppressedClassic &= classic;
+        if (menuOpen || captureNext) {
+            suppressed |= hold;
+            suppressedClassic |= classic;
+            // The capture is spent only by a sample taken after the close:
+            // one that races the close and still sees the menu open must
+            // not spend it before the closing press can be sampled.
+            if (!menuOpen) captureNext = false;
+        }
+        if (menuOpen) pointerValid = false;
+        hold &= ~suppressed;
+        classic &= ~suppressedClassic;
+    }
+};
+
+// The right stick as the IR pointer's source, across a radial menu. While
+// the menu is up the stick aims the ring, not Tippi, and a stick still held
+// over at the close must not summon her the moment the world resumes: it
+// aims the pointer again only after it has been seen centred once, the
+// same recentring rule the ring itself uses.
+struct PointerGuard {
+    bool needsCentre = false;
+
+    bool StickMayAim(bool menuOpen, bool stickDeflected) {
+        if (menuOpen) {
+            needsCentre = true;
+            return false;
+        }
+        if (needsCentre) {
+            if (stickDeflected) return false;
+            needsCentre = false;
+        }
+        return true;
+    }
+};
+
 // The entry a stick direction points at, or -1 inside the aim deadzone.
 // Boundaries sit halfway between neighbouring discs.
 inline int IndexForStick(int count, float x, float y) {
     if (count <= 0 || x * x + y * y < kAimRadius * kAimRadius) return -1;
     constexpr float kPi = 3.14159265358979323846f;
-    float angle = std::atan2(x, -y);  // 0 at the top, clockwise
+    // The plates sit on an ellipse, so the stick is un-stretched by the same
+    // radii before its angle is taken: pointing straight at a plate selects
+    // that plate, and the boundaries stay halfway between neighbours.
+    const Layout layout = LayoutFor(count);
+    float angle = std::atan2(x / layout.ringX, -y / layout.ringY);  // 0 at the top, clockwise
     if (angle < 0.0f) angle += 2.0f * kPi;
     const int index = int(angle / (2.0f * kPi) * float(count) + 0.5f);
     return index % count;

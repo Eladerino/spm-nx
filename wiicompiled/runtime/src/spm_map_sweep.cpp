@@ -1302,6 +1302,12 @@ void SetGamePaused(bool paused) {
         }
     });
 }
+void LogRadialSystemLevel(const char* when) {
+    Enqueue([when](CpuContext* cpu) {
+        const int level = int(CallGuest(cpu, 0x801A7A4C, 0));  // spmarioGetSystemLevel
+        RT_LOGF(RT_TAG_RUNTIME, "[radial] freeze check (%s): system level %d (2 is frozen)\n", when, level);
+    });
+}
 void CurrentPlace(char* out, size_t size) {
     if (size == 0) return;
     std::lock_guard<std::mutex> lock(g_placeMutex);

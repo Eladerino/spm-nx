@@ -12,6 +12,9 @@ void HandleEvents(const AuroraEvent* events) noexcept;
 void Draw() noexcept;
 // The first remote's buttons, before the game reads them: HOME opens Options, which then takes the input.
 void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept;
+// The L3/R3 radial is up: the sticks aim the ring, so the emulated IR
+// pointer (virtual_remote.cpp) must not be aimed by them meanwhile.
+bool RadialMenuOpen() noexcept;
 bool StartupScreenVisible() noexcept;
 void NotifyStrapInputAccepted() noexcept;
 // WPAD bits to add to the game's input this read: after the cover's start press, A and 2

@@ -8,6 +8,8 @@
 #include "memory.h"
 #include "runtime_log.h"
 #include "save_state.h"
+#include "settings_overlay.h"
+#include "spm_radial.h"
 #include "wii_remote_input.h"
 
 #include <aurora/aurora.h>
@@ -681,6 +683,17 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     const uint64_t now = SDL_GetTicksNS();
     const float dt = lastNs ? std::min(0.1f, static_cast<float>(now - lastNs) / 1e9f) : 0.0f;
     lastNs = now;
+    // An L3/R3 radial owns the sticks while it is up (settings_overlay.cpp):
+    // the pointer neither moves nor lingers behind it, and the stick that
+    // aimed the ring must centre once before it can summon Tippi again.
+    // Radial-only; every other menu keeps the pointer behaviour it had.
+    static SpmRadial::PointerGuard radialPointer;
+    if (settings_overlay::RadialMenuOpen()) {
+        radialPointer.StickMayAim(true, false);
+        visibleUntilNs = 0;
+        mouseAiming = false;
+        return;
+    }
     // Arcade minigames aim with the pointer the whole time: once the stick has brought it up it stays, where it was,
     // instead of hiding after kLingerNs (issue #35).
     if (InArcade() && visibleUntilNs != 0) visibleUntilNs = now + kLingerNs;
@@ -694,15 +707,26 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     // Right stick of every gamepad (velocity).
     int count = 0;
     SDL_JoystickID* ids = SDL_GetGamepads(&count);
-    for (int i = 0; ids != nullptr && i < count; ++i) {
+    const auto rightStick = [&](int i, float& rx, float& ry) {
         SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);
-        if (pad == nullptr) continue;
-        const float rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f;
-        const float ry = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f;  // +y down, like KPAD pos
-        if (rx * rx + ry * ry < kStickDeadZone * kStickDeadZone) continue;
-        aim(false);
-        pos[0] += rx * kStickSpeed * dt;
-        pos[1] += ry * kStickSpeed * dt;
+        if (pad == nullptr) return false;
+        rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f;
+        ry = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f;  // +y down, like KPAD pos
+        return rx * rx + ry * ry >= kStickDeadZone * kStickDeadZone;
+    };
+    bool stickDeflected = false;
+    for (int i = 0; ids != nullptr && i < count; ++i) {
+        float rx = 0.0f, ry = 0.0f;
+        stickDeflected = rightStick(i, rx, ry) || stickDeflected;
+    }
+    if (radialPointer.StickMayAim(false, stickDeflected)) {
+        for (int i = 0; ids != nullptr && i < count; ++i) {
+            float rx = 0.0f, ry = 0.0f;
+            if (!rightStick(i, rx, ry)) continue;
+            aim(false);
+            pos[0] += rx * kStickSpeed * dt;
+            pos[1] += ry * kStickSpeed * dt;
+        }
     }
     SDL_free(ids);
 

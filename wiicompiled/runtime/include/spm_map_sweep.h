@@ -66,6 +66,10 @@ int TakeRadialSnapshot(RadialSnapshot& out);
 void CancelRadialSnapshot();             // a pending request is dropped whole, whenever its job runs
 void SelectCharacter(int index);         // the radial's exact hero, the cycle's guards and seam
 void SelectPixl(int id);                 // the radial's exact Pixl, the cycle's guards and seam
+// One log line with the guest system level, queued behind whatever pause or
+// unpause job went in before it (the queue is FIFO), so a hardware log can
+// prove the radial's freeze engaged and later let go. `when` is a literal.
+void LogRadialSystemLevel(const char* when);
 void SwitchCharacter(int index);     // 0 Mario, 1 Peach, 2 Bowser, 3 Luigi: anywhere, joining first if needed  // pouchAddItem for each id not owned yet (maps, catch cards)
 void RemoveCharOrPixl(int itemId);   // character / Pixl slot; not the character played or the Pixl in use
 void Unlock(int itemId, bool pixl);   // add the character / Pixl item, then make it selectable

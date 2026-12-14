@@ -98,13 +98,18 @@ int main() {
                   "radial every disc centre aims at itself");
         }
     }
-    // Just either side of the boundary between disc 0 and disc 1 of 13.
+    // Just either side of the boundary between plate 0 and plate 1 of 13.
+    // The plates sit on an ellipse, so the boundary direction is stretched
+    // by the same radii the plates are.
     {
         const float half = 3.141592654f / 13.0f;
-        Check(SpmRadial::IndexForStick(13, std::sin(half - 0.01f), -std::cos(half - 0.01f)) == 0,
-              "radial boundary low side");
-        Check(SpmRadial::IndexForStick(13, std::sin(half + 0.01f), -std::cos(half + 0.01f)) == 1,
-              "radial boundary high side");
+        const SpmRadial::Layout layout = SpmRadial::LayoutFor(13);
+        const auto toward = [&](float a) {
+            return SpmRadial::IndexForStick(13, std::sin(a) * layout.ringX / 200.0f,
+                                            -std::cos(a) * layout.ringY / 200.0f);
+        };
+        Check(toward(half - 0.01f) == 0, "radial boundary low side");
+        Check(toward(half + 0.01f) == 1, "radial boundary high side");
     }
 
     // Recentring: a click while moving preselects nothing.
@@ -137,6 +142,112 @@ int main() {
     Check(sel.Confirm() == 0 && !sel.open && sel.Confirm() == -1, "radial confirm once");
     sel.Open(4, 99, 0);
     Check(sel.highlighted == 0, "radial bad current falls to first");
+
+    // The closing press must not leak, on any close path. The race that
+    // leaked on hardware: the SDL press closes the menu before the game
+    // thread samples the button held, so the open samples never see it.
+    {
+        constexpr uint32_t kA = 0x0800, kB = 0x0400, kOther = 0x0100;
+        SpmRadial::InputGuard guard;
+        uint32_t hold = 0, classic = 0;
+        bool pointer = true;
+        guard.Apply(true, hold, classic, pointer);
+        Check(hold == 0 && !pointer, "radial pointer blanked while open");
+        guard.MenuClosed();  // A confirm, never sampled while open
+        hold = kA; pointer = true;
+        guard.Apply(false, hold, classic, pointer);
+        Check(hold == 0, "radial A confirm captured after close");
+        hold = kA;
+        guard.Apply(false, hold, classic, pointer);
+        Check(hold == 0, "radial A held stays suppressed across the unfreeze");
+        hold = kA | kOther;
+        guard.Apply(false, hold, classic, pointer);
+        Check(hold == kOther, "radial a fresh button beside the held A still works");
+        hold = 0;
+        guard.Apply(false, hold, classic, pointer);
+        hold = kA;
+        guard.Apply(false, hold, classic, pointer);
+        Check(hold == kA, "radial A works again after release");
+        // B cancel on either radial is the same capture, Classic bits too.
+        guard.MenuClosed();
+        hold = kB; classic = 0x20;
+        guard.Apply(false, hold, classic, pointer);
+        Check(hold == 0 && classic == 0, "radial B cancel captured after close");
+        hold = kB; classic = 0x20;
+        guard.Apply(false, hold, classic, pointer);
+        Check(hold == 0 && classic == 0, "radial B held stays suppressed");
+        hold = 0; classic = 0;
+        guard.Apply(false, hold, classic, pointer);
+        hold = kB;
+        guard.Apply(false, hold, classic, pointer);
+        Check(hold == kB, "radial B works again after release");
+        // Timeout or same-click with a button held, then a disconnect.
+        guard.MenuClosed();
+        hold = kOther;
+        guard.Apply(false, hold, classic, pointer);
+        Check(hold == 0, "radial timeout captures what is held");
+        hold = 0; classic = 0;  // the pad vanished: nothing held
+        guard.Apply(false, hold, classic, pointer);
+        hold = kOther;
+        guard.Apply(false, hold, classic, pointer);
+        Check(hold == kOther, "radial disconnect sticks nothing");
+        // A sample racing the close, still seeing the menu open, must not
+        // spend the capture before the closing press is sampled.
+        guard.MenuClosed();
+        hold = 0;
+        guard.Apply(true, hold, classic, pointer);
+        hold = kA;
+        guard.Apply(false, hold, classic, pointer);
+        Check(hold == 0, "radial capture survives a sample racing the close");
+        // No radial, nothing suppressed: the sample is untouched, which is
+        // what leaves Options on its own path.
+        SpmRadial::InputGuard idle;
+        hold = kA | kB; classic = 0x20; pointer = true;
+        idle.Apply(false, hold, classic, pointer);
+        Check(hold == (kA | kB) && classic == 0x20 && pointer, "radial guard idle changes nothing");
+    }
+    {
+        SpmRadial::PointerGuard pointer;
+        Check(pointer.StickMayAim(false, true), "pointer stick aims normally");
+        Check(!pointer.StickMayAim(true, true), "pointer stick is the ring's while open");
+        Check(!pointer.StickMayAim(false, true), "pointer held stick summons nothing at the close");
+        Check(pointer.StickMayAim(false, false), "pointer recentre hands the stick back");
+        Check(pointer.StickMayAim(false, true), "pointer aims again after recentring");
+    }
+
+    // Name plates: no two touch, the ring fits the narrowest picture the
+    // port presents (4:3 is 304 units to a side, 228 to the top; 16:9 is
+    // wider still), the centre card clears every plate, pointing straight
+    // at a plate selects it, and measured text always fits its plate.
+    for (int count : {2, 3, 4, 11, 13, 16}) {
+        const SpmRadial::Layout layout = SpmRadial::LayoutFor(count);
+        for (int i = 0; i < count; ++i) {
+            const SpmRadial::Point p = SpmRadial::EntryPoint(count, i);
+            Check(std::fabs(p.x) + layout.plateW * 0.5f + 4.0f <= 304.0f, "radial plate fits a 4:3 picture");
+            Check(std::fabs(p.x) + layout.plateW * 0.5f + 4.0f <= 405.0f, "radial plate fits a 16:9 picture");
+            Check(std::fabs(p.y) + layout.plateH * 0.5f + 4.0f <= 228.0f, "radial plate fits the height");
+            Check(std::fabs(p.x) >= 92.0f + layout.plateW * 0.5f || std::fabs(p.y) >= 49.0f + layout.plateH * 0.5f,
+                  "radial plate clears the centre card");
+            const float len = std::sqrt(p.x * p.x + p.y * p.y);
+            Check(SpmRadial::IndexForStick(count, p.x / len, -p.y / len) == i,
+                  "radial pointing at a plate selects it");
+            for (int j = i + 1; j < count; ++j) {
+                const SpmRadial::Point q = SpmRadial::EntryPoint(count, j);
+                Check(std::fabs(p.x - q.x) >= layout.plateW || std::fabs(p.y - q.y) >= layout.plateH,
+                      "radial plates never overlap");
+            }
+        }
+        // A long localized name, measured far wider than its plate, and a
+        // short one: the fitted size fits the long one and never grows.
+        const float inner = layout.plateW - 18.0f;
+        const float fitted = SpmRadial::FitTextSize(layout.textSize, inner * 2.5f, inner);
+        Check(fitted < layout.textSize && std::fabs(inner * 2.5f * fitted / layout.textSize - inner) < 0.01f,
+              "radial long name fits its plate exactly");
+        Check(SpmRadial::FitTextSize(layout.textSize, inner * 0.5f, inner) == layout.textSize,
+              "radial short name keeps the base size");
+        Check(SpmRadial::FitTextSize(layout.textSize, 0.0f, inner) == layout.textSize,
+              "radial unmeasured name keeps the base size");
+    }
 
     if (failures != 0) {
         std::printf("%d failure(s)\n", failures);
