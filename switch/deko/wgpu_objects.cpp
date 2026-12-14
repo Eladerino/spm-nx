@@ -686,6 +686,7 @@ void __wrap_wgpuBufferRelease(WGPUBuffer buffer) {
 namespace swdk::wg {
 namespace {
 std::atomic<uint64_t> g_mapWaits{0}, g_mapWaitNs{0}, g_mapWaitMaxNs{0};
+std::atomic<uint64_t> g_mapWinWaits{0}, g_mapWinNs{0}, g_mapWinMaxNs{0};
 }  // namespace
 
 MapWaitStats map_wait_stats_take() {
@@ -693,6 +694,13 @@ MapWaitStats map_wait_stats_take() {
     s.count = g_mapWaits.exchange(0, std::memory_order_relaxed);
     s.totalNs = g_mapWaitNs.exchange(0, std::memory_order_relaxed);
     s.maxNs = g_mapWaitMaxNs.exchange(0, std::memory_order_relaxed);
+    return s;
+}
+MapWaitStats map_wait_window_take() {
+    MapWaitStats s;
+    s.count = g_mapWinWaits.exchange(0, std::memory_order_relaxed);
+    s.totalNs = g_mapWinNs.exchange(0, std::memory_order_relaxed);
+    s.maxNs = g_mapWinMaxNs.exchange(0, std::memory_order_relaxed);
     return s;
 }
 }  // namespace swdk::wg
@@ -711,6 +719,11 @@ WGPUFuture __wrap_wgpuBufferMapAsync(WGPUBuffer buffer, WGPUMapMode mode, size_t
             g_mapWaitNs.fetch_add(ns, std::memory_order_relaxed);
             uint64_t prev = g_mapWaitMaxNs.load(std::memory_order_relaxed);
             while (ns > prev && !g_mapWaitMaxNs.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
+            }
+            g_mapWinWaits.fetch_add(1, std::memory_order_relaxed);
+            g_mapWinNs.fetch_add(ns, std::memory_order_relaxed);
+            prev = g_mapWinMaxNs.load(std::memory_order_relaxed);
+            while (ns > prev && !g_mapWinMaxNs.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
             }
             const uint64_t ms = ns / 1000000;
             if (ms >= 4) SWDK_LOG_LIMITED(16, "buffers: a map waited %llu ms for the GPU", (unsigned long long)ms);

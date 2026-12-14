@@ -49,6 +49,7 @@ extern "C" void spm_dlprobe_set(bool enabled);
 // way: diag_init and diag_set forward the "bboxcache" and "bboxshadow" switches to it.
 extern "C" void spm_bboxcache_set(bool enabled);
 extern "C" void spm_bboxshadow_set(bool enabled);
+extern "C" void aurora_nosnapcopy_set(bool on);  // nosnapcopy (lib/gx/gx.cpp counters)
 // The runtime's hitNameToPtr persistent index (hit_index.cpp), declared here the same
 // way: diag_init and diag_set forward the "hitindex" and "hitindexshadow" switches to it.
 extern "C" void spm_hitindex_set(bool enabled);
@@ -166,6 +167,11 @@ constexpr DiagKey kDiagKeys[] = {
     {"zfreezelazy", &Diag::zfreezeLazy},
     {"bboxcache", &Diag::bboxCache},   {"bboxshadow", &Diag::bboxShadow},
     {"hitindex", &Diag::hitIndex},   {"hitindexshadow", &Diag::hitIndexShadow},
+    {"gpu60state", &Diag::gpu60State},
+    {"dkbinddedup", &Diag::dkBindDedup}, {"dkibkeep", &Diag::dkIbKeep},
+    {"dkemptyvb", &Diag::dkEmptyVb},     {"gxblendoff", &Diag::gxBlendOff},
+    {"gxdepthoff", &Diag::gxDepthOff},   {"dkpipededup", &Diag::dkPipeDedup},
+    {"dkdirectstage", &Diag::dkDirectStage}, {"nosnapcopy", &Diag::noSnapCopy},
 };
 
 const DiagKey* find_diag_key(const char* name) {
@@ -486,6 +492,11 @@ void diag_init() {
     // from the value ("" is the default pad-record.bin, resolved by the runtime).
     if (g_diag.padRecord) spm_input_record_set(true);
     if (g_diag.padReplay) spm_input_replay_set(g_padReplayFile);
+    // gpu60: forward nosnapcopy and register the window printer once (the
+    // [g60stage] line prints every window so a control arm carries the
+    // map-wait witness; the state line only while an item is on).
+    aurora_nosnapcopy_set(g_diag.noSnapCopy.load(std::memory_order_relaxed));
+    AuroraSetPerfWindowHook(&gpu60_window_hook);
 }
 
 // diag_set (dk.h): the runtime path for the same switches. Every switch stores its field, which
@@ -514,6 +525,7 @@ bool diag_set(const char* key, bool on) {
     else if (!std::strcmp(key, "bboxshadow")) spm_bboxshadow_set(on);
     else if (!std::strcmp(key, "hitindex")) spm_hitindex_set(on);
     else if (!std::strcmp(key, "hitindexshadow")) spm_hitindexshadow_set(on);
+    else if (!std::strcmp(key, "nosnapcopy")) aurora_nosnapcopy_set(on);
     else if (!std::strcmp(key, "axfxnative")) spm_axfx_native_set(on);
     else if (!std::strcmp(key, "reverboff")) spm_reverboff_set(on);
     else if (!std::strcmp(key, "godmode")) spm_godmode_set(on);

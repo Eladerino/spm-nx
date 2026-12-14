@@ -214,6 +214,11 @@ struct MapWaitStats {
     uint64_t count = 0, totalNs = 0, maxNs = 0;
 };
 MapWaitStats map_wait_stats_take();
+// The same waits on the perftimer window's clock (the [g60stage] line): the
+// pacing line above takes its own counters every 600 presents, and the
+// staging map that can actually block is end_batch's next-slot MapAsync,
+// which Aurora's [frametime] mapwait does not time.
+MapWaitStats map_wait_window_take();
 
 std::string to_string(WGPUStringView s);
 // log a message the first `limit` times its call site is reached
