@@ -235,8 +235,12 @@ void append_record(uint64_t key, ShaderStage stage, const CompiledStage& cs, con
         if (logged++ < 3) dklog("shaders: cannot append to %s", kCachePath);
         return;
     }
-    fwrite(rec.data(), 1, rec.size(), f);
-    fclose(f);
+    // A short write leaves half a record at the end; the next boot's load cuts it off.
+    const bool wrote = fwrite(rec.data(), 1, rec.size(), f) == rec.size();
+    if (fclose(f) != 0 || !wrote) {
+        static int logged = 0;
+        if (logged++ < 3) dklog("shaders: short write to %s (SD card full?)", kCachePath);
+    }
 }
 
 void write_header() {
@@ -313,6 +317,19 @@ void read_cache_file() {
         e->state = Entry::Ready;
         g_entries[key] = std::move(e);
         loaded++;
+    }
+    // Appends go to the end of the file, so anything past the last whole record (a write
+    // cut short by a crash, a power-off or a full card) would sit in front of every later
+    // record and the loop above would stop there on every boot. Keep only the good part.
+    if (at < data.size()) {
+        bool kept = false;
+        if (FILE* w = fopen(kCachePath, "wb")) {
+            kept = fwrite(data.data(), 1, at, w) == at;
+            kept = fclose(w) == 0 && kept;
+        }
+        dklog("shaders: %s had %zu bytes past the last whole record: %s", kCachePath, data.size() - at,
+              kept ? "cut off" : "could not rewrite, starting again");
+        if (!kept) write_header();
     }
     g_stats.fromFile = loaded;
     dklog("shaders: %s: %zu compiled stages loaded in %.0f ms (%zu bad records), %u KiB of code", kCachePath, loaded,
