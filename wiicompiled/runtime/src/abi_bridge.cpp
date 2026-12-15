@@ -68,7 +68,9 @@ struct IndirectCallOverride {
     RawDispatchRecord record{};
     bool resolved = false;
 };
-constexpr size_t kMaxIndirectCallOverrides = 16;
+// Room to spare: registrations happen in static init, and one past the end is only a log line,
+// so the override it drops would quietly fall back to the translated body.
+constexpr size_t kMaxIndirectCallOverrides = 32;
 std::array<IndirectCallOverride, kMaxIndirectCallOverrides>& IndirectCallOverrides() {
     static std::array<IndirectCallOverride, kMaxIndirectCallOverrides> overrides{};
     return overrides;
