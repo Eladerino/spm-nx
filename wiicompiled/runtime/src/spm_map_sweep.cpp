@@ -3,6 +3,7 @@ extern "C" unsigned g_spmGameClear;
 extern "C" int g_spmSweepDump;
 #include "spm_map_sweep.h"
 #include "spm_quick_cycle.h"
+#include "spm_gn2_intro_fix_pure.h"
 #include <aurora/aurora.h>
 #include "spm_prepare_graphics.h"
 #include "abi_bridge.h"
@@ -988,6 +989,68 @@ static void FrancisRevealFix(uint32_t presentedFrames) {
     }
 }
 
+// Issue #34 (Gap of Crag, gn2_01): the intro gives each NPC a frame-paced first walk
+// (25 units, about 63 frames at the script step), the parent then waits a wall-clock
+// wait_msec 1000 plus the frame-paced door child, and a second walk reuses the same
+// NPC-side target, speed and duration. Below retail frame rates the first walk is
+// still alive when the second starts; whichever completes first zeroes the shared
+// speed, and a sunflower stranded a fraction of a unit short of its target leaves
+// the parent polling an event that can never finish. Hardware state at the hang
+// showed exactly that: the poll on its wait_frm 1, the second walk called every
+// frame, speed bits zero just short of the target. Frame-pace the parent wait
+// instead: wait_frm 63 scales with the clock the first walk runs on, and the door
+// child after it is further margin, so the race is closed at any frame rate. At
+// 60 fps this is about 50 ms longer than retail, a guest-visible pacing change.
+// Guarded Francis-style on the fresh map name and the two exact script words, so
+// nothing else is ever written. US0 / relF only: on another region the words will
+// not match, this logs once per map entry and writes nothing, and that region keeps
+// the retail bug until its own anchor is derived; no address is guessed.
+static void Gn2IntroWaitFix(uint32_t presentedFrames) {
+    static bool s_inGn2 = false;
+    static bool s_mismatchLogged = false;
+    uint32_t now = 0, gp = 0;
+    char map[32] = {};
+    const bool inGn2 = Memory::TryRead32(kNowSeq, now) && now == 2 && Memory::TryRead32(kGp, gp) &&
+                       gp >= 0x80004000 && Memory::Contains(gp + 0x44, sizeof map) &&
+                       [&] {
+                           for (uint32_t i = 0; i + 1 < sizeof map && (map[i] = char(Memory::Read8(gp + 0x44 + i))); ++i) {}
+                           return std::strcmp(map, "gn2_01") == 0;
+                       }();
+    if (!inGn2) {
+        s_inGn2 = false;
+        return;
+    }
+    if (!s_inGn2) {
+        s_inGn2 = true;
+        s_mismatchLogged = false;
+    }
+    using namespace SpmGn2IntroFixPure;
+    uint32_t op = 0, arg = 0;
+    if (!Memory::TryRead32(kAnchor, op) || !Memory::TryRead32(kAnchor + 4, arg)) return;  // not resident yet; retry
+    switch (Classify(op, arg)) {
+        case Words::Retail: {
+            Memory::Write32(kAnchor + 4, kFixedArg);
+            Memory::Write32(kAnchor, kFixedOp);
+            uint32_t backOp = 0, backArg = 0;
+            const bool ok = Memory::TryRead32(kAnchor, backOp) && Memory::TryRead32(kAnchor + 4, backArg) &&
+                            Classify(backOp, backArg) == Words::Fixed;
+            RT_LOGF(RT_TAG_RUNTIME, "[i34-fix] gn2_01 intro wait_msec 1000 -> wait_frm 63 at 0x%08X readback=%s (f=%u)\n",
+                    kAnchor, ok ? "ok" : "FAILED", presentedFrames);
+            break;
+        }
+        case Words::Fixed:
+            break;  // already applied, or the module stayed resident
+        case Words::Other:
+            if (!s_mismatchLogged) {
+                s_mismatchLogged = true;
+                RT_LOGF(RT_TAG_RUNTIME,
+                        "[i34-fix] gn2_01 words %08X/%u at 0x%08X are not the US0 retail pair; no write (US-only fix) (f=%u)\n",
+                        op, arg, kAnchor, presentedFrames);
+            }
+            break;
+    }
+}
+
 // ---- [clocks] clock-regime printer -------------------------------------------------
 // One [clocks] line at boot and whenever the read-back regime changes, read from the
 // hardware via libnx clkrst -- the old pcvGetClockRate IPC only exists on firmware
@@ -1144,6 +1207,7 @@ void Tick(CpuContext* cpu, uint32_t presentedFrames) {
     TrackPlace(cpu, presentedFrames);
     ClocksStep(presentedFrames);
     FrancisRevealFix(presentedFrames);
+    Gn2IntroWaitFix(presentedFrames);
     RttLogStep(cpu, presentedFrames);
     Assert57SelfTest(cpu);
     CheatSelfTest(cpu);
