@@ -166,14 +166,25 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   left stick puts that slot's built-in binding back. Changes apply immediately,
   no restart. The PC build's separate Controller rows for players 2 to 4 are not shown
   on Switch: this game is single-player, and player 1 is this list.
-- **Display** holds Resolution, Aspect ratio, the FPS counter, the CRT filter and Vignette (post effects on the finished picture, both off by default) and Texture replacements
-  (the master switch for the replacement button icons and prompt pictures; takes effect
-  after a restart). **Sound** holds the Master, Music, Sound effects, Voices and UI
+- **Display** groups its rows under three headings. Picture holds Resolution, Aspect ratio and
+  Texture replacements (the master switch for the replacement button icons and prompt
+  pictures; takes effect after a restart). Effects holds Bloom, Spinning coins (Aurora's
+  animated tile patches, including spinning coins and ? blocks), and the CRT filter and
+  Vignette (post effects on the finished picture, both off by default). On screen holds the
+  FPS counter and Menu look. Bloom and Spinning coins were on the Developer page until
+  December 2026; they save to the same keys as before, so a setting made there carries over.
+- **Menu look** picks how this menu is drawn: Classic, upstream's card and the default, or
+  Notebook, the port's own look, which draws the same pages as a notebook page with bookmark
+  tabs, a highlighter on the chosen row and the help text on a taped note. It changes at once
+  and is saved as `menu_look` (`classic` or `notebook`) under `[video]`; Reset all settings
+  puts it back to Classic. Both looks name the pad buttons that select and close the menu as
+  they are bound on the Controls page, so the footer stays right after a remap.
+- **Sound** holds the Master, Music, Sound effects, Voices and UI
   volumes, and Mute.
 - **Developer** and **Diagnostics** are this port's own two pages, added after upstream's
   six (they replaced a separate Developer shell, which has been retired). Developer holds
-  Bloom, Disable copy filter, Skip draws while shaders compile, Frame graph, the Audio
-  mix worker toggle, Spinning coins, a Texture dumps switch (writes every unmatched
+  Disable copy filter, Skip draws while shaders compile, Frame graph, the Audio
+  mix worker toggle, a Texture dumps switch (writes every unmatched
   texture to `Cache/texture_dumps` under the name a replacement would use, for making
   new replacement pictures; takes effect after a restart),
   and a Clear shader cache row (deletes the compiled shader cache on the next launch; the

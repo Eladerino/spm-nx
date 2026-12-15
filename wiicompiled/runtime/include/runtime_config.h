@@ -51,6 +51,7 @@ struct RuntimeUserConfig {
     std::optional<bool> disableCopyFilter;
     std::optional<int32_t> crtFilter;    // [video] crt_filter: the CRT post filter step, 0 off .. 4 max
     std::optional<int32_t> crtVignette;  // [video] crt_vignette: its vignette step, 0 off .. 4 max
+    std::optional<bool> menuNotebook;    // [video] menu_look: "notebook" for the Notebook Options card, else Classic
     std::optional<bool> textureReplacements;
     std::optional<bool> textureDumps;
     std::optional<bool> showFps;
@@ -622,6 +623,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.crtFilter = FindConfigInt(document, "video", "crt_filter");
     config.crtVignette = FindConfigInt(document, "video", "crt_vignette");
+    if (auto value = FindConfigValue<std::string>(document, "video", "menu_look")) {
+        config.menuNotebook = *value == "notebook";  // any other value reads as Classic
+    }
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
     config.showDeveloperOptions = FindConfigValue<bool>(document, "dev", "show_developer_options");
     config.mousePointer = FindConfigValue<bool>(document, "input", "mouse_pointer");
@@ -916,6 +920,16 @@ inline bool SetCrtVignette(int32_t value) {
     value = value < 0 ? 0 : value > 4 ? 4 : value;
     Mutable().crtVignette = value;
     return WriteSetting("video", "crt_vignette", std::to_string(value));
+}
+
+// The Options card's look (Display > Menu look): Notebook or Classic, the default.
+inline bool MenuNotebook(bool fallback = false) {
+    return Get().menuNotebook.value_or(fallback);
+}
+
+inline bool SetMenuNotebook(bool value) {
+    Mutable().menuNotebook = value;
+    return WriteSetting("video", "menu_look", FormatString(value ? "notebook" : "classic"));
 }
 
 inline bool MousePointer(bool fallback = true) {

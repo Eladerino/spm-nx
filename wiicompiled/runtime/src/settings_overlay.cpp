@@ -6,6 +6,7 @@
 #include <cstdlib>
 extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint32_t* height);
 #include "netplay/game_layout.h"
+#include "options_notebook.h"
 #include "netplay_lobby.h"
 #include "netplay_ui.h"
 #include "settings_overlay.h"
@@ -4918,6 +4919,7 @@ void ResetAllSettings() {
     AxDspHle::SetMixWorkerEnabled(true);
     RuntimeConfigFile::SetAudioMixWorker(true);
     SetSpinningCoins(true);
+    RuntimeConfigFile::SetMenuNotebook(false);
     RuntimeConfigFile::Mutable().textureDumps = false;
     RuntimeConfigFile::WriteSetting("video", "texture_dumps", "false");
     // Diagnostics: the switches, then the file, persisted the page's own way.
@@ -4928,6 +4930,26 @@ void ResetAllSettings() {
     WriteDiagFileBack();
 #endif
 }
+
+#if defined(__SWITCH__)
+// Bloom and Spinning coins lived on the Developer page until Dec 2026. Both change what a
+// player sees in the picture, so they sit with the Display page's Effects now; the keys they
+// save are the same as before.
+OptRow BloomRow() {
+    return {"Bloom", OnOff((RuntimeConfigFile::DisabledPostProcessingPaths(0) & 0x10u) == 0), [](int) {
+        // Bloom is bit 0x10 of the disable mask; the row is ON when the bit is CLEAR.
+        const uint32_t paths = RuntimeConfigFile::DisabledPostProcessingPaths(0);
+        const uint32_t next = (paths & 0x10u) == 0 ? (paths | 0x10u) : (paths & ~0x10u);
+        RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(next);
+        RuntimeConfigFile::SetDisabledPostProcessingPaths(next);
+    }, "Enables the game's bloom post-processing. Bloom is the only post-processing path this build can switch off."};
+}
+
+OptRow SpinningCoinsRow() {
+    return {"Spinning coins", OnOff(SpinningCoins()), [](int) { SetSpinningCoins(!SpinningCoins()); },
+            "Enables Aurora's animated tile texture patches, including spinning coins and ? blocks. Turn it off if a patched tile looks wrong."};
+}
+#endif
 
 std::vector<OptRow> OptionsRows(int tab) {
     std::vector<OptRow> rows;
@@ -5188,6 +5210,38 @@ std::vector<OptRow> OptionsRows(int tab) {
             RuntimeConfigFile::Mutable().textureReplacements = !texReplacements;
             RuntimeConfigFile::WriteSetting("video", "texture_replacements", !texReplacements ? "true" : "false");
         }, "Enables replacement textures, including button icons, prompt pictures, the Controls panel, and installed texture packs. Applies after a restart."});
+        rows.push_back({"Menu look", RuntimeConfigFile::MenuNotebook() ? "Notebook" : "Classic", [](int) {
+            RuntimeConfigFile::SetMenuNotebook(!RuntimeConfigFile::MenuNotebook());
+        }, "How this menu looks. Notebook turns the card into a notebook page: bookmark tabs, a highlighter on the chosen row and help on a taped note. Changes at once."});
+        // Grouped the way the Notebook proposal laid the page out (Dec 2026): what the picture
+        // is, the effects on it, and what is drawn over it. The rows above are built in the
+        // order they always were and only placed here, so each row's code and saved key stay
+        // as they were; a row this list does not name still shows, at the end.
+        {
+            std::vector<OptRow> built = std::move(rows);
+            rows.clear();
+            auto take = [&built, &rows](const char* label) {
+                for (auto it = built.begin(); it != built.end(); ++it)
+                    if (it->label == label) {
+                        rows.push_back(std::move(*it));
+                        built.erase(it);
+                        return;
+                    }
+            };
+            rows.push_back(SectionHeading("Picture"));
+            take("Resolution");
+            take("Aspect ratio");
+            take("Texture replacements");
+            rows.push_back(SectionHeading("Effects"));
+            rows.push_back(BloomRow());
+            rows.push_back(SpinningCoinsRow());
+            take("CRT filter");
+            take("Vignette");
+            rows.push_back(SectionHeading("On screen"));
+            take("FPS counter");
+            take("Menu look");
+            for (OptRow& row : built) rows.push_back(std::move(row));
+        }
 #endif
     } else if (tab == 2) {
         rows.push_back({"Master volume", Percent(g_audioVolumePercent), [](int d) {
@@ -5350,13 +5404,6 @@ std::vector<OptRow> OptionsRows(int tab) {
         // This port's own page: the Developer shell's renderer and audio
         // rows, with the shell's labels and the same getter / apply calls.
         rows.push_back(SectionHeading("Picture"));
-        rows.push_back({"Bloom", OnOff((RuntimeConfigFile::DisabledPostProcessingPaths(0) & 0x10u) == 0), [](int) {
-            // Bloom is bit 0x10 of the disable mask; the row is ON when the bit is CLEAR.
-            const uint32_t paths = RuntimeConfigFile::DisabledPostProcessingPaths(0);
-            const uint32_t next = (paths & 0x10u) == 0 ? (paths | 0x10u) : (paths & ~0x10u);
-            RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(next);
-            RuntimeConfigFile::SetDisabledPostProcessingPaths(next);
-        }, "Enables the game's bloom post-processing. Bloom is the only post-processing path this build can switch off."});
         const bool copyFilter = RuntimeConfigFile::DisableCopyFilter(true);
         rows.push_back({"Disable copy filter", OnOff(copyFilter), [copyFilter](int) {
             aurora_set_disable_copy_filter(!copyFilter);
@@ -5376,8 +5423,6 @@ std::vector<OptRow> OptionsRows(int tab) {
             RuntimeConfigFile::SetAudioMixWorker(!mixWorker);
         }, "Runs the AX/DSP voice mix on a worker thread instead of inline. Turn it off if you suspect an audio problem."});
         rows.push_back(SectionHeading("Textures and cache"));
-        rows.push_back({"Spinning coins", OnOff(SpinningCoins()), [](int) { SetSpinningCoins(!SpinningCoins()); },
-                        "Enables Aurora's animated tile texture patches, including spinning coins and ? blocks. Turn it off if a patched tile looks wrong."});
         const bool texDumps = RuntimeConfigFile::TextureDumps(false);
         rows.push_back({"Texture dumps", OnOff(texDumps), [texDumps](int) {
             // Same shape as Texture replacements above; main.cpp reads the
@@ -6003,6 +6048,24 @@ void HandleOptionsInput() {
     if (ev & kOptConfirm) row.step(0);
 }
 
+#if defined(__SWITCH__)
+// The menu footer on Switch. The PC footer names the Wii Remote's buttons (A / 2, B / 1),
+// which are not on a Switch pad. FilterMenuInput reads the Controls page's bindings (select
+// on Jump / Confirm, back on Use a Pixl / Cancel), so the footer names those two rows' first
+// slots as the Controls page shows them, and a remap never leaves it wrong. HOME always closes.
+std::string SwitchMenuFooter() {
+    const int index = PADGetIndexForPort(static_cast<uint32_t>(g_controllerPort));
+    auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<uint32_t>(index)) : nullptr;
+    const int style = pad != nullptr ? VirtualRemote::PadStyleOf(pad) : 2;
+    const auto firstButton = [style](int action, const char* fallback) {
+        const std::vector<std::string> names = GamepadBindingNames(style, action);
+        return names.empty() ? std::string(fallback) : GamepadBindingLabel(names.front(), style);
+    };
+    return "Up/Down choose   Left/Right change   " + firstButton(4, "Jump") + " select   " + firstButton(5, "Pixl") +
+           " / HOME close";
+}
+#endif
+
 void DrawOptionsMenu() {
     if (!g_optOpen) return;
     static const std::shared_ptr<GameLayout::Font> font = GameLayout::LoadFont("papermarioset_US.bfn");
@@ -6042,6 +6105,69 @@ void DrawOptionsMenu() {
 
     list->AddRectFilled(viewport->Pos, ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y),
                         IM_COL32(10, 16, 40, 150));
+    // The Quit and Reset prompts, drawn over either look of the card.
+    const auto DrawPrompts = [&] {
+        if (g_optQuitPrompt) {
+            Box(-200, 70, 200, -70, IM_COL32(255, 252, 240, 255), 16.0f, 6.0f);
+            Txt("Quit to desktop?", 0, 32, 28.0f, 0x18120CFFu, 1);
+            for (int i = 0; i < 2; ++i) {
+                const float cx = i == 0 ? -90.0f : 90.0f;
+                const bool sel = g_optQuitChoice == i;
+                Box(cx - 70, -12, cx + 70, -52, sel ? IM_COL32(254, 230, 133, 255) : IM_COL32(236, 228, 210, 255), 12.0f,
+                    sel ? 5.0f : 3.0f, sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255));
+                Txt(i == 0 ? "Quit" : "Cancel", cx, -32, 22.0f, 0x18120CFFu, 1);
+            }
+        }
+
+        if (g_optResetPrompt) {
+            Box(-200, 70, 200, -70, IM_COL32(255, 252, 240, 255), 16.0f, 6.0f);
+            Txt("Reset all settings?", 0, 32, 28.0f, 0x18120CFFu, 1);
+            for (int i = 0; i < 2; ++i) {
+                const float cx = i == 0 ? -90.0f : 90.0f;
+                const bool sel = g_optResetChoice == i;
+                Box(cx - 70, -12, cx + 70, -52, sel ? IM_COL32(254, 230, 133, 255) : IM_COL32(236, 228, 210, 255), 12.0f,
+                    sel ? 5.0f : 3.0f, sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255));
+                Txt(i == 0 ? "Reset" : "Cancel", cx, -32, 22.0f, 0x18120CFFu, 1);
+            }
+        }
+    };
+#if defined(__SWITCH__)
+    if (RuntimeConfigFile::MenuNotebook()) {
+        // The Notebook look (options_notebook.cpp): the same rows, selection and text
+        // drawing as the card below, only laid out as a notebook page.
+        const std::vector<OptRow> optRows = OptionsRows(g_optTab);
+        std::vector<options_notebook::Row> nbRows;
+        nbRows.reserve(optRows.size());
+        for (const OptRow& r : optRows) nbRows.push_back({r.label, r.value, r.value2, r.help, r.heading, r.cells});
+        options_notebook::Pen pen;
+        pen.list = list;
+        pen.centerX = view.centerX;
+        pen.centerY = view.centerY;
+        pen.k = k;
+        pen.pop = pop;
+        pen.t = t;
+        pen.text = [&](const std::string& s, float x, float y, float size, uint32_t rgba, int originH, float outline,
+                       uint32_t outlineRgba) { Txt(s, x, y, size, rgba, originH, outline, outlineRgba); };
+        pen.measure = [&](const std::string& s, float size) {
+            return gameFont ? GameLayout::MeasureText(*font, GameLayout::Utf16(s), size)
+                            : ImGui::GetFont()->CalcTextSizeA(size * k * 0.9f, FLT_MAX, 0.0f, s.c_str()).x / k;
+        };
+        options_notebook::State st;
+        st.tabs = kOptTabs;
+        st.tabCount = kOptTabCount;
+        st.tab = g_optTab;
+        st.row = g_optRow;
+        st.gamepadCol = g_optGamepadCol;
+        st.plates = true;
+        // The Notebook footer adds the L and R page keys, which the Classic footer leaves out.
+        const std::string footer = SwitchMenuFooter() + "   L/R pages";
+        st.footer = footer.c_str();
+        if (g_optTab == 3) st.pageNote = "Select: set the highlighted slot. Right stick: cancel. Left stick: back to default.";
+        options_notebook::Draw(pen, st, nbRows);
+        DrawPrompts();
+        return;
+    }
+#endif
     const float hw = 340.0f, top = 196.0f, bottom = -212.0f;
     Box(-hw + 12, top - 12, hw + 12, bottom - 12, IM_COL32(0, 0, 0, 90), 18.0f, 0.0f);   // shadow
     Box(-hw, top, hw, bottom, IM_COL32(255, 252, 240, 255), 18.0f, 6.0f);              // the paper card
@@ -6212,31 +6338,13 @@ void DrawOptionsMenu() {
         Txt(footer, 0, bottom + 78.0f + helpRise, Fit(footer, 14.0f, 2 * hw - 40.0f), 0x8A7A68FFu, 1);
     }
 #endif
+#if defined(__SWITCH__)
+    Txt(SwitchMenuFooter(), 0, bottom + 22.0f, 14.0f, 0x8A7A68FFu, 1);
+#else
     Txt("Up/Down choose   Left/Right change   A / 2 select   B / 1 / HOME close", 0, bottom + 22.0f, 14.0f, 0x8A7A68FFu, 1);
+#endif
 
-    if (g_optQuitPrompt) {
-        Box(-200, 70, 200, -70, IM_COL32(255, 252, 240, 255), 16.0f, 6.0f);
-        Txt("Quit to desktop?", 0, 32, 28.0f, 0x18120CFFu, 1);
-        for (int i = 0; i < 2; ++i) {
-            const float cx = i == 0 ? -90.0f : 90.0f;
-            const bool sel = g_optQuitChoice == i;
-            Box(cx - 70, -12, cx + 70, -52, sel ? IM_COL32(254, 230, 133, 255) : IM_COL32(236, 228, 210, 255), 12.0f,
-                sel ? 5.0f : 3.0f, sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255));
-            Txt(i == 0 ? "Quit" : "Cancel", cx, -32, 22.0f, 0x18120CFFu, 1);
-        }
-    }
-
-    if (g_optResetPrompt) {
-        Box(-200, 70, 200, -70, IM_COL32(255, 252, 240, 255), 16.0f, 6.0f);
-        Txt("Reset all settings?", 0, 32, 28.0f, 0x18120CFFu, 1);
-        for (int i = 0; i < 2; ++i) {
-            const float cx = i == 0 ? -90.0f : 90.0f;
-            const bool sel = g_optResetChoice == i;
-            Box(cx - 70, -12, cx + 70, -52, sel ? IM_COL32(254, 230, 133, 255) : IM_COL32(236, 228, 210, 255), 12.0f,
-                sel ? 5.0f : 3.0f, sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255));
-            Txt(i == 0 ? "Reset" : "Cancel", cx, -32, 22.0f, 0x18120CFFu, 1);
-        }
-    }
+    DrawPrompts();
 }
 } // namespace
 
