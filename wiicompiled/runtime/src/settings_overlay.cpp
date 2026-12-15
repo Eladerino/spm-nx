@@ -1077,6 +1077,65 @@ std::string GamepadBindingLabel(const std::string& name, int style) {
     return name;
 }
 
+// The Kenney button icons (UserData/button_icons/nintendo/ui/buttons,
+// tools/make-button-icons.py), loaded lazily once per style and file and
+// shared by the Controls panel and both Options looks. The token map is
+// controls_model::ButtonIconFile, the one place that decides which art an
+// input gets. Only the Nintendo set ships per-button art, so Xbox and
+// PlayStation, a token with no truthful art (misc1, paddles, touchpad) and
+// a missing icons folder all come back empty and the caller keeps its text
+// label: an icon never replaces a label with nothing, and a missing file is
+// only looked for once.
+struct ButtonIcon {
+    ImTextureID id{};
+    float aspect = 1.0f;
+};
+const ButtonIcon& ButtonIconFor(int style, const std::string& token) {
+    static const ButtonIcon kNone;
+    if (style != 2) return kNone;  // the generated Switch set alone
+    const std::string file = controls_model::ButtonIconFile(token);
+    if (file.empty()) return kNone;
+    static std::unordered_map<std::string, ButtonIcon> cache;
+    const std::string key = std::to_string(style) + "/" + file;
+    const auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    ButtonIcon icon;
+    const auto path = RuntimeConfigFile::ApplicationDataDirectory() / "button_icons" / "nintendo" / "ui" /
+                      "buttons" / (file + ".png");
+    uint32_t w = 0, h = 0;
+    if (uint8_t* rgba = aurora_load_png_rgba(RuntimeConfigFile::PathToUtf8(path).c_str(), &w, &h)) {
+        if (w > 0 && h > 0) {
+            icon.id = aurora_imgui_add_texture(w, h, rgba);
+            icon.aspect = static_cast<float>(w) / static_cast<float>(h);
+        }
+        std::free(rgba);
+    }
+    return cache.emplace(key, icon).first->second;
+}
+// The ink chip's width at a chip height, or 0 when the token has no art to
+// draw, so a caller can lay a group out before drawing any of it.
+float ButtonIconWidth(int style, const std::string& token, float height) {
+    const ButtonIcon& icon = ButtonIconFor(style, token);
+    return icon.id ? height * icon.aspect + 4.0f : 0.0f;
+}
+// One icon on its ink chip, left edge at x and vertically centred on y, in
+// the caller's layout units through its own coordinate map. The Kenney art
+// is white with see-through details (a D-pad direction's arm is red), so it
+// needs the dark chip behind it to read at all and is never tinted past the
+// fade's alpha: an ink tint would kill the red arm and the letter holes.
+template <typename At>
+bool DrawButtonIcon(ImDrawList* list, const At& at, float scale, int style, const std::string& token, float x,
+                    float y, float height, int alpha = 255) {
+    const ButtonIcon& icon = ButtonIconFor(style, token);
+    if (!icon.id) return false;
+    const float iconW = height * icon.aspect;
+    list->AddRectFilled(at(x, y + height / 2), at(x + iconW + 4.0f, y - height / 2), IM_COL32(24, 18, 12, alpha),
+                        5.0f * scale);
+    list->AddImage(icon.id, at(x + 2.0f, y + height / 2), at(x + 2.0f + iconW, y - height / 2), ImVec2(0, 0),
+                   ImVec2(1, 1), IM_COL32(255, 255, 255, alpha));
+    return true;
+}
+
 // One gamepad slot's cell text in the Controls page's binding table: the
 // slot's label, with "(also on <action>)" noted when another shown action
 // answers to the same input: the button does both jobs in game, and the
@@ -1084,19 +1143,21 @@ std::string GamepadBindingLabel(const std::string& name, int style) {
 // display order with their resolved names, so the note names the first
 // conflicting action in that order. An empty slot never reaches here (the
 // builder draws "-" for it).
-std::string GamepadSlotCellText(int style, int action, const std::string& name,
+// The note alone, so a cell drawn as a Kenney icon can keep the conflict
+// beside the icon instead of dropping it with the label.
+std::string GamepadSlotCellNote(int action, const std::string& name,
                                 const std::vector<std::pair<int, std::vector<std::string>>>& shown) {
-    std::string text = GamepadBindingLabel(name, style);
     for (const auto& [other, otherNames] : shown) {
         if (other == action) continue;
-        if (std::find(otherNames.begin(), otherNames.end(), name) != otherNames.end()) {
-            text += " (also on ";
-            text += kGamepadActionLabels[other];
-            text += ")";
-            break;
-        }
+        if (std::find(otherNames.begin(), otherNames.end(), name) != otherNames.end())
+            return std::string("(also on ") + kGamepadActionLabels[other] + ")";
     }
-    return text;
+    return "";
+}
+std::string GamepadSlotCellText(int style, int action, const std::string& name,
+                                const std::vector<std::pair<int, std::vector<std::string>>>& shown) {
+    const std::string note = GamepadSlotCellNote(action, name, shown);
+    return GamepadBindingLabel(name, style) + (note.empty() ? "" : " " + note);
 }
 
 // The [gamepad] grammar name for a captured input (a gamepad button index,
@@ -3761,16 +3822,16 @@ void DrawControlsPanel() {
     struct Style {
         bool loaded = false;
         Sprite pad, icons[8];
-        // Per-button art: ui/buttons/<SDL name>.png and buttons.txt (where each named button
-        // sits on the picture). The badges pinned on the picture and the dynamic callouts
-        // both read these. Only the generated Switch set ships them; other styles keep the
-        // per-action icons for every callout.
-        Sprite buttonIcons[8];
-        ImVec2 buttonSpots[8];
-        bool buttonSpotLoaded[8] = {};
+        // buttons.txt: where each named button sits on the picture, for the seats the
+        // picture actually shows. The per-button art itself is the shared Kenney cache
+        // (ButtonIconFor), so the badges, the callouts and Options can never disagree.
+        // Only the generated Switch set ships either; other styles keep text.
+        ImVec2 buttonSpots[12];
+        bool buttonSpotLoaded[12] = {};
     };
-    static const char* const kButtonNames[8] = {"a", "b", "x", "y", "rightshoulder",
-                                                "righttrigger", "leftstick", "rightstick"};
+    static const char* const kButtonNames[12] = {"a", "b", "x", "y", "rightshoulder", "righttrigger",
+                                                 "leftstick", "rightstick", "dpup", "dpdown",
+                                                 "dpleft", "dpright"};
     static Style styles[3];
     static const char* const kActions[8] = {"", "", "move", "flip", "jump", "pixl", "tippi", "stylish"};
     Style& st = styles[style];
@@ -3790,13 +3851,11 @@ void DrawControlsPanel() {
         };
         st.pad = load(dir / "controller.png");
         for (int m = 2; m <= 7; ++m) st.icons[m] = load(dir / "ui" / (std::string(kActions[m]) + ".png"));
-        for (int b = 0; b < 8; ++b)
-            st.buttonIcons[b] = load(dir / "ui" / "buttons" / (std::string(kButtonNames[b]) + ".png"));
         std::string name;
         float fx = 0.0f, fy = 0.0f;
         std::ifstream buttons(dir / "buttons.txt");
         while (buttons >> name >> fx >> fy)
-            for (int b = 0; b < 8; ++b)
+            for (int b = 0; b < 12; ++b)
                 if (name == kButtonNames[b]) {
                     st.buttonSpots[b] = ImVec2(fx, fy);
                     st.buttonSpotLoaded[b] = true;
@@ -3806,8 +3865,9 @@ void DrawControlsPanel() {
     // (controls_model.h) in both looks, same bounds, content, fixed
     // callout slots and fades; Notebook changes chrome only. Example
     // bindings in any drawing are never read: every tag comes from the
-    // live bindings, a bound input without art gets a code-drawn tag
-    // (ZR reads ZR, never R art), only an empty action reads not set,
+    // live bindings, as the Kenney icon where the set has truthful art
+    // (ZR is ZR, never R) and a text tag where it does not, only an
+    // empty action reads not set,
     // and a leader line is drawn only to a seat that is actually known.
     // Missing controller art keeps the whole text panel.
     EnsureControlsUsable(style);
@@ -3885,8 +3945,11 @@ void DrawControlsPanel() {
     }
 
     // Picture and known seats. Generic: the shipped controller art and the
-    // seats buttons.txt actually names, minus righttrigger (its spot and
-    // art are R's, so a ZR line there would lie). Handheld, only when the
+    // seats buttons.txt actually names (face buttons, R's top edge, both
+    // sticks and the measured D-pad; L, ZL, ZR, Plus, Minus and Home are
+    // not in this picture, so no seat is invented for them), minus
+    // righttrigger even when a stale buttons.txt still names it at R's
+    // spot, so a ZR line there can never lie. Handheld, only when the
     // form hook says so: a code-drawn slab whose seats this code defines.
     constexpr float kPadW = 270.0f, kPadCX = 0.0f, kPadCY = 28.0f;
     const float padH = st.pad.id && st.pad.aspect > 0.0f ? kPadW / st.pad.aspect : 150.0f;
@@ -3925,25 +3988,35 @@ void DrawControlsPanel() {
     } else if (st.pad.id) {
         list->AddImage(st.pad.id, at(kPadCX - kPadW / 2, kPadCY + padH / 2), at(kPadCX + kPadW / 2, kPadCY - padH / 2),
                        ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
-        for (int b = 0; b < 8; ++b) {
+        for (int b = 0; b < 12; ++b) {
             if (!st.buttonSpotLoaded[b] || std::string(kButtonNames[b]) == "righttrigger") continue;
             seats.push_back({kButtonNames[b],
                              ImVec2(kPadCX - kPadW / 2 + st.buttonSpots[b].x * kPadW,
                                     kPadCY + padH / 2 - st.buttonSpots[b].y * padH)});
         }
-        // Fixed seat badges (identity, never an action), as before.
-        static const int kSeatButtons[6] = {6, 7, 3, 2, 0, 1};
-        for (int s = 0; s < 6; ++s) {
-            const int b = kSeatButtons[s];
+        // Fixed seat badges (identity, never an action): the plain sticks,
+        // never the press art a binding click means, the whole D-pad at its
+        // measured seat, and the four printed face letters. No shoulder or
+        // system badge: this picture does not show those buttons.
+        static const struct {
+            const char* seat;
+            const char* token;
+            float size;
+        } kSeatBadges[] = {{"leftstick", "leftstick_plain", 36.0f}, {"rightstick", "rightstick_plain", 36.0f},
+                           {"dpup", "dpad", 34.0f}, {"y", "y", 30.0f}, {"x", "x", 30.0f},
+                           {"a", "a", 30.0f}, {"b", "b", 30.0f}};
+        for (const auto& badge : kSeatBadges) {
             ImVec2 p;
-            if (!seatOf(kButtonNames[b], p)) continue;
-            const float size = b >= 6 ? 36.0f : 30.0f;
-            if (st.buttonIcons[b].id) {
+            if (!seatOf(badge.seat, p)) continue;
+            const float size = badge.size;
+            const ButtonIcon& icon = ButtonIconFor(style, badge.token);
+            if (icon.id) {
+                const float w = size * icon.aspect;
                 list->AddCircleFilled(at(p.x, p.y), size * 0.54f * view.scale, ink);
-                list->AddImage(st.buttonIcons[b].id, at(p.x - size / 2, p.y + size / 2), at(p.x + size / 2, p.y - size / 2),
+                list->AddImage(icon.id, at(p.x - w / 2, p.y + size / 2), at(p.x + w / 2, p.y - size / 2),
                                ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
             } else {
-                const std::string label = GamepadBindingLabel(kButtonNames[b], style);
+                const std::string label = GamepadBindingLabel(badge.seat, style);
                 if (label.size() != 1) continue;
                 list->AddCircleFilled(at(p.x, p.y), size / 2 * view.scale, IM_COL32(255, 255, 255, a(255)));
                 list->AddCircle(at(p.x, p.y), size / 2 * view.scale, ink, 0, 2.0f * view.scale);
@@ -3958,40 +4031,64 @@ void DrawControlsPanel() {
     // Fixed callout slots; only tags and the leader line move with a remap.
     // Bubble gating is preserved: Flip, Jump, Pixl and Tippi appear as the
     // game reveals them, Shake is always in the note below.
-    struct Callout { std::string title; std::vector<std::string> tags; std::vector<std::string> seatNames; bool show = true; };
+    // One tag: the live input token for its Kenney icon, the text label a
+    // missing icon falls back to, and a word either side of the icon where
+    // the gesture needs one (hold Minus, a stick click). The fallback text
+    // is the three joined, so no surface loses the gesture with the art.
+    struct Tag {
+        std::string token;
+        std::string label;
+        std::string before;
+        std::string after;
+    };
+    struct Callout { std::string title; std::vector<Tag> tags; std::vector<std::string> seatNames; bool show = true; };
     const auto actionTags = [&](int action) {
+        std::vector<Tag> out;
+        for (const std::string& n : binds[size_t(action)]) out.push_back({n, GamepadBindingLabel(n, style), "", ""});
+        if (out.empty()) out.push_back({"", "not set", "", ""});
+        return out;
+    };
+    // A stick direction sits at its stick's seat; every other input at its
+    // own, where the picture has one.
+    const auto seatNamesFor = [&](int action) {
         std::vector<std::string> out;
-        for (const std::string& n : binds[size_t(action)]) out.push_back(GamepadBindingLabel(n, style));
-        if (out.empty()) out.push_back("not set");
+        for (const std::string& n : binds[size_t(action)])
+            out.push_back(n.rfind("leftx", 0) == 0 || n.rfind("lefty", 0) == 0   ? "leftstick"
+                          : n.rfind("rightx", 0) == 0 || n.rfind("righty", 0) == 0 ? "rightstick"
+                                                                                     : n);
         return out;
     };
     const char* mode = g_stickClickRadial ? "Radial" : "Cycle";
-    std::vector<std::string> moveTags = {"Left stick"};
+    std::vector<Tag> moveTags = {{"leftstick_plain", "Left stick", "", ""}};
     {
         bool dpad = false;
         std::vector<std::string> extra;
         for (int action = 0; action < 4; ++action)
             for (const std::string& n : binds[size_t(action)]) {
                 if (n.rfind("dp", 0) == 0) dpad = true;
-                else if (n.rfind("left", 0) != 0 && !controls_model::Has(extra, n)) extra.push_back(n);
+                // The left stick's own axes are the plain stick above;
+                // anything else bound to movement is named, left side or not.
+                else if (n.rfind("leftx", 0) != 0 && n.rfind("lefty", 0) != 0 &&
+                         !controls_model::Has(extra, n))
+                    extra.push_back(n);
             }
-        if (dpad) moveTags.push_back("D-pad");
-        for (const std::string& n : extra) moveTags.push_back(GamepadBindingLabel(n, style));
+        if (dpad) moveTags.push_back({"dpad", "D-pad", "", ""});
+        for (const std::string& n : extra) moveTags.push_back({n, GamepadBindingLabel(n, style), "", ""});
     }
     const std::vector<Callout> left = {
-        {"Controls screen", actionTags(11), binds[11]},
+        {"Controls screen", actionTags(11), seatNamesFor(11)},
         {"Move", moveTags, {"leftstick"}, seen[2]},
-        {std::string("Switch character (") + mode + ")", {"L3 click"}, {"leftstick"}},
+        {std::string("Switch character (") + mode + ")", {{"leftstick", "L3", "", "click"}}, {"leftstick"}},
 #if defined(__SWITCH__)
-        {"Options", {"hold Minus"}, {"back"}},
+        {"Options", {{"back", "Minus", "hold", ""}}, {"back"}},
 #endif
     };
     const std::vector<Callout> right = {
-        {"Flip / Use Tippi", actionTags(6), binds[6], seen[3]},
-        {"Jump / Confirm", actionTags(4), binds[4], seen[4]},
-        {"Use a Pixl / Cancel", actionTags(5), binds[5], seen[5]},
-        {"Pause menu", actionTags(10), binds[10]},
-        {std::string("Switch Pixl (") + mode + ")", {"R3 click"}, {"rightstick"}},
+        {"Flip / Use Tippi", actionTags(6), seatNamesFor(6), seen[3]},
+        {"Jump / Confirm", actionTags(4), seatNamesFor(4), seen[4]},
+        {"Use a Pixl / Cancel", actionTags(5), seatNamesFor(5), seen[5]},
+        {"Pause menu", actionTags(10), seatNamesFor(10)},
+        {std::string("Switch Pixl (") + mode + ")", {{"rightstick", "R3", "", "click"}}, {"rightstick"}},
     };
     const auto drawCallouts = [&](const std::vector<Callout>& items, bool isRight) {
         static const float kLeftY[4] = {122.0f, 66.0f, 10.0f, -46.0f};
@@ -4011,22 +4108,40 @@ void DrawControlsPanel() {
                 list->AddCircle(at(p.x, p.y), 5.0f * view.scale, IM_COL32(255, 255, 255, a(255)), 0, 1.5f * view.scale);
                 break;
             }
-            text(co.title.c_str(), x0, y + 14.0f, fit(co.title, 16.0f, 196.0f), 0x18120CFFu, 0);
-            float tx = x0, ty = y - 8.0f;
-            for (const std::string& tag : co.tags) {
-                const float w = std::min(196.0f, textWidth(tag, 12.0f) + 16.0f);
-                if (tx > x0 && tx + w > x0 + 200.0f) { tx = x0; ty -= 24.0f; }
-                const bool unset = tag == "not set";
+            text(co.title.c_str(), x0, y + 17.0f, fit(co.title, 16.0f, 196.0f), 0x18120CFFu, 0);
+            float tx = x0, ty = y - 9.0f;
+            for (const Tag& tag : co.tags) {
+                const bool unset = tag.label == "not set";
+                const float iconW = unset ? 0.0f : ButtonIconWidth(style, tag.token, 22.0f);
+                const std::string words = (tag.before.empty() ? "" : tag.before + " ") + tag.label +
+                                          (tag.after.empty() ? "" : " " + tag.after);
+                const float beforeW = tag.before.empty() ? 0.0f : textWidth(tag.before, 12.0f) + 6.0f;
+                const float afterW = tag.after.empty() ? 0.0f : textWidth(tag.after, 12.0f) + 6.0f;
+                const float contentW = iconW > 0.0f ? beforeW + iconW + afterW : textWidth(words, 12.0f);
+                const float w = std::min(196.0f, contentW + 16.0f);
+                if (tx > x0 && tx + w > x0 + 200.0f) { tx = x0; ty -= 28.0f; }
                 if (!unset) {
-                    list->AddRectFilled(at(tx, ty + 10.0f), at(tx + w, ty - 10.0f), IM_COL32(250, 240, 210, a(255)), 6.0f * view.scale);
-                    list->AddRect(at(tx, ty + 10.0f), at(tx + w, ty - 10.0f), ink, 6.0f * view.scale, 0, 2.0f * view.scale);
+                    list->AddRectFilled(at(tx, ty + 13.0f), at(tx + w, ty - 13.0f), IM_COL32(250, 240, 210, a(255)), 6.0f * view.scale);
+                    list->AddRect(at(tx, ty + 13.0f), at(tx + w, ty - 13.0f), ink, 6.0f * view.scale, 0, 2.0f * view.scale);
                 } else {
                     for (float dx = 0.0f; dx < w; dx += 11.0f) {
-                        list->AddLine(at(tx + dx, ty + 10.0f), at(tx + std::min(dx + 6.0f, w), ty + 10.0f), IM_COL32(110, 97, 82, a(255)), 1.5f * view.scale);
-                        list->AddLine(at(tx + dx, ty - 10.0f), at(tx + std::min(dx + 6.0f, w), ty - 10.0f), IM_COL32(110, 97, 82, a(255)), 1.5f * view.scale);
+                        list->AddLine(at(tx + dx, ty + 13.0f), at(tx + std::min(dx + 6.0f, w), ty + 13.0f), IM_COL32(110, 97, 82, a(255)), 1.5f * view.scale);
+                        list->AddLine(at(tx + dx, ty - 13.0f), at(tx + std::min(dx + 6.0f, w), ty - 13.0f), IM_COL32(110, 97, 82, a(255)), 1.5f * view.scale);
                     }
                 }
-                text(tag.c_str(), tx + w / 2, ty, fit(tag, 12.0f, w - 8.0f), unset ? 0x6E6152FFu : 0x18120CFFu, 1);
+                if (iconW > 0.0f) {
+                    // White Kenney art on its ink chip, the fade in alpha
+                    // alone, with the gesture word beside it.
+                    float x = tx + (w - contentW) / 2;
+                    if (!tag.before.empty()) {
+                        text(tag.before.c_str(), x, ty, 12.0f, 0x18120CFFu, 0);
+                        x += beforeW;
+                    }
+                    DrawButtonIcon(list, at, view.scale, style, tag.token, x, ty, 22.0f, a(255));
+                    if (!tag.after.empty()) text(tag.after.c_str(), x + iconW + 6.0f, ty, 12.0f, 0x18120CFFu, 0);
+                } else {
+                    text(words.c_str(), tx + w / 2, ty, fit(words, 12.0f, w - 8.0f), unset ? 0x6E6152FFu : 0x18120CFFu, 1);
+                }
                 tx += w + 7.0f;
             }
         }
@@ -4036,6 +4151,9 @@ void DrawControlsPanel() {
 
     // The bottom note (taped in Notebook, plain in Classic): motion, Tippi,
     // touch, quick menu and every live close route. No gyro row exists.
+    // These stay sentences in text: the callouts above carry the icons, and
+    // a sentence with a live binding in the middle reads better whole than
+    // broken around a chip at this size.
     std::vector<std::string> lines;
     if (form == ControlsPadForm::SingleJoyCon) lines.push_back("A single Joy-Con is not supported.");
     lines.push_back("Shake: controller motion always works" +
@@ -4670,6 +4788,14 @@ struct OptRow {
     std::string value2;
     std::string value3;  // only where a third input exists
     int cellCount = 2;
+    // A binding cell's live input token and the note that must survive its
+    // Kenney icon (a conflict, hand-edited extras), plus the pad style the
+    // tokens belong to. The value strings stay the whole text, so a token
+    // with no art, a missing icons folder, not set and a capture all draw
+    // exactly what they drew before. An empty token is never an icon.
+    std::string cellTokens[3];
+    std::string cellNotes[3];
+    int cellStyle = 2;
 };
 
 // A section heading row, for OptionsRows builders: the draw renders it as a
@@ -5706,11 +5832,20 @@ std::vector<OptRow> OptionsRows(int tab) {
                     // One cell per slot: the slot's label, "-" when the slot
                     // is empty, "Press a button..." in the cell a capture is
                     // armed for.
+                    const auto cellNote = [&](int slot) {
+                        if (g_optGamepadCapture == action * 4 + slot || slot >= static_cast<int>(names.size()))
+                            return std::string();
+                        std::string note = GamepadSlotCellNote(action, names[static_cast<size_t>(slot)], shown);
+                        if (slot == 2 && names.size() > 3)  // hand-edited extras counted, never hidden
+                            note += (note.empty() ? "" : " ") +
+                                    std::string("(+" + std::to_string(names.size() - 3) + " more)");
+                        return note;
+                    };
                     const auto cellText = [&](int slot) {
                         if (g_optGamepadCapture == action * 4 + slot) return std::string("Press a button...");
                         if (slot >= static_cast<int>(names.size())) return std::string("not set");
                         std::string text = GamepadSlotCellText(style, action, names[static_cast<size_t>(slot)], shown);
-                        if (slot == 2 && names.size() > 3)  // hand-edited extras counted, never hidden
+                        if (slot == 2 && names.size() > 3)
                             text += " (+" + std::to_string(names.size() - 3) + " more)";
                         return text;
                     };
@@ -5722,6 +5857,15 @@ std::vector<OptRow> OptionsRows(int tab) {
                     row.value = cellText(0);
                     row.value2 = cellText(1);
                     if (row.cellCount > 2) row.value3 = cellText(2);
+                    row.cellStyle = style;
+                    for (int slot = 0; slot < row.cellCount; ++slot) {
+                        // Not set and a capture in progress keep their words;
+                        // a live input carries its token for the Kenney icon.
+                        if (g_optGamepadCapture == action * 4 + slot || slot >= static_cast<int>(names.size()))
+                            continue;
+                        row.cellTokens[slot] = names[static_cast<size_t>(slot)];
+                        row.cellNotes[slot] = cellNote(slot);
+                    }
                     row.step = [action](int d) {
                         // Confirm only: left and right move the cell focus
                         // (HandleOptionsInput spends them there, so step
@@ -6272,7 +6416,23 @@ void DrawOptionsMenu() {
         const std::vector<OptRow> optRows = OptionsRows(g_optTab);
         std::vector<options_notebook::Row> nbRows;
         nbRows.reserve(optRows.size());
-        for (const OptRow& r : optRows) nbRows.push_back({r.label, r.value, r.value2, r.help, r.heading, r.cells, r.value3, r.cellCount});
+        for (const OptRow& r : optRows) {
+            options_notebook::Row row;
+            row.label = r.label;
+            row.value = r.value;
+            row.value2 = r.value2;
+            row.help = r.help;
+            row.heading = r.heading;
+            row.cells = r.cells;
+            row.value3 = r.value3;
+            row.cellCount = r.cellCount;
+            for (int c = 0; c < 3; ++c) {
+                row.cellTokens[c] = r.cellTokens[c];
+                row.cellNotes[c] = r.cellNotes[c];
+            }
+            row.cellStyle = r.cellStyle;
+            nbRows.push_back(row);
+        }
         options_notebook::Pen pen;
         pen.list = list;
         pen.centerX = view.centerX;
@@ -6285,6 +6445,12 @@ void DrawOptionsMenu() {
         pen.measure = [&](const std::string& s, float size) {
             return gameFont ? GameLayout::MeasureText(*font, GameLayout::Utf16(s), size)
                             : ImGui::GetFont()->CalcTextSizeA(size * k * 0.9f, FLT_MAX, 0.0f, s.c_str()).x / k;
+        };
+        pen.iconWidth = [](const std::string& token, int style, float height) {
+            return ButtonIconWidth(style, token, height);
+        };
+        pen.icon = [&](const std::string& token, int style, float x, float y, float height) {
+            return DrawButtonIcon(list, S, k, style, token, x, y, height);
         };
         options_notebook::State st;
         st.tabs = kOptTabs;
@@ -6418,9 +6584,11 @@ void DrawOptionsMenu() {
             // (Fit still shrinks a longer cell, a conflict note, into its
             // column). The focused cell wears the red outline the tab
             // strip uses for focus.
-            // Code-drawn paper tags for every input (ZR reads ZR, a bound
-            // input without art is never not set); a third tag only where
-            // a third input exists, narrower so headings and rows stay.
+            // A paper tag per slot, the live input as its Kenney icon on
+            // an ink chip where the set has truthful art (ZR is ZR, never
+            // R), its text label where it does not, and never not set for
+            // a bound input; a third tag only where a third input exists,
+            // narrower so headings and rows stay.
             const bool three = row.cellCount > 2;
             const float cellCentres[3] = {three ? -40.0f : -5.0f, three ? 90.0f : 169.0f, 220.0f};
             const float cellW = three ? 124.0f : 166.0f;
@@ -6434,7 +6602,24 @@ void DrawOptionsMenu() {
                     list->AddLine(S(cellCentres[c] + dx, y + 12), S(cellCentres[c] + std::min(dx + 7.0f, cellW / 2), y + 12), IM_COL32(110, 97, 82, 255), 1.5f * k);
                     list->AddLine(S(cellCentres[c] + dx, y - 12), S(cellCentres[c] + std::min(dx + 7.0f, cellW / 2), y - 12), IM_COL32(110, 97, 82, 255), 1.5f * k);
                 }
-                Txt(cells[c], cellCentres[c], y, Fit(cells[c], 15.0f, cellW - 10.0f), unset ? 0x6E6152FFu : 0x18120CFFu, 1);
+                const float iconW = unset ? 0.0f : ButtonIconWidth(row.cellStyle, row.cellTokens[c], 22.0f);
+                if (iconW > 0.0f) {
+                    // The icon and its note as one centred group: a conflict
+                    // or hand-edited extras are never dropped with the label.
+                    const std::string& note = row.cellNotes[c];
+                    float noteSize = 12.0f, noteW = note.empty() ? 0.0f : helpWidth(note, noteSize);
+                    const float noteMax = cellW - 10.0f - iconW - 6.0f;
+                    if (noteW > noteMax && noteW > 0.0f) {
+                        noteSize *= noteMax / noteW;
+                        noteW = helpWidth(note, noteSize);
+                    }
+                    const float groupW = iconW + (note.empty() ? 0.0f : 6.0f + noteW);
+                    const float x = cellCentres[c] - groupW / 2;
+                    DrawButtonIcon(list, S, k, row.cellStyle, row.cellTokens[c], x, y, 22.0f);
+                    if (!note.empty()) Txt(note, x + iconW + 6.0f, y, noteSize, 0x18120CFFu, 0);
+                } else {
+                    Txt(cells[c], cellCentres[c], y, Fit(cells[c], 15.0f, cellW - 10.0f), unset ? 0x6E6152FFu : 0x18120CFFu, 1);
+                }
                 if (sel && c == g_optGamepadCol)
                     list->AddRect(S(cellCentres[c] - cellW / 2 - 3.0f, y + 15.0f), S(cellCentres[c] + cellW / 2 + 3.0f, y - 15.0f),
                                   IM_COL32(220, 60, 40, 255), 8.0f * k, 0, 3.0f * k);

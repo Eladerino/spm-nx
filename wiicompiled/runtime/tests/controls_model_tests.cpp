@@ -80,6 +80,42 @@ int main() {
     CHECK((cm::ValidOnly({"a", "bogus", "a", "lefttrigger"}) ==
            std::vector<std::string>{"a", "lefttrigger"}));
 
+    // Kenney icon files: every Nintendo input with truthful art, the
+    // synthetic plain sticks and D-pad, and text-only for the rest.
+    for (const char* n : {"a", "b", "x", "y", "back", "guide", "start", "leftshoulder",
+                          "rightshoulder", "lefttrigger", "righttrigger", "dpup", "dpdown",
+                          "dpleft", "dpright", "dpad"})
+        CHECK(cm::ButtonIconFile(n) == n);
+    CHECK(cm::ButtonIconFile("righttrigger") != cm::ButtonIconFile("rightshoulder"));  // ZR is never R
+    // Binding stick tokens are clicks, so press art; seats and Move ask
+    // for the plain synthetic tokens.
+    CHECK(cm::ButtonIconFile("leftstick") == "leftstick_press");
+    CHECK(cm::ButtonIconFile("rightstick") == "rightstick_press");
+    CHECK(cm::ButtonIconFile("leftstick_plain") == "leftstick");
+    CHECK(cm::ButtonIconFile("rightstick_plain") == "rightstick");
+    // Stick directions, signed and bare. Bare is the parser's positive
+    // direction and the label's word: right for x, down for y.
+    CHECK(cm::ButtonIconFile("leftx-") == "leftstick_left");
+    CHECK(cm::ButtonIconFile("leftx+") == "leftstick_right");
+    CHECK(cm::ButtonIconFile("leftx") == "leftstick_right");
+    CHECK(cm::ButtonIconFile("lefty-") == "leftstick_up");
+    CHECK(cm::ButtonIconFile("lefty+") == "leftstick_down");
+    CHECK(cm::ButtonIconFile("lefty") == "leftstick_down");
+    CHECK(cm::ButtonIconFile("rightx-") == "rightstick_left");
+    CHECK(cm::ButtonIconFile("rightx") == "rightstick_right");
+    CHECK(cm::ButtonIconFile("righty-") == "rightstick_up");
+    CHECK(cm::ButtonIconFile("righty") == "rightstick_down");
+    // No vendored art: the caller keeps the text label.
+    for (const char* n : {"misc1", "rightpaddle1", "leftpaddle1", "rightpaddle2",
+                          "leftpaddle2", "touchpad", "bogus", "", "not set"})
+        CHECK(cm::ButtonIconFile(n).empty());
+    // Every valid input either has art or is in the named text-only set.
+    for (const char* n : {"a", "b", "x", "y", "back", "guide", "start", "leftstick",
+                          "rightstick", "leftshoulder", "rightshoulder", "dpup", "dpdown",
+                          "dpleft", "dpright", "lefttrigger", "righttrigger", "leftx+", "lefty",
+                          "rightx-", "righty"})
+        CHECK(!cm::ButtonIconFile(n).empty());
+
     std::printf(failures ? "%d failures\n" : "controls_model: all checks pass\n", failures);
     return failures ? 1 : 0;
 }

@@ -124,6 +124,49 @@ inline std::string Repair(Bindings& b, const Bindings& defaults) {
     return note;
 }
 
+// The Kenney icon file (ui/buttons/<file>.png, tools/make-button-icons.py)
+// for one input token, or empty when the vendored Nintendo set has no
+// truthful art for it. This is the one token-to-file map: the panel, both
+// Options looks and the tests all read it, so a surface can never show a
+// different button from another. Only the Nintendo set ships per-button
+// art; the caller keeps text for other styles and for a missing file.
+//
+// Stick clicks are the binding tokens leftstick/rightstick (capture refuses
+// them, so they arrive hand-edited, plus the panel's fixed L3/R3 callouts),
+// and they get the press art. The plain sticks the panel's seats and Move
+// callout need are the synthetic tokens leftstick_plain/rightstick_plain,
+// and dpad is the synthetic whole D-pad. A bare stick axis (no sign) is the
+// positive direction in the pad parser (sign 0 reads value > 0.5), which
+// is also how the text label reads it: right for x, down for y, so the
+// icon and the label agree. No art, text instead: misc1, the four paddles
+// and touchpad, and anything unknown. ZR has its own file; it is never R.
+inline std::string ButtonIconFile(const std::string& token) {
+    static const char* const kSameName[] = {
+        "a", "b", "x", "y", "back", "guide", "start",
+        "leftshoulder", "rightshoulder", "lefttrigger", "righttrigger",
+        "dpup", "dpdown", "dpleft", "dpright", "dpad",
+    };
+    for (const char* n : kSameName)
+        if (token == n) return token;
+    if (token == "leftstick") return "leftstick_press";
+    if (token == "rightstick") return "rightstick_press";
+    if (token == "leftstick_plain") return "leftstick";
+    if (token == "rightstick_plain") return "rightstick";
+    std::string base = token;
+    char sign = 0;
+    if (base.size() > 1 && (base.back() == '+' || base.back() == '-')) {
+        sign = base.back();
+        base.pop_back();
+    }
+    if (base == "leftx" || base == "lefty" || base == "rightx" || base == "righty") {
+        const bool horizontal = base.back() == 'x';
+        const char* direction = horizontal ? (sign == '-' ? "left" : "right")
+                                           : (sign == '-' ? "up" : "down");
+        return std::string(base[0] == 'l' ? "leftstick_" : "rightstick_") + direction;
+    }
+    return "";
+}
+
 // Cells a binding row shows: two, plus a third only where a third input
 // exists. Inputs past the third are counted in the third cell by the
 // caller, never hidden.
