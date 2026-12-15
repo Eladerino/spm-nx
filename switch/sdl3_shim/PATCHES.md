@@ -10,6 +10,11 @@ calls Aurora makes; WiiCompiled's runtime makes more, so this copy adds them. Ch
   queues synthetic F10 key events so the runtime's settings menu can open on a console with
   no keyboard; presses are held back until they prove short or long, so a short press still
   reaches the game as an ordinary brief press and a long one is swallowed.
+  The pump also samples the physical controller form from libnx HID (the handheld and player 1
+  Npad style sets, each checked against that style's connected state) and publishes it as
+  `sdl3_shim_gamepad_form()` and friends in `sdl3_shim.h`, with UNKNOWN for no standard
+  controller or both sources at once. The SDL name, type and product stay the generic Switch
+  controller, and a reported single Joy-Con is not a support claim.
 - `sdl3_shim_audio.c`: a per-stream gain (starts at 1.0, applied when samples are queued) and
   `SDL_SetAudioStreamGain`, which the runtime's volume setting calls.
 - `sdl3_shim_events.c`: `SDL_PumpEvents`, a public wrapper over the shim's existing pump.
