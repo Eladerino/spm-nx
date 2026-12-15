@@ -21,7 +21,8 @@ inputs:
     path: ../game/main.dol
     sha256: cd3b5662f61369d5ff946098033be69de8084a20b0dfd3c3d4f4819eed6d21ac  # HQ audio mod code patches at 0x802398D8, 0x80239C1C (original: game/main.dol.orig)
   # relF.bin pre-linked offline by projects/spm/tools/prelink_spm_rel.py at its boot heap address
-  # (image 0x80BF6840, bss 0x80F12640: relmgr.c allocates both from HEAP_MAIN at boot).
+  # (image 0x80BF6840, bss 0x80F12660: relmgr.c allocates both from HEAP_MAIN at boot, and
+  # runtime/src/hle/spm_rel_pin.cpp pins both blocks to these pre-linked addresses).
   rel:
     path: ../game/spm_linked.rel
     load_address: 0x80BF6840
