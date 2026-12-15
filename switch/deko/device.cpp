@@ -50,6 +50,7 @@ extern "C" void spm_dlprobe_set(bool enabled);
 extern "C" void spm_bboxcache_set(bool enabled);
 extern "C" void spm_bboxshadow_set(bool enabled);
 extern "C" void aurora_nosnapcopy_set(bool on);  // nosnapcopy (lib/gx/gx.cpp counters)
+extern "C" void aurora_copyconvspec_set(bool on);  // copyconvspec (tex_copy_conv.cpp)
 // The runtime's hitNameToPtr persistent index (hit_index.cpp), declared here the same
 // way: diag_init and diag_set forward the "hitindex" and "hitindexshadow" switches to it.
 extern "C" void spm_hitindex_set(bool enabled);
@@ -131,6 +132,7 @@ void RequestMode(Mode mode) noexcept;
 }
 
 namespace swdk {
+Gf15Counts g_gf15;
 
 Renderer R;
 Diag g_diag;
@@ -172,6 +174,8 @@ constexpr DiagKey kDiagKeys[] = {
     {"dkemptyvb", &Diag::dkEmptyVb},     {"gxblendoff", &Diag::gxBlendOff},
     {"gxdepthoff", &Diag::gxDepthOff},   {"dkpipededup", &Diag::dkPipeDedup},
     {"dkdirectstage", &Diag::dkDirectStage}, {"nosnapcopy", &Diag::noSnapCopy},
+    {"dkrtcomp", &Diag::dkRtComp},       {"dkdepthcomp", &Diag::dkDepthComp},
+    {"dkdynstate", &Diag::dkDynState},   {"copyconvspec", &Diag::copyConvSpec},
     {"gpupass", &Diag::gpuPass},     {"scissornull", &Diag::scissorNull},
 };
 
@@ -497,6 +501,7 @@ void diag_init() {
     // [g60stage] line prints every window so a control arm carries the
     // map-wait witness; the state line only while an item is on).
     aurora_nosnapcopy_set(g_diag.noSnapCopy.load(std::memory_order_relaxed));
+    aurora_copyconvspec_set(g_diag.copyConvSpec.load(std::memory_order_relaxed));
     AuroraSetPerfWindowHook(&gpu60_window_hook);
 }
 
@@ -527,6 +532,7 @@ bool diag_set(const char* key, bool on) {
     else if (!std::strcmp(key, "hitindex")) spm_hitindex_set(on);
     else if (!std::strcmp(key, "hitindexshadow")) spm_hitindexshadow_set(on);
     else if (!std::strcmp(key, "nosnapcopy")) aurora_nosnapcopy_set(on);
+    else if (!std::strcmp(key, "copyconvspec")) aurora_copyconvspec_set(on);
     else if (!std::strcmp(key, "axfxnative")) spm_axfx_native_set(on);
     else if (!std::strcmp(key, "reverboff")) spm_reverboff_set(on);
     else if (!std::strcmp(key, "godmode")) spm_godmode_set(on);

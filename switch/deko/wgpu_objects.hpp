@@ -59,7 +59,7 @@ struct Tex : Object {
     WGPUTextureFormat wformat = WGPUTextureFormat_Undefined;
     FormatInfo fmt;
     uint32_t width = 1, height = 1, layers = 1, mips = 1;
-    bool is3d = false, valid = false;
+    bool is3d = false, valid = false, hwCompressed = false;  // gpu_fresh.h v1 EFB only
     DkImage image{};
     ImageAlloc mem;
     std::string label;

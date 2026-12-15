@@ -1907,6 +1907,7 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
                               ? tex_copy_conv::SampleFilter::Linear
                               : tex_copy_conv::SampleFilter::Nearest,
           .forceOpaqueAlpha = passInfo.resolveForceOpaqueAlpha,
+          .copyFilterActive = passInfo.resolveCopyFilterActive,
           .viewportWidth = passInfo.resolveViewportWidth,
           .viewportHeight = passInfo.resolveViewportHeight,
       };

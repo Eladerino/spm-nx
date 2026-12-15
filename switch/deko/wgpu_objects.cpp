@@ -7,6 +7,8 @@
 // count Aurora's references, and give Aurora the buffers' memory when it maps one.
 #include "wgpu_objects.hpp"
 
+#include "gpu_fresh.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -228,6 +230,16 @@ std::shared_ptr<Tex> make_texture(const WGPUTextureDescriptor& d) {
     m.mipLevels = t->mips;
     if ((d.usage & WGPUTextureUsage_RenderAttachment) && f.canRender) m.flags |= DkImageFlags_UsageRender;
     if (d.usage & WGPUTextureUsage_StorageBinding) m.flags |= DkImageFlags_UsageLoadStore;
+    // dkrtcomp/dkdepthcomp (gpu_fresh.h): the EFB images alone, boot-time
+    // toggles read in diag_init before the device exists. The layout picks
+    // the compressed memory kind and its big-page alignment; the image heap
+    // chunk is an Image block and image_alloc honours that alignment.
+    t->hwCompressed = gf15::rt_compress(
+        {gf15::tex_class(t->label.c_str()), g_diag.dkRtComp.load(std::memory_order_relaxed),
+         g_diag.dkDepthComp.load(std::memory_order_relaxed),
+         bool(d.usage & WGPUTextureUsage_RenderAttachment), f.canRender, f.depth, t->is3d, t->mips,
+         t->layers, std::max<uint32_t>(d.sampleCount, 1)});
+    if (t->hwCompressed) m.flags |= DkImageFlags_HwCompression;
     // the 2D engine: the present's scaled blit out of Aurora's picture
     if (f.can2d) m.flags |= DkImageFlags_Usage2DEngine;
     image_tile_size_fix(m, f.compressed ? (t->height + f.blockH - 1) / f.blockH : t->height);
@@ -236,6 +248,15 @@ std::shared_ptr<Tex> make_texture(const WGPUTextureDescriptor& d) {
     t->mem = image_alloc(uint32_t(dkImageLayoutGetSize(&layout)), dkImageLayoutGetAlignment(&layout));
     dkImageInitialize(&t->image, &layout, t->mem.block, t->mem.offset);
     t->valid = true;
+    if (t->hwCompressed) {
+        (f.depth ? g_gf15.rtDepthCreated : g_gf15.rtColorCreated).fetch_add(1, std::memory_order_relaxed);
+        (f.depth ? g_gf15.rtDepthPx : g_gf15.rtColorPx)
+            .fetch_add(uint64_t(t->width) * t->height, std::memory_order_relaxed);
+        dklog("[gf15] hw compression: %s %ux%u format 0x%X, layout %llu B align %llu", t->label.c_str(),
+              t->width, t->height, unsigned(d.format),
+              (unsigned long long)dkImageLayoutGetSize(&layout),
+              (unsigned long long)dkImageLayoutGetAlignment(&layout));
+    }
     return t;
 }
 

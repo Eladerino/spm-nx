@@ -18,6 +18,9 @@ struct ConvRequest {
   TextureHandle dst;         // Destination texture
   SampleFilter sampleFilter = SampleFilter::Nearest;
   bool forceOpaqueAlpha = false;
+  // copyconvspec: false only when the caller proves the uniform copy-filter
+  // flag is zero; the default keeps every unproven caller generic.
+  bool copyFilterActive = true;
   // A copy whose source reaches past the EFB only has data for the part inside it: that part is drawn 1:1
   // into the top-left of the destination (viewport in destination pixels) instead of stretched over all of it.
   uint32_t viewportWidth = 0;

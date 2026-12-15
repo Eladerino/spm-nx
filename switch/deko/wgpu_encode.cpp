@@ -29,6 +29,7 @@
 #include "dk_aurora.h"
 #include "gpu60_stage.h"
 #include "gpu60_state.h"
+#include "gpu_fresh.h"
 
 #include <unordered_set>
 
@@ -528,6 +529,19 @@ void stage_stamp_submit(uint64_t serial) {
     g_stageTouchedLast = nullptr;
 }
 extern "C" void aurora_nosnapcopy_print_and_reset(uint64_t firstFrame, uint64_t lastFrame);
+extern "C" void aurora_copyconvspec_print_and_reset(uint64_t firstFrame, uint64_t lastFrame);
+// dkrtcomp/dkdepthcomp reader accounting (gpu_fresh.h): every copy/2D-engine
+// access to a compressed image is counted; compressed depth is refused.
+// Shader reads never come here. Off path is one bool on the texture.
+bool gf15_copy_refused(const Tex* t, bool src) {
+    if (!t || !t->hwCompressed) return false;
+    if (gf15::copy_refused(true, t->fmt.depth)) {
+        g_gf15.copyDepthRefused.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    (src ? g_gf15.copyColorSrc : g_gf15.copyColorDst).fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
 extern "C" uint32_t aurora_get_frame_interpolation_fps();
 void gpu60_hook_impl(uint64_t firstFrame, uint64_t lastFrame) {
     uint64_t v[G60Count];
@@ -572,6 +586,37 @@ void gpu60_hook_impl(uint64_t firstFrame, uint64_t lastFrame) {
                      (unsigned long long)take1(g_stageCounts.interpStanddowns));
     }
     aurora_nosnapcopy_print_and_reset(firstFrame, lastFrame);
+    {
+        auto take1 = [](std::atomic<uint64_t>& a) { return a.exchange(0, std::memory_order_relaxed); };
+        std::fprintf(stderr,
+                     "[gf15] frames %llu-%llu dkrtcomp %d dkdepthcomp %d dkdynstate %d copyconvspec %d "
+                     "gpupass %d scissornull %d: rt created colour %llu (%llu px) depth %llu (%llu px); "
+                     "copy-engine colour src %llu dst %llu blit src %llu depth refused %llu; dyn "
+                     "viewport %llu/%llu scissor %llu/%llu blendconst %llu/%llu stencil %llu/%llu "
+                     "(skipped/ops)\n",
+                     (unsigned long long)firstFrame, (unsigned long long)lastFrame,
+                     g_diag.dkRtComp.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_diag.dkDepthComp.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_diag.dkDynState.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_diag.copyConvSpec.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_diag.gpuPass.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_diag.scissorNull.load(std::memory_order_relaxed) ? 1 : 0,
+                     (unsigned long long)g_gf15.rtColorCreated.load(std::memory_order_relaxed),
+                     (unsigned long long)g_gf15.rtColorPx.load(std::memory_order_relaxed),
+                     (unsigned long long)g_gf15.rtDepthCreated.load(std::memory_order_relaxed),
+                     (unsigned long long)g_gf15.rtDepthPx.load(std::memory_order_relaxed),
+                     (unsigned long long)take1(g_gf15.copyColorSrc),
+                     (unsigned long long)take1(g_gf15.copyColorDst),
+                     (unsigned long long)take1(g_gf15.blitColorSrc),
+                     (unsigned long long)take1(g_gf15.copyDepthRefused),
+                     (unsigned long long)take1(g_gf15.dynVpSkipped), (unsigned long long)take1(g_gf15.dynVpOps),
+                     (unsigned long long)take1(g_gf15.dynScSkipped), (unsigned long long)take1(g_gf15.dynScOps),
+                     (unsigned long long)take1(g_gf15.dynBlendSkipped),
+                     (unsigned long long)take1(g_gf15.dynBlendOps),
+                     (unsigned long long)take1(g_gf15.dynStencilSkipped),
+                     (unsigned long long)take1(g_gf15.dynStencilOps));
+    }
+    aurora_copyconvspec_print_and_reset(firstFrame, lastFrame);
 }
 // Whether the last pipeline bind on this queue carried a depth bias: the zcull invalidate at
 // the bind fires on the rising edge into a run of biased binds only (wgpu_encode draw path).
@@ -643,6 +688,14 @@ private:
     DkVtxAttribState m_bAttribs[32]{};
     DkVtxBufferState m_bBuffers[16]{};
     uint32_t m_bAttribCount = 0, m_bBufferCount = 0;
+    // dkdynstate (gpu_fresh.h): pass-scoped exact caches, seeded by the
+    // begin_render emits; plain counters merged at pass end.
+    bool m_dyn = false;
+    gf15::DynCache<float, 6> m_dynVp;
+    gf15::DynCache<uint32_t, 4> m_dynSc;
+    gf15::DynCache<float, 4> m_dynBlend;
+    gf15::DynCache<uint32_t, 3> m_dynStencil;
+    uint64_t m_dynCounts[8] = {};
 
     void reset_pass_state() {
         m_pipe = nullptr;
@@ -657,6 +710,8 @@ private:
         m_ibBound = false; m_ibBoundBuf = nullptr; m_restartState = -1;
         m_vtxEmptyBound = false; m_bValid = false;
         for (bool& u : m_unormTarget) u = false;
+        m_dyn = false;
+        m_dynVp.reset(); m_dynSc.reset(); m_dynBlend.reset(); m_dynStencil.reset();
     }
 
     void step(const Op& op) {
@@ -699,6 +754,10 @@ private:
             break;
         case OpType::SetViewport: {
             if (!m_render || m_skipPass) break;
+            if (m_dyn) {
+                m_dynCounts[0]++;
+                if (m_dynVp.already(op.f)) { m_dynCounts[1]++; break; }
+            }
             const DkViewport v = {op.f[0], op.f[1], op.f[2], op.f[3], op.f[4], op.f[5]};
             dkCmdBufSetViewports(R.cmd, 0, &v, 1);
             break;
@@ -707,11 +766,22 @@ private:
             if (!m_render || m_skipPass) break;
             // diag scissornull: every scissor the game sets becomes 1x1
             const DkScissor s = m_sn ? DkScissor{0, 0, 1, 1} : DkScissor{op.u[0], op.u[1], op.u[2], op.u[3]};
+            if (m_dyn) {
+                m_dynCounts[2]++;
+                const uint32_t x[4] = {s.x, s.y, s.width, s.height};
+                if (m_dynSc.already(x)) { m_dynCounts[3]++; break; }
+            }
             dkCmdBufSetScissors(R.cmd, 0, &s, 1);
             break;
         }
         case OpType::SetBlendConstant:
-            if (m_render && !m_skipPass) dkCmdBufSetBlendConst(R.cmd, op.f[0], op.f[1], op.f[2], op.f[3]);
+            if (m_render && !m_skipPass) {
+                if (m_dyn) {
+                    m_dynCounts[4]++;
+                    if (m_dynBlend.already(op.f)) { m_dynCounts[5]++; break; }
+                }
+                dkCmdBufSetBlendConst(R.cmd, op.f[0], op.f[1], op.f[2], op.f[3]);
+            }
             break;
         case OpType::SetStencilReference:
             m_stencilRef = uint8_t(op.u[0]);
@@ -773,6 +843,7 @@ private:
         if (m_g60on) g_g60.lastMask.store(m_g60mask, std::memory_order_relaxed);
         m_gp = false;
         m_sn = g_diag.scissorNull.load(std::memory_order_relaxed);
+        m_dyn = g_diag.dkDynState.load(std::memory_order_relaxed);
         m_render = true;
         m_skipPass = false;
         g_stats.passes++;
@@ -839,6 +910,12 @@ private:
         const DkScissor s = m_sn ? DkScissor{0, 0, 1, 1} : DkScissor{0, 0, w, h};
         dkCmdBufSetScissors(R.cmd, 0, &s, 1);  // (clears are scissored)
         dkCmdBufSetBlendConst(R.cmd, 0.0f, 0.0f, 0.0f, 0.0f);
+        if (m_dyn) {
+            const float vpf[6] = {v.x, v.y, v.width, v.height, v.near, v.far};
+            const uint32_t scu[4] = {s.x, s.y, s.width, s.height};
+            const float blf[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            m_dynVp.seed(vpf); m_dynSc.seed(scu); m_dynBlend.seed(blf);
+        }
         for (uint32_t i = 0; i < p.colorCount; i++) {
             if (!p.clear[i]) continue;
             const float* c = p.clearValue[i];
@@ -887,7 +964,8 @@ private:
                     std::min(src->tex->level_height(src->baseMip), dst->tex->level_height(dst->baseMip));
                 const DkImageView sv = level_view(*src->tex, src->baseMip), dv = level_view(*dst->tex, dst->baseMip);
                 const DkImageRect r = {0, 0, 0, w, h, 1};
-                dkCmdBufCopyImage(R.cmd, &sv, &r, &dv, &r, 0);
+                if (!gf15_copy_refused(src->tex.get(), true) && !gf15_copy_refused(dst->tex.get(), false))
+                    dkCmdBufCopyImage(R.cmd, &sv, &r, &dv, &r, 0);
             }
             g_copyRun = true;
         } else {
@@ -896,6 +974,15 @@ private:
         }
         if (m_g60on) g60_merge(m_g60);
         m_g60 = G60Counts{};
+        if (m_dyn) {
+            std::atomic<uint64_t>* dst[8] = {&g_gf15.dynVpOps, &g_gf15.dynVpSkipped, &g_gf15.dynScOps,
+                                             &g_gf15.dynScSkipped, &g_gf15.dynBlendOps,
+                                             &g_gf15.dynBlendSkipped, &g_gf15.dynStencilOps,
+                                             &g_gf15.dynStencilSkipped};
+            for (int i = 0; i < 8; i++)
+                if (m_dynCounts[i]) dst[i]->fetch_add(m_dynCounts[i], std::memory_order_relaxed);
+            for (auto& c : m_dynCounts) c = 0;
+        }
         m_gp = false;
     }
 
@@ -1027,6 +1114,7 @@ private:
                 std::memcpy(m_bBuffers, m_pipe->buffers, m_pipe->bufferCount * sizeof(DkVtxBufferState));
             }
             m_pipeDirty = false;
+            if (m_dyn) m_dynStencil.reset();  // a depth-stencil bind is not proven to keep masks/ref
             if (gp::PassInfo* pi = pass_info()) pi->pipes++;
             m_bindDirty = m_vbDirty = m_stencilDirty = true;
             // dkibkeep: Aurora binds the index buffer once per pass; a pipeline
@@ -1062,8 +1150,16 @@ private:
             m_vbDirty = false;
         }
         if (m_stencilDirty && m_pipe->stencil) {
-            dkCmdBufSetStencil(R.cmd, DkFace_FrontAndBack, m_pipe->stencilWriteMask, m_stencilRef,
-                               m_pipe->stencilReadMask);
+            bool skip = false;
+            if (m_dyn) {
+                m_dynCounts[6]++;
+                const uint32_t x[3] = {m_pipe->stencilWriteMask, m_stencilRef, m_pipe->stencilReadMask};
+                skip = m_dynStencil.already(x);
+                if (skip) m_dynCounts[7]++;
+            }
+            if (!skip)
+                dkCmdBufSetStencil(R.cmd, DkFace_FrontAndBack, m_pipe->stencilWriteMask, m_stencilRef,
+                                   m_pipe->stencilReadMask);
             m_stencilDirty = false;
         }
         return true;
@@ -1267,10 +1363,12 @@ private:
                     gp_buf_write(buf, lo, hi);
                 }
             }
-            if (up) {
-                dkCmdBufCopyBufferToImage(R.cmd, &b, &v, &r, 0);
-            } else {
-                dkCmdBufCopyImageToBuffer(R.cmd, &v, &r, &b, 0);
+            if (!gf15_copy_refused(tex, !up)) {
+                if (up) {
+                    dkCmdBufCopyBufferToImage(R.cmd, &b, &v, &r, 0);
+                } else {
+                    dkCmdBufCopyImageToBuffer(R.cmd, &v, &r, &b, 0);
+                }
             }
             break;
         }
@@ -1301,7 +1399,8 @@ private:
                 gp_tex_read(s);
                 gp_tex_write(d);
             }
-            dkCmdBufCopyImage(R.cmd, &sv, &sr, &dv, &dr, 0);
+            if (!gf15_copy_refused(s, true) && !gf15_copy_refused(d, false))
+                dkCmdBufCopyImage(R.cmd, &sv, &sr, &dv, &dr, 0);
             break;
         }
         }
@@ -1995,7 +2094,7 @@ void __wrap_wgpuQueueWriteTexture(WGPUQueue queue, WGPUTexelCopyTextureInfo cons
     const DkCopyBuf b = {u.gpu, pitch, pitch * blocksH};
     const DkImageView v = level_view(*t, mip);
     const DkImageRect r = {o.x, o.y, o.z, w, h, layers};
-    dkCmdBufCopyBufferToImage(R.cmd, &b, &v, &r, 0);
+    if (!gf15_copy_refused(t.get(), false)) dkCmdBufCopyBufferToImage(R.cmd, &b, &v, &r, 0);
     keep_until_done(std::static_pointer_cast<void>(t));
 }
 
@@ -2338,8 +2437,12 @@ bool aurora_switch_dk_present(void* texture) {
     const DkImageRect dr = {fx, fy, 0, fw, fh, 1};
     // The CRT post filter replaces the blit while a step is on (crt_present
     // above); off, or if the pass could not be built, the blit stands.
-    if (!crt_present(*t, dst, fx, fy, fw, fh, dw, dh))
+    if (!crt_present(*t, dst, fx, fy, fw, fh, dw, dh)) {
+        // 2D-engine reader witness: v1 compresses the EFB alone, so this
+        // should read 0 unless the picture ever becomes the EFB itself.
+        if (t->hwCompressed) g_gf15.blitColorSrc.fetch_add(1, std::memory_order_relaxed);
         dkCmdBufBlitImage(R.cmd, &src, &sr, &dst, &dr, DkBlitFlag_FilterLinear, 0);
+    }
     if (gpOn) gp::stamp(gp::PresentBlit1);
     g_copyRun = true;  // the next draw into Aurora's picture waits for the blit
     g_gp.runFromPresent = true;

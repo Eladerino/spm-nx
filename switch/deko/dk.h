@@ -71,6 +71,15 @@ void keep_until_done(std::vector<std::shared_ptr<void>>&& objs);
 // wgpu_encode.cpp: the gpu60 exact-state engagement and [g60stage] lines,
 // printed and reset at each perftimer window.
 void gpu60_window_hook(uint64_t firstFrame, uint64_t lastFrame);
+// Fresh GPU batch counters (gpu_fresh.h), printed on the [gf15] window line.
+// Creation counts are cumulative witnesses, the rest reset per window.
+struct Gf15Counts {
+    std::atomic<uint64_t> rtColorCreated{0}, rtDepthCreated{0}, rtColorPx{0}, rtDepthPx{0};
+    std::atomic<uint64_t> copyColorSrc{0}, copyColorDst{0}, copyDepthRefused{0}, blitColorSrc{0};
+    std::atomic<uint64_t> dynVpOps{0}, dynVpSkipped{0}, dynScOps{0}, dynScSkipped{0};
+    std::atomic<uint64_t> dynBlendOps{0}, dynBlendSkipped{0}, dynStencilOps{0}, dynStencilSkipped{0};
+};
+extern Gf15Counts g_gf15;
 
 // ---- gpupass (memory.cpp core, wgpu_encode.cpp sites): per-list / per-pass GPU stamps and the
 // barrier census. Measurement only, dk_diag key "gpupass" (Diag::gpuPass). While on, every list
@@ -304,6 +313,12 @@ struct Diag {
     std::atomic<bool> dkPipeDedup = false;  // 25 pipeline component dedup
     std::atomic<bool> dkDirectStage = false;  // dkdirectstage: the four staging-to-shared buffer copies (0.180-0.862 GPU ms/f measured) become a deko-side address remap in Replay::copy (wgpu_encode.cpp); barriers kept, the staging slot is serial-stamped on every submit that binds it (bind groups do not stamp buffer serials), anything but the exact end_batch copy shape falls back to the real copy, and it stands down entirely while frame interpolation is active. [g60stage] window line
     std::atomic<bool> noSnapCopy = false;  // nosnapcopy: a full-target, single-sampled, onscreen clearing resolve samples the EFB directly instead of copying it to the snapshot texture first (~0.70 GPU ms/f; the direct path is the existing no-clear path), forwarded to Aurora through aurora_nosnapcopy_set. Cropped/MSAA/offscreen/same-texture resolves keep the snapshot. [g60stage] window line
+    // Fresh GPU batch (gpu_fresh.h), all default off, boot-time dk_diag keys
+    // except dkdynstate (snapshotted per render pass). No menu rows.
+    std::atomic<bool> dkRtComp = false;     // EFB colour hardware compression
+    std::atomic<bool> dkDepthComp = false;  // EFB depth hardware compression, copy engine refused
+    std::atomic<bool> dkDynState = false;   // residual viewport/scissor/blend-const/stencil dedup
+    std::atomic<bool> copyConvSpec = false; // no-filter copy-conversion blit variant
     std::atomic<bool> gpuPass = false;   // the per-pass GPU stamp instrument and barrier census (gpupass, dk.h namespace gp): while on, every command list gets GPU timestamps at its start and end, at each render pass begin and end, around each copy run and at the present's image wait and blit, plus a CPU timestamp of its submit; the encoder classifies every drain barrier by whether the work after it touches what the work before it wrote, and counts pass-to-pass sampling edges. Each perftimer window prints [gpupass] lines (memory.cpp). Measurement only: barriers and submits are unchanged; while off, each pass, copy and flush pays one relaxed load. Takes effect at once. No menu row
     std::atomic<bool> scissorNull = false; // the fragment-work null arm (pairs with gpupass): while on, every render pass the encoder replays for Aurora (not the present's blit or CRT pass) runs with a 1x1 scissor, clears included, so rasterized pixels drop to almost none while draws, state, vertex work and barriers stay identical. The picture is garbage while it is on. Measurement only, never a setting: abtoggle=scissornull alternates it per perftimer window. Takes effect at the next pass. No menu row
     std::atomic<bool> bboxShadow = false; // the bbox cache's shadow proof mode: while on, the helper stashes each servable call's would-be served bits, the walk always runs, and the body's return block compares the two bit-exact, counting comparisons and mismatches on the [bboxcache] line. Answers nothing. Wins over bboxcache when both are on. Forwarded through spm_bboxshadow_set. Takes effect at once. No menu row
