@@ -27,6 +27,8 @@ struct Row {
     std::string help;
     bool heading = false;
     bool cells = false;
+    std::string value3;  // only where a third input exists
+    int cellCount = 2;
 };
 
 struct Pen {

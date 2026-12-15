@@ -80,7 +80,8 @@ if(NOT SPM_SWITCH_AUDIT)
     add_library(SDL3-static STATIC ${_spm_shim_sources})
     add_library(SDL3::SDL3-static ALIAS SDL3-static)
     target_include_directories(SDL3-static PUBLIC "${SPM_SWITCH_SDL3_INCLUDE}")
-    target_include_directories(SDL3-static PRIVATE "${SPM_SWITCH_DIR}/sdl3_shim")
+    # PUBLIC so the runtime can include sdl3_shim.h (the pad form query), one declaration.
+    target_include_directories(SDL3-static PUBLIC "${SPM_SWITCH_DIR}/sdl3_shim")
     target_link_libraries(SDL3-static PUBLIC nx)
 
     # ---- Tracy: Aurora's profiler is off, and its client has no Horizon port ("Unsupported

@@ -16,7 +16,7 @@ own PC against your own disc image, and only its generated C++ is compiled here.
 | **Runs on** | A modded Nintendo Switch (Atmosphère), handheld or docked, launched by title takeover |
 | **You supply** | Your own USA disc of Super Paper Mario (R8PE01, revision 0), extracted to `game/` |
 | **Output** | 1280x720 in both modes, for now |
-| **Settings** | The game's own Options menu: hold `-` for half a second, or press HOME |
+| **Settings** | The game's own Options menu: hold `-` for half a second |
 | **Saves, settings, caches** | `sdmc:/switch/spm-nx/UserData/`, created at runtime, yours to keep |
 | **First session tip** | Run **Options > Game > Prepare graphics** once to build the shader caches ahead of play (see "Prepare graphics" below) |
 | **Known open problem** | Performance in heavy 3D areas (see "Known issues and performance") |
@@ -136,14 +136,15 @@ Three of those deserve a line each:
 
 Holding `-` for about half a second opens the game's Options menu (upstream's, since
 v1.0.6); a short press is still the game's `-`, and opens the game's Controls screen.
-The HOME button opens the same menu, which is why the game's own on-screen hints point
-you at "HOME > Options". It
+No Switch button maps to HOME in this port, so held `-` is the route. It
 has eight pages: Game, Display, Sound, Controls, Cheats, Mods, and this port's own
 Developer and Diagnostics pages. Move with the D-pad or the left stick, switch pages with
-L and R, select or adjust with A, B or X, and close the menu with Y or HOME. Those
-buttons follow the Controls page bindings (select sits on the buttons bound to Jump and
-to A, back sits on the button bound to 1), so remapping those actions remaps the menu
-with them. While the menu is open the game pauses and does
+L and R, select with B, A or Y, and back out with X (holding `-` also closes it).
+Those buttons follow the Controls page bindings: select sits on Jump plus Flip, back
+on Use a Pixl, and a button shared between them only backs out. The last confirm,
+cancel or pause button cannot be cleared, and the Controls screen row shows all three
+of its default buttons (`-`, L and ZL). The stick-click ring is the exception: A
+chooses and B backs out there, fixed, whatever the remaps say. While the menu is open the game pauses and does
 not receive pad input, so nothing moves behind it. Rows that do not apply on the Switch are not shown: there are no keyboard
 bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
 
@@ -391,7 +392,7 @@ compiles the first time it appears, and that first appearance can stutter. **Pre
 graphics** does that compiling ahead of play, on your own console, from your own copy of
 the game:
 
-1. Load a save and open **Options > Game > Prepare graphics** (hold `-`, or press HOME).
+1. Load a save and open **Options > Game > Prepare graphics** (hold `-`).
    The title screen also points at the row, once, on an install that has never run it.
 2. The port copies your save folder to `UserData/PrepareGraphics/save` first. The sweep
    itself never saves, and the copy is put back when it ends.

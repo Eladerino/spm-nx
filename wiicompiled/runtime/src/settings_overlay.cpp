@@ -6,6 +6,7 @@
 #include <cstdlib>
 extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint32_t* height);
 #include "netplay/game_layout.h"
+#include "controls_model.h"
 #include "options_notebook.h"
 #include "netplay_lobby.h"
 #include "netplay_ui.h"
@@ -26,6 +27,9 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "memory.h"
 #include "wii_remote_input.h"
 #include "virtual_remote.h"
+#if defined(__SWITCH__)
+#include "sdl3_shim.h"  // the one declaration of the pad form query
+#endif
 
 #include <imgui.h>
 #include <SDL3/SDL_events.h>
@@ -844,8 +848,8 @@ struct RebindState {
 // through RuntimeConfigFile::SetGamepadBinding and live-applied through
 // VirtualRemote::ReloadPadLayouts. The binding helpers mirror the ones the
 // Switch settings menu's Controls tab used for the same table.
-int g_optGamepadCapture = -1;  // gamepad cell (action * 2 + slot) waiting for an input, or -1
-int g_optGamepadCol = 0;       // the gamepad table's focused cell: 0 the first slot, 1 the second
+int g_optGamepadCapture = -1;  // gamepad cell (action * 4 + slot) waiting for an input, or -1
+int g_optGamepadCol = 0;       // the gamepad table's focused cell (a third cell only where a third input exists)
 
 // Display names for the [gamepad] actions. The config grammar keeps the inherited keys
 // ("run", "a", "plus", "minus"), but the menu names what each input actually does in SPM:
@@ -889,7 +893,9 @@ std::vector<std::string> GamepadBindingNames(int style, int action) {
     // Drop the unbound word wherever it sits, so it is never drawn as a
     // button (the Controls panel and the prompt compositor read this list).
     names.erase(std::remove(names.begin(), names.end(), std::string(VirtualRemote::kPadUnboundValue)), names.end());
-    return names;
+    // Unknown hand-edited names are dropped by the pad parser, so no
+    // surface may draw them as live inputs (controls_model.h).
+    return controls_model::ValidOnly(names);
 }
 
 void WriteGamepadBindingNames(int style, int action, std::vector<std::string> names) {
@@ -916,6 +922,77 @@ void WriteGamepadBindingNames(int style, int action, std::vector<std::string> na
     RuntimeConfigFile::SetGamepadBinding(std::string(styleName) + "_" + actionKey, joined);
 }
 
+// The lockout guard (controls_model.h): a binding edit that would leave
+// menus without a distinct confirm, a cancel or a pause button is refused
+// whole, and the row's help says why. An empty Jump with a bound Flip is
+// not a lockout and is allowed; Back wins a shared Confirm/Back press
+// (FilterMenuInput), so partial overlap is allowed too.
+std::string g_controlsGuardNote;
+int g_controlsGuardAction = -1;
+std::string g_controlsRepairNote;
+
+controls_model::Bindings BindingsFor(int style) {
+    controls_model::Bindings b;
+    for (int action = 0; action < 12; ++action) b[size_t(action)] = GamepadBindingNames(style, action);
+    return b;
+}
+
+bool GuardedWriteGamepadNames(int style, int action, const std::vector<std::string>& names) {
+    controls_model::Bindings candidate = BindingsFor(style);
+    candidate[size_t(action)] = controls_model::ValidOnly(names);
+    const std::string reason = controls_model::LockoutReason(candidate);
+    if (!reason.empty()) {
+        g_controlsGuardNote = reason;
+        g_controlsGuardAction = action;
+        return false;
+    }
+    g_controlsGuardNote.clear();
+    g_controlsGuardAction = -1;
+    WriteGamepadBindingNames(style, action, candidate[size_t(action)]);
+    VirtualRemote::ReloadPadLayouts();
+    return true;
+}
+
+// Load-time repair of a hand-edited lockout, once per style: minimal
+// defaults back (checked against the live config), persisted, and named
+// on the Controls page. Deliberate unbinds that are not lockouts stay.
+void EnsureControlsUsable(int style) {
+    static bool done[3] = {};
+    if (style < 0 || style > 2 || done[style]) return;
+    done[style] = true;
+    controls_model::Bindings b = BindingsFor(style), defaults;
+    for (int action = 0; action < 12; ++action) {
+        const char* fallback = VirtualRemote::PadDefaultBinding(style, action);
+        defaults[size_t(action)] = SplitBindingNames(fallback != nullptr ? fallback : "");
+    }
+    const controls_model::Bindings before = b;
+    const std::string note = controls_model::Repair(b, defaults);
+    if (note.empty()) return;
+    for (int action = 0; action < 12; ++action)
+        if (b[size_t(action)] != before[size_t(action)]) WriteGamepadBindingNames(style, action, b[size_t(action)]);
+    VirtualRemote::ReloadPadLayouts();
+    g_controlsRepairNote = note;
+    std::fprintf(stderr, "[controls] load-time repair, style %d: %s\n", style, note.c_str());
+}
+
+// The one hook for the pad's physical form: the shim's HID sample
+// (sdl3_shim_gamepad_form), never touch or docking. Unknown and a single
+// Joy-Con get the generic picture with no support claim.
+enum class ControlsPadForm { Generic, Handheld, Gamepad, JoyDual, SingleJoyCon };
+ControlsPadForm ControlsPadFormNow() {
+#if defined(__SWITCH__)
+    switch (sdl3_shim_gamepad_form()) {
+    case SDL3_SHIM_GAMEPAD_FORM_HANDHELD: return ControlsPadForm::Handheld;
+    case SDL3_SHIM_GAMEPAD_FORM_FULL_KEY: return ControlsPadForm::Gamepad;
+    case SDL3_SHIM_GAMEPAD_FORM_JOY_DUAL: return ControlsPadForm::JoyDual;
+    case SDL3_SHIM_GAMEPAD_FORM_JOY_LEFT:
+    case SDL3_SHIM_GAMEPAD_FORM_JOY_RIGHT: return ControlsPadForm::SingleJoyCon;
+    case SDL3_SHIM_GAMEPAD_FORM_UNKNOWN: break;
+    }
+#endif
+    return ControlsPadForm::Generic;
+}
+
 void BindGamepadSlot(int style, int action, int slot, const std::string& name) {
     std::vector<std::string> names = GamepadBindingNames(style, action);
     if (slot < static_cast<int>(names.size()) && names[static_cast<size_t>(slot)] == name) {
@@ -931,8 +1008,7 @@ void BindGamepadSlot(int style, int action, int slot, const std::string& name) {
     } else {
         names.push_back(name);  // slot 1 with a shorter list appends as the only entry
     }
-    WriteGamepadBindingNames(style, action, names);
-    VirtualRemote::ReloadPadLayouts();
+    GuardedWriteGamepadNames(style, action, names);
 }
 
 // The left stick click during a gamepad capture: the slot goes back to the
@@ -951,8 +1027,7 @@ void RestoreGamepadSlotDefault(int style, int action, int slot) {
     } else if (slot < static_cast<int>(names.size())) {
         names.erase(names.begin() + slot);
     }
-    WriteGamepadBindingNames(style, action, names);
-    VirtualRemote::ReloadPadLayouts();
+    GuardedWriteGamepadNames(style, action, names);
 }
 
 void ResetGamepadBindings(int style) {
@@ -1076,7 +1151,7 @@ void CompleteRebind(uint32_t value) {
         // The pad that was captured from sets the style table being edited.
         if (auto* pad = SDL_GetGamepadFromID(capture.instance)) {
             const int style = VirtualRemote::PadStyleOf(pad);
-            const int action = capture.target / 2, slot = capture.target % 2;
+            const int action = capture.target / 4, slot = capture.target % 4;
             if (value == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
                 // The right stick click cancels: the binding stays as it was.
             } else if (value == SDL_GAMEPAD_BUTTON_LEFT_STICK) {
@@ -3194,6 +3269,10 @@ void UpdateRadial() {
 // which while it is open is every press: Guide and the other click included.
 // A and B are the printed buttons: on the Switch shim A is EAST and B SOUTH;
 // elsewhere SDL's positional A/B are SOUTH and EAST.
+// Radial confirm/back stay the fixed Nintendo convention (A chooses, B
+// backs out, said in the ring, the row help and the README): following the
+// bound actions here would re-route a flown guard stack for a prompt that
+// is already truthful, so it is deliberately not done in this rebuild.
 bool RadialButton(int button, SDL_JoystickID which) {
 #if defined(__SWITCH__)
     constexpr int kConfirm = SDL_GAMEPAD_BUTTON_EAST, kBack = SDL_GAMEPAD_BUTTON_SOUTH;
@@ -3723,51 +3802,25 @@ void DrawControlsPanel() {
                     st.buttonSpotLoaded[b] = true;
                 }
     }
-    if (!st.pad.id) return;
-
-    // Dynamic callouts: Flip, Jump, Use a Pixl and Shake follow the player's own bindings for
-    // this style, resolved from GamepadBindingNames at draw time. The primary binding's
-    // button supplies the callout's icon, the spot its label sits level with, and a smaller
-    // second icon when a second, different binding exists (that binding is also named in the
-    // sub-line). No association here reads the default table: a callout whose binding has no
-    // per-button art keeps the per-action icon, and one with no per-button spot stacks in its
-    // column instead of sitting level with the button the defaults would have used. Move and
-    // Use Tippi have no gamepad action to resolve (kMarkerAction < 0): per-action art, stacked.
-    static const int kMarkerAction[8] = {-1, -1, -1, 6, 4, 5, -1, 7};  // gamepad action per marker
-    const Sprite* iconFor[8];
-    const Sprite* secondaryFor[8];
-    ImVec2 spotFor[8];
-    bool spotLive[8] = {};
-    std::string alsoFor[8];
-    for (int m = 0; m < 8; ++m) {
-        iconFor[m] = &st.icons[m];
-        secondaryFor[m] = nullptr;
-    }
-    for (int m = 2; m <= 7; ++m) {
-        const int action = kMarkerAction[m];
-        if (action < 0) continue;
-        const std::vector<std::string> names = GamepadBindingNames(style, action);
-        if (names.empty()) continue;
-        for (int b = 0; b < 8; ++b) {
-            if (names[0] != kButtonNames[b]) continue;
-            if (st.buttonIcons[b].id) iconFor[m] = &st.buttonIcons[b];
-            if (st.buttonSpotLoaded[b]) {
-                spotFor[m] = st.buttonSpots[b];
-                spotLive[m] = true;
-            }
-            break;
-        }
-        if (names.size() > 1 && names[1] != names[0]) {
-            alsoFor[m] = "also " + GamepadBindingLabel(names[1], style);
-            for (int b = 0; b < 8; ++b)
-                if (names[1] == kButtonNames[b] && st.buttonIcons[b].id) secondaryFor[m] = &st.buttonIcons[b];
-        }
-    }
-
+    // The rebuild (mockup layout, live truth): one resolved model
+    // (controls_model.h) in both looks, same bounds, content, fixed
+    // callout slots and fades; Notebook changes chrome only. Example
+    // bindings in any drawing are never read: every tag comes from the
+    // live bindings, a bound input without art gets a code-drawn tag
+    // (ZR reads ZR, never R art), only an empty action reads not set,
+    // and a leader line is drawn only to a seat that is actually known.
+    // Missing controller art keeps the whole text panel.
+    EnsureControlsUsable(style);
+    const controls_model::Bindings binds = BindingsFor(style);
+#if defined(__SWITCH__)
+    const bool notebook = style == 2 && RuntimeConfigFile::MenuNotebook();
+#else
+    const bool notebook = false;
+#endif
+    const ControlsPadForm form = ControlsPadFormNow();
     static const std::shared_ptr<GameLayout::Font> font = GameLayout::LoadFont("papermarioset_US.bfn");
     const bool gameFont = GameLayout::FontReady(font.get());
     const GameLayout::View view = GameLayout::GameView();
-    // Layout units: the game's 832 x 456 canvas, origin at the centre, y up.
     const auto at = [&](float x, float y) { return ImVec2(view.centerX + x * view.gameScaleX, view.centerY - y * view.scale); };
     const auto a = [&](int v) { return static_cast<int>(v * alpha); };
     ImDrawList* list = ImGui::GetBackgroundDrawList();
@@ -3782,198 +3835,246 @@ void DrawControlsPanel() {
                           IM_COL32(rgba >> 24, (rgba >> 16) & 0xFF, (rgba >> 8) & 0xFF, a(rgba & 0xFF)), s);
         }
     };
-    const auto textWidth = [&](const char* s, float size) {
-        return gameFont ? GameLayout::MeasureText(*font, GameLayout::Utf16(s), size) : ImGui::CalcTextSize(s).x / view.scale;
+    const auto textWidth = [&](const std::string& s, float size) {
+        return gameFont ? GameLayout::MeasureText(*font, GameLayout::Utf16(s), size)
+                        : ImGui::CalcTextSize(s.c_str()).x / view.scale;
     };
+    const auto fit = [&](const std::string& s, float size, float maxW) {
+        const float w = textWidth(s, size);
+        return w > maxW && w > 0.0f ? size * maxW / w : size;
+    };
+    const auto labels = [&](const std::vector<std::string>& names, const char* sep = "/") {
+        std::string out;
+        for (const std::string& n : names) {
+            if (!out.empty()) out += sep;
+            out += GamepadBindingLabel(n, style);
+        }
+        return out;
+    };
+    const ImU32 ink = IM_COL32(24, 18, 12, a(255));
 
-    // The card, over the whole of the game's screen (its bubbles and remote), with a header.
-    // The paper style of the port's own menus (DrawOptionsMenu): cream card, ink border and
-    // ink text. The first panel kept its dark card through the badge rebuild and only changed
-    // layout, so on the console it read as the old panel; the palette is part of the design.
-    const ImVec2 c0 = at(-392.0f, 205.0f), c1 = at(392.0f, -218.0f);
+    // Page: the current outer bounds and opaque coverage in both looks.
     list->AddRectFilled(at(-380.0f, 193.0f), at(404.0f, -230.0f), IM_COL32(0, 0, 0, a(90)), 22.0f * view.scale);
-    list->AddRectFilled(c0, c1, IM_COL32(255, 252, 240, a(255)), 22.0f * view.scale);
-    list->AddRect(c0, c1, IM_COL32(24, 18, 12, a(255)), 22.0f * view.scale, 0, 4.0f * view.scale);
+    list->AddRectFilled(at(-392.0f, 205.0f), at(392.0f, -218.0f), IM_COL32(255, 252, 240, a(255)), 22.0f * view.scale);
+    if (notebook) {
+        for (float ly = 142.0f; ly > -200.0f; ly -= 26.0f)
+            list->AddLine(at(-374.0f, ly), at(374.0f, ly), IM_COL32(170, 200, 230, a(90)), 1.5f * view.scale);
+        list->AddLine(at(-358.0f, 199.0f), at(-358.0f, -212.0f), IM_COL32(230, 120, 120, a(150)), 2.0f * view.scale);
+    }
+    list->AddRect(at(-392.0f, 205.0f), at(392.0f, -218.0f), ink, 22.0f * view.scale, 0, 4.0f * view.scale);
     static const char* const kPadNames[3] = {"Xbox controller", "PlayStation controller", "Nintendo Switch controller"};
-    text("Controls", -360.0f, 176.0f, 26.0f, 0x18120CFFu, 0);
-    text(kPadNames[style], 360.0f, 176.0f, 15.0f, 0x6A5A48FFu, 2);
-    list->AddLine(at(-360.0f, 152.0f), at(360.0f, 152.0f), IM_COL32(24, 18, 12, a(60)), 1.5f * view.scale);
-    // How to close it (the game's - or 1). On the Switch the hint names the Minus action's own
-    // bindings; the other styles keep their hand-written hints.
-    static const char* const kCloseHint[3] = {"View or LB: close", "Create or L1: close", "- or L: close"};
-    std::string closeHint = kCloseHint[style];
-    if (style == 2) {
-        const std::vector<std::string> names = GamepadBindingNames(style, 11);  // the Minus action
-        if (names.size() > 1) {
-            closeHint = GamepadBindingLabel(names[0], style);
-            for (size_t i = 1; i < names.size() && i < 3; ++i) closeHint += " or " + GamepadBindingLabel(names[i], style);
-            closeHint += ": close";
-        }
-    }
-    text(closeHint.c_str(), 360.0f, -196.0f, 15.0f, 0x8A7A68FFu, 2);
-
-    // The controller.
-    constexpr float kPadW = 300.0f, kPadCX = -28.0f, kPadCY = -18.0f;
-    const float padH = kPadW / st.pad.aspect;
-    const ImVec2 p0 = at(kPadCX - kPadW / 2, kPadCY + padH / 2), p1 = at(kPadCX + kPadW / 2, kPadCY - padH / 2);
-    list->AddImage(st.pad.id, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
-
-    // Badges pinned on the picture, one per seat: both sticks and the four face buttons, at
-    // the seats buttons.txt names. A badge is the button's own identity (the letter printed
-    // at that seat), never an action's, so the badges stay fixed while the callouts beside
-    // the picture follow the bindings. A seat whose set ships the spot but no picture (the
-    // Switch A seat: the vendored Kenney set has no A button) gets a drawn disc with the
-    // seat's letter until the picture exists, so no seat is ever blank.
-    static const int kSeatButtons[6] = {6, 7, 3, 2, 0, 1};  // left stick, right stick, y, x, a, b (SDL names, positional)
-    for (int s = 0; s < 6; ++s) {
-        const int b = kSeatButtons[s];
-        if (!st.buttonSpotLoaded[b]) continue;
-        const float size = b >= 6 ? 40.0f : 34.0f;  // the sticks are the wider seats
-        const float lx = kPadCX - kPadW / 2 + st.buttonSpots[b].x * kPadW;
-        const float ly = kPadCY + padH / 2 - st.buttonSpots[b].y * padH;
-        if (st.buttonIcons[b].id) {
-            // The icons are white discs with the letter knocked out, drawn for a dark card:
-            // on paper they vanish, so an ink disc sits behind each one, a touch wider. The
-            // letter hole then shows ink, and the disc gets the ink rim the paper menus use.
-            list->AddCircleFilled(at(lx, ly), size * 0.54f * view.scale, IM_COL32(24, 18, 12, a(255)));
-            list->AddImage(st.buttonIcons[b].id, at(lx - size / 2, ly + size / 2), at(lx + size / 2, ly - size / 2),
-                           ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
-        } else {
-            const std::string label = GamepadBindingLabel(kButtonNames[b], style);
-            if (label.size() != 1) continue;  // only a single letter fits a badge (the sticks' labels, PlayStation's shapes, do not)
-            const ImVec2 c = at(lx, ly);
-            const float r = size / 2 * view.scale;
-            list->AddCircleFilled(c, r, IM_COL32(255, 255, 255, a(255)));
-            list->AddCircle(c, r, IM_COL32(24, 18, 12, a(235)), 0, 2.0f * view.scale);
-            text(label.c_str(), lx, ly, 15.0f, 0x18120CFFu, 1);
-        }
+    const std::string padName = form == ControlsPadForm::Handheld ? "Handheld"
+                                : form == ControlsPadForm::Gamepad ? "Pro Controller style"
+                                : form == ControlsPadForm::JoyDual ? "Paired Joy-Cons" : kPadNames[style];
+    if (notebook) {
+        // Yellow tab drawn over the page, wholly inside it: fully legible.
+        list->AddRectFilled(at(-372.0f, 200.0f), at(-212.0f, 164.0f), IM_COL32(255, 214, 64, a(255)), 12.0f * view.scale);
+        list->AddRect(at(-372.0f, 200.0f), at(-212.0f, 164.0f), ink, 12.0f * view.scale, 0, 3.0f * view.scale);
+        text("Controls", -292.0f, 182.0f, 24.0f, 0x18120CFFu, 1);
+        text(padName.c_str(), -192.0f, 186.0f, fit(padName, 20.0f, 300.0f), 0x2A5AB0FFu, 0);
+        ImVec2 pts[64];
+        int n = 0;
+        const float sw = std::min(300.0f, textWidth(padName, 20.0f) + 10.0f);
+        for (float x = 0.0f; x <= sw && n < 64; x += 5.0f) pts[n++] = at(-192.0f + x, 170.0f + 3.0f * std::sin(x / 9.0f));
+        list->AddPolyline(pts, n, IM_COL32(42, 90, 176, a(255)), 0, 2.0f * view.scale);
+        text("Your buttons right now", 372.0f, 182.0f, 13.0f, 0x6E6152FFu, 2);
+    } else {
+        text("Controls", -360.0f, 182.0f, 26.0f, 0x18120CFFu, 0);
+        text(padName.c_str(), 360.0f, 182.0f, 15.0f, 0x6A5A48FFu, 2);
+        list->AddLine(at(-360.0f, 160.0f), at(360.0f, 160.0f), IM_COL32(24, 18, 12, a(60)), 1.5f * view.scale);
     }
 
-    // Callouts: Move on the left, the rest on the right, ordered by the height of the button
-    // each one follows and sitting level with it where its spot is known. No lines point at
-    // the picture: the pinned badges already say where every button is.
-    struct Callout { int m; const char* title; std::string sub; };
-    static const char* const kShakeButtons[3] = {"RB or RT: stylish moves, break free", "R1 or R2: stylish moves, break free",
-                                                 "Shake the controller, or hold R or ZR: stylish moves, break free"};
-    const auto sub = [&](int m, const char* base) {
-        std::string s = base;
-        if (!alsoFor[m].empty()) {
-            if (!s.empty()) s += ", ";
-            s += alsoFor[m];
-        }
-        return s;
+    // Picture and known seats. Generic: the shipped controller art and the
+    // seats buttons.txt actually names, minus righttrigger (its spot and
+    // art are R's, so a ZR line there would lie). Handheld, only when the
+    // form hook says so: a code-drawn slab whose seats this code defines.
+    constexpr float kPadW = 270.0f, kPadCX = 0.0f, kPadCY = 28.0f;
+    const float padH = st.pad.id && st.pad.aspect > 0.0f ? kPadW / st.pad.aspect : 150.0f;
+    std::vector<std::pair<std::string, ImVec2>> seats;  // layout units
+    const auto seatOf = [&](const std::string& name, ImVec2& out) {
+        for (const auto& [n, p] : seats)
+            if (n == name) { out = p; return true; }
+        return false;
     };
-    const std::vector<Callout> kLeft = {{2, "Move", sub(2, "Speak, interact")}};
-    // Shake's base line names both shoulder buttons itself, so it skips sub()'s "also" append:
-    // with it, the line double-named ZR and wrapped to a lone "ZR" crowding the next callout.
-    // On the Nintendo style the line is composed from the Shake action's live bindings, like
-    // the callout icons: at the defaults it comes out exactly the hand-written line.
-    std::string shakeText = kShakeButtons[style];
-    if (style == 2) {
-        const std::vector<std::string> shakeNames = GamepadBindingNames(style, 7); // the Shake action
-        if (!shakeNames.empty()) {
-            shakeText = "Shake the controller, or hold " + GamepadBindingLabel(shakeNames[0], style);
-            if (shakeNames.size() > 1 && shakeNames[1] != shakeNames[0])
-                shakeText += " or " + GamepadBindingLabel(shakeNames[1], style);
-            shakeText += ": stylish moves, break free";
+    if (form == ControlsPadForm::Handheld) {
+        list->AddRectFilled(at(-148.0f, 108.0f), at(148.0f, -42.0f), IM_COL32(255, 255, 255, a(255)), 40.0f * view.scale);
+        list->AddRect(at(-148.0f, 108.0f), at(148.0f, -42.0f), ink, 40.0f * view.scale, 0, 3.0f * view.scale);
+        list->AddRectFilled(at(-78.0f, 98.0f), at(78.0f, -32.0f), IM_COL32(43, 56, 67, a(255)), 8.0f * view.scale);
+        const auto disc = [&](float x, float y, float r, const char* s) {
+            list->AddCircleFilled(at(x, y), r * view.scale, IM_COL32(255, 255, 255, a(255)));
+            list->AddCircle(at(x, y), r * view.scale, ink, 0, 2.0f * view.scale);
+            if (*s) text(s, x, y, 11.0f, 0x18120CFFu, 1);
+        };
+        const auto pill = [&](float x, float y, const char* s) {
+            list->AddRectFilled(at(x - 24.0f, y + 8.0f), at(x + 24.0f, y - 8.0f), IM_COL32(239, 231, 214, a(255)), 7.0f * view.scale);
+            list->AddRect(at(x - 24.0f, y + 8.0f), at(x + 24.0f, y - 8.0f), ink, 7.0f * view.scale, 0, 2.0f * view.scale);
+            text(s, x, y, 10.0f, 0x18120CFFu, 1);
+        };
+        pill(-108.0f, 124.0f, "ZL"); pill(108.0f, 124.0f, "ZR");
+        pill(-108.0f, 108.0f, "L"); pill(108.0f, 108.0f, "R");
+        disc(-112.0f, 62.0f, 17.0f, ""); disc(112.0f, 8.0f, 15.0f, "");
+        disc(-112.0f, 8.0f, 15.0f, "+");  // D-pad seat
+        disc(-88.0f, 92.0f, 8.0f, "-"); disc(88.0f, 92.0f, 8.0f, "+");
+        disc(112.0f, 82.0f, 11.0f, "X"); disc(112.0f, 42.0f, 11.0f, "B");
+        disc(92.0f, 62.0f, 11.0f, "Y"); disc(132.0f, 62.0f, 11.0f, "A");
+        seats = {{"lefttrigger", {-108, 124}}, {"righttrigger", {108, 124}}, {"leftshoulder", {-108, 108}},
+                 {"rightshoulder", {108, 108}}, {"leftstick", {-112, 62}}, {"rightstick", {112, 8}},
+                 {"back", {-88, 92}}, {"start", {88, 92}}, {"y", {112, 82}}, {"a", {112, 42}},
+                 {"x", {92, 62}}, {"b", {132, 62}}, {"dpup", {-112, 8}}, {"dpdown", {-112, 8}},
+                 {"dpleft", {-112, 8}}, {"dpright", {-112, 8}}};
+    } else if (st.pad.id) {
+        list->AddImage(st.pad.id, at(kPadCX - kPadW / 2, kPadCY + padH / 2), at(kPadCX + kPadW / 2, kPadCY - padH / 2),
+                       ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
+        for (int b = 0; b < 8; ++b) {
+            if (!st.buttonSpotLoaded[b] || std::string(kButtonNames[b]) == "righttrigger") continue;
+            seats.push_back({kButtonNames[b],
+                             ImVec2(kPadCX - kPadW / 2 + st.buttonSpots[b].x * kPadW,
+                                    kPadCY + padH / 2 - st.buttonSpots[b].y * padH)});
         }
-    }
-    const std::vector<Callout> kRight = {{7, "Shake", shakeText}, {3, "Flip", sub(3, "")},
-                                         {5, "Use a Pixl", sub(5, "Cancel")}, {4, "Jump", sub(4, "Confirm")},
-                                         {6, "Use Tippi", sub(6, "")}};
-    const auto callouts = [&](const Callout* items, size_t count, bool right) {
-        std::vector<const Callout*> shown;
-        for (size_t i = 0; i < count; ++i)
-            if (seen[items[i].m]) shown.push_back(&items[i]);
-        std::stable_sort(shown.begin(), shown.end(), [&](const Callout* l, const Callout* r) {
-            const float ly = spotLive[l->m] ? spotFor[l->m].y : 10.0f;  // no live spot: after the spotted ones
-            const float ry = spotLive[r->m] ? spotFor[r->m].y : 10.0f;
-            return ly < ry;
-        });
-        const float edge = right ? 360.0f : -360.0f, icon = 30.0f;
-        // Sub-lines wrap to the width the column has before the controller picture: drawn
-        // whole, the Shake sentence ran straight over the picture's shoulder.
-        const float maxSubW = right ? (edge - icon - 8.0f) - (kPadCX + kPadW / 2) - 6.0f
-                                    : (kPadCX - kPadW / 2) - (edge + icon + 8.0f) - 6.0f;
-        std::vector<std::vector<std::string>> subLines(shown.size());
-        std::vector<float> heights(shown.size(), 50.0f);
-        for (size_t i = 0; i < shown.size(); ++i) {
-            if (shown[i]->sub.empty()) continue;
-            std::string line, word;
-            const auto flushWord = [&]() {
-                if (word.empty()) return;
-                const std::string trial = line.empty() ? word : line + " " + word;
-                if (!line.empty() && textWidth(trial.c_str(), 13.0f) > maxSubW) {
-                    subLines[i].push_back(line);
-                    line = word;
-                } else line = trial;
-                word.clear();
-            };
-            for (const char c : shown[i]->sub) {
-                if (c == ' ') flushWord();
-                else word += c;
-            }
-            flushWord();
-            if (!line.empty() || subLines[i].empty()) subLines[i].push_back(line);
-            heights[i] = 50.0f + 15.0f * static_cast<float>(subLines[i].size() - 1);
-        }
-        // Each label level with the button its live binding points at, pushed apart where
-        // they would touch; a callout with no live spot starts at the top and the same
-        // passes push it into the stack. A wrapped callout takes the extra room its lines
-        // need from the gap between centres.
-        constexpr float kTop = 120.0f, kBottom = -150.0f;
-        std::vector<float> ys;
-        for (const Callout* co : shown)
-            ys.push_back(spotLive[co->m] ? kPadCY + padH / 2 - spotFor[co->m].y * padH : kTop);
-        for (size_t i = 0; i < ys.size(); ++i)
-            ys[i] = std::min(ys[i], i == 0 ? kTop : ys[i - 1] - (heights[i - 1] + heights[i]) / 2);
-        for (size_t i = ys.size(); i-- > 0;)
-            ys[i] = std::max(ys[i], i + 1 == ys.size() ? kBottom : ys[i + 1] + (heights[i] + heights[i + 1]) / 2);
-        for (size_t i = 0; i < shown.size(); ++i) {
-            const Callout& co = *shown[i];
-            const float y = ys[i];
-            // icon at the outer edge, text inside it
-            const float ix = right ? edge - icon / 2 : edge + icon / 2;
-            if (iconFor[co.m]->id) {
-                list->AddCircleFilled(at(ix, y), icon * 0.54f * view.scale, IM_COL32(24, 18, 12, a(255)));
-                list->AddImage(iconFor[co.m]->id, at(ix - icon / 2, y + icon / 2), at(ix + icon / 2, y - icon / 2), ImVec2(0, 0),
-                               ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
-            }
-            // A second, different binding (Jump's A beside its B) rides at the primary
-            // icon's lower outer corner, smaller; the sub-line names it too.
-            if (secondaryFor[co.m] && secondaryFor[co.m]->id) {
-                const float icon2 = icon * 0.62f;
-                const float sx = ix + (right ? 1.0f : -1.0f) * icon * 0.36f, sy = y - icon * 0.36f;
-                list->AddCircleFilled(at(sx, sy), icon2 * 0.54f * view.scale, IM_COL32(24, 18, 12, a(255)));
-                list->AddImage(secondaryFor[co.m]->id, at(sx - icon2 / 2, sy + icon2 / 2), at(sx + icon2 / 2, sy - icon2 / 2),
+        // Fixed seat badges (identity, never an action), as before.
+        static const int kSeatButtons[6] = {6, 7, 3, 2, 0, 1};
+        for (int s = 0; s < 6; ++s) {
+            const int b = kSeatButtons[s];
+            ImVec2 p;
+            if (!seatOf(kButtonNames[b], p)) continue;
+            const float size = b >= 6 ? 36.0f : 30.0f;
+            if (st.buttonIcons[b].id) {
+                list->AddCircleFilled(at(p.x, p.y), size * 0.54f * view.scale, ink);
+                list->AddImage(st.buttonIcons[b].id, at(p.x - size / 2, p.y + size / 2), at(p.x + size / 2, p.y - size / 2),
                                ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
+            } else {
+                const std::string label = GamepadBindingLabel(kButtonNames[b], style);
+                if (label.size() != 1) continue;
+                list->AddCircleFilled(at(p.x, p.y), size / 2 * view.scale, IM_COL32(255, 255, 255, a(255)));
+                list->AddCircle(at(p.x, p.y), size / 2 * view.scale, ink, 0, 2.0f * view.scale);
+                text(label.c_str(), p.x, p.y, 14.0f, 0x18120CFFu, 1);
             }
-            const float tx = right ? edge - icon - 8.0f : edge + icon + 8.0f;
-            const bool two = !subLines[i].empty();
-            text(co.title, tx, two ? y + 8.0f : y, 17.0f, 0x18120CFFu, right ? 2 : 0);
-            for (size_t j = 0; j < subLines[i].size(); ++j)
-                text(subLines[i][j].c_str(), tx, y - 11.0f - 15.0f * static_cast<float>(j), 13.0f, 0x5A4A38FFu, right ? 2 : 0);
         }
-    };
-    callouts(kLeft.data(), kLeft.size(), false);
-    callouts(kRight.data(), kRight.size(), true);
+    } else {
+        text("Controller picture not found", 0.0f, 40.0f, 14.0f, 0x6E6152FFu, 1);
+        text("Your buttons are listed either side.", 0.0f, 18.0f, 12.0f, 0x6E6152FFu, 1);
+    }
 
-    // Footer, centred: [1] + [2] Quick menu (the game's 1 + 2 combination).
-    const float fy = -190.0f, icon = 24.0f, plus = 16.0f, gap = 10.0f;
-    float x = -(icon * 2 + plus + gap + textWidth("Quick menu", 15.0f)) / 2;
-    const auto footerIcon = [&](int m) {
-        if (iconFor[m]->id) {
-            list->AddCircleFilled(at(x + icon / 2, fy), icon * 0.54f * view.scale, IM_COL32(24, 18, 12, a(255)));
-            list->AddImage(iconFor[m]->id, at(x, fy + icon / 2), at(x + icon, fy - icon / 2), ImVec2(0, 0), ImVec2(1, 1),
-                           IM_COL32(255, 255, 255, a(255)));
-        }
-        x += icon;
+    // Fixed callout slots; only tags and the leader line move with a remap.
+    // Bubble gating is preserved: Flip, Jump, Pixl and Tippi appear as the
+    // game reveals them, Shake is always in the note below.
+    struct Callout { std::string title; std::vector<std::string> tags; std::vector<std::string> seatNames; bool show = true; };
+    const auto actionTags = [&](int action) {
+        std::vector<std::string> out;
+        for (const std::string& n : binds[size_t(action)]) out.push_back(GamepadBindingLabel(n, style));
+        if (out.empty()) out.push_back("not set");
+        return out;
     };
-    footerIcon(5);
-    text("+", x + plus / 2, fy, 15.0f, 0x5A4A38FFu, 1);
-    x += plus;
-    footerIcon(4);
-    text("Quick menu", x + gap, fy, 15.0f, 0x18120CFFu, 0);
+    const char* mode = g_stickClickRadial ? "Radial" : "Cycle";
+    std::vector<std::string> moveTags = {"Left stick"};
+    {
+        bool dpad = false;
+        std::vector<std::string> extra;
+        for (int action = 0; action < 4; ++action)
+            for (const std::string& n : binds[size_t(action)]) {
+                if (n.rfind("dp", 0) == 0) dpad = true;
+                else if (n.rfind("left", 0) != 0 && !controls_model::Has(extra, n)) extra.push_back(n);
+            }
+        if (dpad) moveTags.push_back("D-pad");
+        for (const std::string& n : extra) moveTags.push_back(GamepadBindingLabel(n, style));
+    }
+    const std::vector<Callout> left = {
+        {"Controls screen", actionTags(11), binds[11]},
+        {"Move", moveTags, {"leftstick"}, seen[2]},
+        {std::string("Switch character (") + mode + ")", {"L3 click"}, {"leftstick"}},
+#if defined(__SWITCH__)
+        {"Options", {"hold Minus"}, {"back"}},
+#endif
+    };
+    const std::vector<Callout> right = {
+        {"Flip / Use Tippi", actionTags(6), binds[6], seen[3]},
+        {"Jump / Confirm", actionTags(4), binds[4], seen[4]},
+        {"Use a Pixl / Cancel", actionTags(5), binds[5], seen[5]},
+        {"Pause menu", actionTags(10), binds[10]},
+        {std::string("Switch Pixl (") + mode + ")", {"R3 click"}, {"rightstick"}},
+    };
+    const auto drawCallouts = [&](const std::vector<Callout>& items, bool isRight) {
+        static const float kLeftY[4] = {122.0f, 66.0f, 10.0f, -46.0f};
+        static const float kRightY[5] = {132.0f, 84.0f, 36.0f, -12.0f, -60.0f};
+        const float x0 = isRight ? 172.0f : -348.0f;
+        for (size_t i = 0; i < items.size(); ++i) {
+            const Callout& co = items[i];
+            if (!co.show) continue;  // gated slot stays empty; nothing reflows
+            const float y = isRight ? kRightY[i] : kLeftY[i];
+            // Leader line to the first bound seat actually known, red dot.
+            for (const std::string& n : co.seatNames) {
+                ImVec2 p;
+                if (!seatOf(n, p)) continue;
+                list->AddLine(at(isRight ? 164.0f : -164.0f, y + 6.0f), at(p.x, p.y),
+                              IM_COL32(24, 18, 12, a(140)), 1.4f * view.scale);
+                list->AddCircleFilled(at(p.x, p.y), 5.0f * view.scale, IM_COL32(220, 60, 40, a(255)));
+                list->AddCircle(at(p.x, p.y), 5.0f * view.scale, IM_COL32(255, 255, 255, a(255)), 0, 1.5f * view.scale);
+                break;
+            }
+            text(co.title.c_str(), x0, y + 14.0f, fit(co.title, 16.0f, 196.0f), 0x18120CFFu, 0);
+            float tx = x0, ty = y - 8.0f;
+            for (const std::string& tag : co.tags) {
+                const float w = std::min(196.0f, textWidth(tag, 12.0f) + 16.0f);
+                if (tx > x0 && tx + w > x0 + 200.0f) { tx = x0; ty -= 24.0f; }
+                const bool unset = tag == "not set";
+                if (!unset) {
+                    list->AddRectFilled(at(tx, ty + 10.0f), at(tx + w, ty - 10.0f), IM_COL32(250, 240, 210, a(255)), 6.0f * view.scale);
+                    list->AddRect(at(tx, ty + 10.0f), at(tx + w, ty - 10.0f), ink, 6.0f * view.scale, 0, 2.0f * view.scale);
+                } else {
+                    for (float dx = 0.0f; dx < w; dx += 11.0f) {
+                        list->AddLine(at(tx + dx, ty + 10.0f), at(tx + std::min(dx + 6.0f, w), ty + 10.0f), IM_COL32(110, 97, 82, a(255)), 1.5f * view.scale);
+                        list->AddLine(at(tx + dx, ty - 10.0f), at(tx + std::min(dx + 6.0f, w), ty - 10.0f), IM_COL32(110, 97, 82, a(255)), 1.5f * view.scale);
+                    }
+                }
+                text(tag.c_str(), tx + w / 2, ty, fit(tag, 12.0f, w - 8.0f), unset ? 0x6E6152FFu : 0x18120CFFu, 1);
+                tx += w + 7.0f;
+            }
+        }
+    };
+    drawCallouts(left, false);
+    drawCallouts(right, true);
+
+    // The bottom note (taped in Notebook, plain in Classic): motion, Tippi,
+    // touch, quick menu and every live close route. No gyro row exists.
+    std::vector<std::string> lines;
+    if (form == ControlsPadForm::SingleJoyCon) lines.push_back("A single Joy-Con is not supported.");
+    lines.push_back("Shake: controller motion always works" +
+                    (binds[7].empty() ? std::string("; buttons not set") : "; buttons " + labels(binds[7])));
+    if (seen[6])
+        lines.push_back("Tippi pointer: right stick aims" +
+                        (binds[6].empty() ? std::string(", button not set") : ", " + labels(binds[6]) + " examines"));
+#if defined(__SWITCH__)
+    lines.push_back(RuntimeConfigFile::TouchTippi(false) ? "Touch Tippi: drag to aim, let go to examine"
+                                                          : "Touch Tippi: Off");
+#endif
+    if (!binds[4].empty() && !binds[5].empty())
+        lines.push_back("Quick menu: " + labels(binds[5]) + " + " + labels(binds[4]));
+    {
+        const std::vector<std::string> routes = controls_model::CloseRoutes(binds);
+        lines.push_back((binds[11].empty() ? std::string("Controls screen not set. Close: ") : std::string("Close: ")) +
+                        (routes.empty() ? std::string("not set") : labels(routes, ", ")));
+    }
+    const float nTop = -98.0f, nBottom = -208.0f;
+    const int firstVtx = list->VtxBuffer.Size;
+    list->AddRectFilled(at(-344.0f, nTop - 6.0f), at(356.0f, nBottom - 6.0f), IM_COL32(0, 0, 0, a(60)), 6.0f * view.scale);
+    list->AddRectFilled(at(-350.0f, nTop), at(350.0f, nBottom), notebook ? IM_COL32(255, 247, 200, a(255)) : IM_COL32(250, 240, 210, a(255)), 6.0f * view.scale);
+    list->AddRect(at(-350.0f, nTop), at(350.0f, nBottom), ink, 6.0f * view.scale, 0, 2.2f * view.scale);
+    if (notebook) list->AddLine(at(-350.0f, nTop - 20.0f), at(350.0f, nTop - 20.0f), IM_COL32(230, 120, 120, a(170)), 1.5f * view.scale);
+    text("Also on your pad", -336.0f, nTop - 10.0f, 13.0f, notebook ? 0xDC3C28FFu : 0x18120CFFu, 0);
+    const float step = lines.size() > 4 ? 16.5f : 19.0f;
+    for (size_t i = 0; i < lines.size(); ++i)
+        text(lines[i].c_str(), -336.0f, nTop - 34.0f - float(i) * step, fit(lines[i], 14.0f, 672.0f), 0x18120CFFu, 0);
+    if (notebook) {
+        // Turn the note 1.6 degrees about its centre, tape square on top.
+        const ImVec2 c = at(0.0f, (nTop + nBottom) / 2.0f);
+        const float ang = -1.6f * 3.14159265f / 180.0f, cs = std::cos(ang), sn = std::sin(ang);
+        for (int i = firstVtx; i < list->VtxBuffer.Size; ++i) {
+            ImVec2& v = list->VtxBuffer[i].pos;
+            const float dx = v.x - c.x, dy = v.y - c.y;
+            v = ImVec2(c.x + dx * cs + dy * sn, c.y - dx * sn + dy * cs);
+        }
+        list->AddRectFilled(at(-40.0f, nTop + 10.0f), at(40.0f, nTop - 8.0f), IM_COL32(255, 255, 255, a(140)));
+    }
 }
 
 // New Super Paper Bros.: the boot screen "Hold the Wii Remote sideways." takes its line from a table in main.dol (one
@@ -4567,6 +4668,8 @@ struct OptRow {
     // the gamepad builder sets this, so no other page changes shape.
     bool cells = false;
     std::string value2;
+    std::string value3;  // only where a third input exists
+    int cellCount = 2;
 };
 
 // A section heading row, for OptionsRows builders: the draw renders it as a
@@ -4980,7 +5083,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Stick clicks", g_stickClickRadial ? "Radial" : "Cycle", [](int) {
             g_stickClickRadial = !g_stickClickRadial;
             RuntimeConfigFile::SetStickClickRadial(g_stickClickRadial);
-        }, "Cycle: L3 and R3 move to the next character or Pixl. Radial: they open a ring; pick with the stick or D-pad, A chooses, B backs out."});
+        }, "Cycle: L3 and R3 move to the next character or Pixl. Radial: they open a ring; pick with the stick or D-pad, A chooses, B backs out. Those two are fixed and do not follow remaps."});
 #if defined(__SWITCH__)
         // The rows from here on (language, updates, Prepare graphics, return
         // to title) sit under one System heading; which of them exist
@@ -5023,12 +5126,12 @@ std::vector<OptRow> OptionsRows(int tab) {
             // the Switch glue no longer folds them into Downloading.
             const std::string updateHelp =
                 st == S::Available ? "Update " + Updater::Latest() + " is ready. Downloads it, then you choose when to restart. Saves and settings are kept."
-              : st == S::ReadyToApply ? "Update " + Updater::Latest() + " is downloaded. Tap to restart into it now."
+              : st == S::ReadyToApply ? "Update " + Updater::Latest() + " is downloaded. Select to restart into it now."
               : st == S::Checking ? "Checking... Looking for a new version."
               : st == S::Downloading ? "Downloading... Getting the new version."
               : st == S::Verifying ? "Verifying... Checking the download before it is staged."
               : st == S::Applying ? "Applying... Swapping in the new version files."
-              : st == S::UpToDate ? "Up to date (" + Updater::Current() + "). Tap Update to check again."
+              : st == S::UpToDate ? "Up to date (" + Updater::Current() + "). Select Update to check again."
               : st == S::Failed ? "Couldn't connect - retry. Tap Update to try again."
                                 : "Tap Update to check for a new version.";
             rows.push_back({"Update", "", [](int d) {
@@ -5324,7 +5427,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             rows.push_back({"Give item", DebugName(*item), [item, count](int d) {
                 if (d != 0) { s_item = Cycle(s_item, d, count); return; }
                 SpmMapSweep::AddItem(item->id);
-            }, "Left / right picks an item or dish, A / 2 puts it in your bag (it holds 10)."});
+            }, "Left / right picks an item or dish, Select puts it in your bag (it holds 10)."});
         }
         rows.push_back({"All catch cards", "", [](int d) { if (d == 0) SpmMapSweep::AddItemRange(282, 537); },
                         "Every card in the card collection. Saved with your game."});
@@ -5355,7 +5458,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             if (!room || SpmMapSweep::Seq() != 2) return;
             SetOptionsOpen(false);
             SpmMapSweep::RequestWarp(room->map, room->door, nullptr);
-        }, "Press A / 2 to go there. Story progress is not changed."});
+        }, "Select to go there. Story progress is not changed."});
         // Gecko codes (Dolphin .ini files in the cheats folder or a mod): each one on or off.
         static std::vector<ModRuntime::CheatCode> codes;
         codes = ModRuntime::CheatCodes();
@@ -5547,7 +5650,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                 BeginRebind(RebindKind::Controller, kPadRows[i].target, kPadRows[i].label);
                 g_rebind.openPopup = false;  // picked here, not in the developer window
                 g_optPadCapture = i;
-            }, "Press A / 2, then the controller button. Needs a connected controller."});
+            }, "Select, then press the controller button. Needs a connected controller."});
         }
 #endif
 #if defined(__SWITCH__)
@@ -5563,6 +5666,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             const int index = PADGetIndexForPort(static_cast<uint32_t>(g_controllerPort));
             auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<uint32_t>(index)) : nullptr;
             const int style = pad != nullptr ? VirtualRemote::PadStyleOf(pad) : 2;
+            EnsureControlsUsable(style);
             // The shown actions, in display order, under their headings.
             // Tilt left/right (actions 8 and 9) get no rows (Brandon's
             // call, Nov 1): SPM's main game never reads tilt, their
@@ -5603,17 +5707,21 @@ std::vector<OptRow> OptionsRows(int tab) {
                     // is empty, "Press a button..." in the cell a capture is
                     // armed for.
                     const auto cellText = [&](int slot) {
-                        if (g_optGamepadCapture == action * 2 + slot) return std::string("Press a button...");
-                        if (slot >= static_cast<int>(names.size())) return std::string("-");
-                        return GamepadSlotCellText(style, action, names[static_cast<size_t>(slot)], shown);
+                        if (g_optGamepadCapture == action * 4 + slot) return std::string("Press a button...");
+                        if (slot >= static_cast<int>(names.size())) return std::string("not set");
+                        std::string text = GamepadSlotCellText(style, action, names[static_cast<size_t>(slot)], shown);
+                        if (slot == 2 && names.size() > 3)  // hand-edited extras counted, never hidden
+                            text += " (+" + std::to_string(names.size() - 3) + " more)";
+                        return text;
                     };
-                    const bool capturing =
-                        g_optGamepadCapture == action * 2 || g_optGamepadCapture == action * 2 + 1;
+                    const bool capturing = g_optGamepadCapture >= action * 4 && g_optGamepadCapture < action * 4 + 4;
                     OptRow row;
                     row.label = kGamepadActionLabels[action];
                     row.cells = true;
+                    row.cellCount = controls_model::CellCount(names.size());
                     row.value = cellText(0);
                     row.value2 = cellText(1);
+                    if (row.cellCount > 2) row.value3 = cellText(2);
                     row.step = [action](int d) {
                         // Confirm only: left and right move the cell focus
                         // (HandleOptionsInput spends them there, so step
@@ -5621,14 +5729,31 @@ std::vector<OptRow> OptionsRows(int tab) {
                         if (d != 0) return;
                         const int index = PADGetIndexForPort(static_cast<uint32_t>(g_controllerPort));
                         if (index < 0 || !PADGetSDLGamepadForIndex(static_cast<uint32_t>(index))) return;
-                        const int idx = action * 2 + g_optGamepadCol;
+                        const int idx = action * 4 + g_optGamepadCol;
                         BeginRebind(RebindKind::Gamepad, static_cast<uint16_t>(idx), kGamepadActionLabels[action]);
                         g_rebind.openPopup = false;  // picked here, not in the developer window
                         g_optGamepadCapture = idx;
                     };
+                    // Help from the resolved truth, including why the
+                    // guard keeps a last button (controls_model.h).
+                    static const char* const kRowHelp[12] = {
+                        "The left stick always moves too. Left and right pick the slot; select sets it.",
+                        "The left stick always moves too. Left and right pick the slot; select sets it.",
+                        "The left stick always moves too. Left and right pick the slot; select sets it.",
+                        "The left stick always moves too. Left and right pick the slot; select sets it.",
+                        "Jumps, and confirms in menus with Flip. Their last button of their own cannot be cleared, or menus could not be confirmed.",
+                        "Uses your Pixl, and backs out of menus. Its last button cannot be cleared. A button shared with Confirm only backs out.",
+                        "Flips between 2D and 3D, works Tippi (right stick aims), and confirms in menus with Jump.",
+                        "Stylish moves and breaking free. Shaking the controller always works, even with no button set.",
+                        "", "",
+                        "Opens the pause menu. Its last button cannot be cleared.",
+                        "A short press opens the controls panel. Holding physical Minus opens Options, whatever this row says.",
+                    };
                     row.help = capturing
-                        ? "Press a button for this slot, or the one already in it to clear it. Right stick cancels, left stick restores the default."
-                        : "Left and right pick the slot; select sets it.";
+                        ? "Press a button for this slot, or the one already in it to clear it. L3 click restores the default, R3 click cancels. Tap Minus, do not hold it. Times out in 10 seconds."
+                        : g_controlsGuardAction == action && !g_controlsGuardNote.empty()
+                              ? "Not changed: " + g_controlsGuardNote
+                              : kRowHelp[action];
                     rows.push_back(row);
                 }
             }
@@ -5728,7 +5853,7 @@ void DrawUpdateNotice() {
     if (g_optOpen || StartupScreenVisible() || Updater::GetState() != Updater::State::Available || SpmMapSweep::Seq() != 1) return;
     static const std::shared_ptr<GameLayout::Font> font = GameLayout::LoadFont("papermarioset_US.bfn");
     if (!GameLayout::FontReady(font.get())) return;
-    DrawPaperNotice(*font, {"Update " + Updater::Latest() + " is out!  HOME > Options > Game"}, -200.0f, 0.0f);
+    DrawPaperNotice(*font, {"Update " + Updater::Latest() + " is out!  Hold Minus > Options > Game"}, -200.0f, 0.0f);
 }
 
 // The full-screen Prepare card (F6): while a sweep runs, the game has to keep drawing
@@ -5892,7 +6017,7 @@ void DrawPrepareGraphicsNotice() {
     } else if (!pg.message.empty() && !s_bannerSpent) {
         line = pg.message;
     } else if (SpmMapSweep::Seq() == 1 && SpmPrepareGraphics::ShouldOffer()) {
-        line = "First time here?  HOME > Options > Game > Prepare graphics builds the effects ahead of play";
+        line = "First time here?  Hold Minus > Options > Game > Prepare graphics builds the effects ahead of play";
     } else {
         return;
     }
@@ -6040,7 +6165,8 @@ void HandleOptionsInput() {
         // A table row (the gamepad bindings): left and right move the cell
         // focus between the row's two slots, clamped at either end, and
         // never start a capture on their own; confirm captures the cell.
-        if (dir != 0) g_optGamepadCol = std::clamp(g_optGamepadCol + dir, 0, 1);
+        g_optGamepadCol = std::clamp(g_optGamepadCol, 0, row.cellCount - 1);
+        if (dir != 0) g_optGamepadCol = std::clamp(g_optGamepadCol + dir, 0, row.cellCount - 1);
     } else if (dir != 0 && !row.value.empty()) {
         row.step(dir);
     }
@@ -6051,17 +6177,26 @@ void HandleOptionsInput() {
 // The menu footer on Switch. The PC footer names the Wii Remote's buttons (A / 2, B / 1),
 // which are not on a Switch pad. FilterMenuInput reads the Controls page's bindings (select
 // on Jump / Confirm, back on Use a Pixl / Cancel), so the footer names those two rows' first
-// slots as the Controls page shows them, and a remap never leaves it wrong. HOME always closes.
+// slots as the Controls page shows them, and a remap never leaves it wrong.
 std::string SwitchMenuFooter() {
     const int index = PADGetIndexForPort(static_cast<uint32_t>(g_controllerPort));
     auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<uint32_t>(index)) : nullptr;
     const int style = pad != nullptr ? VirtualRemote::PadStyleOf(pad) : 2;
-    const auto firstButton = [style](int action, const char* fallback) {
-        const std::vector<std::string> names = GamepadBindingNames(style, action);
-        return names.empty() ? std::string(fallback) : GamepadBindingLabel(names.front(), style);
+    EnsureControlsUsable(style);
+    const controls_model::Bindings b = BindingsFor(style);
+    const auto labels = [style](const std::vector<std::string>& names) {
+        std::string out;
+        for (const std::string& n : names) {
+            if (!out.empty()) out += "/";
+            out += GamepadBindingLabel(n, style);
+        }
+        return out.empty() ? std::string("not set") : out;
     };
-    return "Up/Down choose   Left/Right change   " + firstButton(4, "Jump") + " select   " + firstButton(5, "Pixl") +
-           " / HOME close";
+    // Live truth in both looks: Confirm is Jump plus Flip minus anything
+    // Cancel also carries (Back wins a shared press), L/R page, and held
+    // Minus closes. No Switch button maps to HOME here.
+    return "Up/Down choose   " + labels(controls_model::DistinctConfirm(b)) + " select   " +
+           labels(b[controls_model::kPixl]) + " back   L/R pages   hold Minus close";
 }
 #endif
 
@@ -6137,7 +6272,7 @@ void DrawOptionsMenu() {
         const std::vector<OptRow> optRows = OptionsRows(g_optTab);
         std::vector<options_notebook::Row> nbRows;
         nbRows.reserve(optRows.size());
-        for (const OptRow& r : optRows) nbRows.push_back({r.label, r.value, r.value2, r.help, r.heading, r.cells});
+        for (const OptRow& r : optRows) nbRows.push_back({r.label, r.value, r.value2, r.help, r.heading, r.cells, r.value3, r.cellCount});
         options_notebook::Pen pen;
         pen.list = list;
         pen.centerX = view.centerX;
@@ -6158,10 +6293,12 @@ void DrawOptionsMenu() {
         st.row = g_optRow;
         st.gamepadCol = g_optGamepadCol;
         st.plates = true;
-        // The Notebook footer adds the L and R page keys, which the Classic footer leaves out.
-        const std::string footer = SwitchMenuFooter() + "   L/R pages";
+        const std::string footer = SwitchMenuFooter();  // same live footer in both looks
         st.footer = footer.c_str();
-        if (g_optTab == 3) st.pageNote = "Select: set the highlighted slot. Right stick: cancel. Left stick: back to default.";
+        const std::string pageNote = g_controlsRepairNote.empty()
+            ? "Select: set the highlighted slot. R3 click: cancel. L3 click: back to default."
+            : g_controlsRepairNote;
+        if (g_optTab == 3) st.pageNote = pageNote.c_str();
         options_notebook::Draw(pen, st, nbRows);
         DrawPrompts();
         return;
@@ -6281,13 +6418,25 @@ void DrawOptionsMenu() {
             // (Fit still shrinks a longer cell, a conflict note, into its
             // column). The focused cell wears the red outline the tab
             // strip uses for focus.
-            const float cellCentres[2] = {-5.0f, 169.0f};
-            Txt(row.label, -hw + 56, y, Fit(row.label, 16.0f, 190.0f), 0x18120CFFu, 0);
-            const std::string cells[2] = {row.value, row.value2};
-            for (int c = 0; c < 2; ++c) {
-                Txt(cells[c], cellCentres[c], y, Fit(cells[c], 16.0f, 160.0f), 0x18120CFFu, 1);
+            // Code-drawn paper tags for every input (ZR reads ZR, a bound
+            // input without art is never not set); a third tag only where
+            // a third input exists, narrower so headings and rows stay.
+            const bool three = row.cellCount > 2;
+            const float cellCentres[3] = {three ? -40.0f : -5.0f, three ? 90.0f : 169.0f, 220.0f};
+            const float cellW = three ? 124.0f : 166.0f;
+            Txt(row.label, -hw + 56, y, Fit(row.label, 16.0f, three ? 150.0f : 190.0f), 0x18120CFFu, 0);
+            const std::string cells[3] = {row.value, row.value2, row.value3};
+            for (int c = 0; c < row.cellCount; ++c) {
+                const bool unset = cells[c] == "not set";
+                if (!unset) Box(cellCentres[c] - cellW / 2, y + 12, cellCentres[c] + cellW / 2, y - 12,
+                                IM_COL32(250, 240, 210, 255), 6.0f, 2.0f);
+                else for (float dx = -cellW / 2; dx < cellW / 2; dx += 12.0f) {
+                    list->AddLine(S(cellCentres[c] + dx, y + 12), S(cellCentres[c] + std::min(dx + 7.0f, cellW / 2), y + 12), IM_COL32(110, 97, 82, 255), 1.5f * k);
+                    list->AddLine(S(cellCentres[c] + dx, y - 12), S(cellCentres[c] + std::min(dx + 7.0f, cellW / 2), y - 12), IM_COL32(110, 97, 82, 255), 1.5f * k);
+                }
+                Txt(cells[c], cellCentres[c], y, Fit(cells[c], 15.0f, cellW - 10.0f), unset ? 0x6E6152FFu : 0x18120CFFu, 1);
                 if (sel && c == g_optGamepadCol)
-                    list->AddRect(S(cellCentres[c] - 83.0f, y + 14.0f), S(cellCentres[c] + 83.0f, y - 14.0f),
+                    list->AddRect(S(cellCentres[c] - cellW / 2 - 3.0f, y + 15.0f), S(cellCentres[c] + cellW / 2 + 3.0f, y - 15.0f),
                                   IM_COL32(220, 60, 40, 255), 8.0f * k, 0, 3.0f * k);
             }
             continue;
@@ -6333,12 +6482,14 @@ void DrawOptionsMenu() {
         // in a row's help: how the binding table works is the thing
         // players could not discover here before. It rides above the help
         // block, risen by the same amount the block rose.
-        const char* footer = "Select: set the highlighted slot. Right stick: cancel. Left stick: back to default.";
+        const std::string footer = g_controlsRepairNote.empty()
+            ? "Select: set the highlighted slot. R3 click: cancel. L3 click: back to default."
+            : g_controlsRepairNote;
         Txt(footer, 0, bottom + 78.0f + helpRise, Fit(footer, 14.0f, 2 * hw - 40.0f), 0x8A7A68FFu, 1);
     }
 #endif
 #if defined(__SWITCH__)
-    Txt(SwitchMenuFooter(), 0, bottom + 22.0f, 14.0f, 0x8A7A68FFu, 1);
+    { const std::string f = SwitchMenuFooter(); Txt(f, 0, bottom + 22.0f, Fit(f, 14.0f, 2 * hw - 40.0f), 0x8A7A68FFu, 1); }
 #else
     Txt("Up/Down choose   Left/Right change   A / 2 select   B / 1 / HOME close", 0, bottom + 22.0f, 14.0f, 0x8A7A68FFu, 1);
 #endif
@@ -6427,8 +6578,11 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
                 g_optRepeatAt[i] = now + std::chrono::milliseconds(90);
             }
         }
-        if (pressed & (kTwo | kA)) ev |= kOptConfirm;
+        // Collision precedence (controls_model.h): an input bound to both
+        // Confirm (Jump/Flip) and Back (Pixl) only ever backs out, so a
+        // shared press can never confirm and close in one sample.
         if (pressed & (kOne | kB)) ev |= kOptBack;
+        else if (pressed & (kTwo | kA)) ev |= kOptConfirm;
         if (shoulderPressed & 1) ev |= kOptPrevTab;
         if (shoulderPressed & 2) ev |= kOptNextTab;
         g_optEvents |= ev;
