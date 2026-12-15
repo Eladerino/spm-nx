@@ -113,8 +113,10 @@ void Start() {
         cfg.app_id = "spm-nx";
         cfg.user_agent = "spm-nx-updater/1.0 (+https://github.com/Eladerino/spm-nx)";
         cfg.endpoint = selfupd::Endpoint::List;
-        cfg.asset_match = selfupd::AssetMatch::PrefixZip;
-        cfg.asset_template = nullptr;
+        // The exact name every release so far has used. Largest-zip matching would pick a
+        // symbols or debug zip if one were ever attached to the same release.
+        cfg.asset_match = selfupd::AssetMatch::ExactTemplate;
+        cfg.asset_template = "spm-nx-{tag}.zip";
         cfg.baked_version = SPM_UPD_STR(SPM_BAKED_VERSION);
         cfg.compare = selfupd::compare_semver_prerelease;
         cfg.channel = nullptr;
