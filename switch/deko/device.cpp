@@ -172,6 +172,7 @@ constexpr DiagKey kDiagKeys[] = {
     {"dkemptyvb", &Diag::dkEmptyVb},     {"gxblendoff", &Diag::gxBlendOff},
     {"gxdepthoff", &Diag::gxDepthOff},   {"dkpipededup", &Diag::dkPipeDedup},
     {"dkdirectstage", &Diag::dkDirectStage}, {"nosnapcopy", &Diag::noSnapCopy},
+    {"gpupass", &Diag::gpuPass},     {"scissornull", &Diag::scissorNull},
 };
 
 const DiagKey* find_diag_key(const char* name) {

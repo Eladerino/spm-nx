@@ -459,7 +459,9 @@ uint64_t s_printedPipelineCreates = 0;
 // functions, called in registration order. Registering the same function twice is a
 // no-op; registering null clears them all (the documented meaning of "Null removes it"
 // in GXAurora.h, from when there was only ever one).
-constexpr size_t kMaxStageWindowHooks = 4;
+// 8, not 4: native-override + abtoggle + gpu60 + gpupass can fill four, and a
+// fifth consumer would be dropped silently (proven gpupass tree did the same).
+constexpr size_t kMaxStageWindowHooks = 8;
 std::array<std::atomic<void (*)(uint64_t, uint64_t)>, kMaxStageWindowHooks> g_stageWindowHooks{};
 std::atomic<size_t> g_stageWindowHookCount{0};
 

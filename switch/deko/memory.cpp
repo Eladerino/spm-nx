@@ -14,7 +14,12 @@
 #include "spm_worker_blocked.h"
 #include "dk.h"
 
+#include "dk_aurora.h"
+
 #include <algorithm>
+#include <climits>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -199,14 +204,408 @@ void memory_init() {
     descriptors_bind();
 }
 
+// Aurora (aurora.cpp): the game thread's end_frame join on the frame worker, timed per window
+extern "C" void aurora_take_end_frame_join(uint64_t* joins, uint64_t* totalNs, uint64_t* maxNs);
+// gf15: the end_frame join timer was not imported with gpupass; the cpu line reads 0 joins.
+extern "C" void aurora_take_end_frame_join(uint64_t* j, uint64_t* t, uint64_t* m) { *j = *t = *m = 0; }
+
+// ---- gpupass core (dk.h namespace gp) ------------------------------------------------------------------
+// Records live in a ring of kGpRing, one per command list while the switch is on; the stamp sink
+// holds kMaxStamps 16-byte reports per ring slot (128 KiB). A record opens at its list's first
+// command (flush() for the next serial, or lazily at the first stamp after the switch turns on)
+// and closes at its flush, where the CPU submit time is taken. Completed records drain in flush()
+// (the queue thread, under queue_mutex): the fence ring keeps at most 32 serials in flight, so the
+// ring never holds an undrained record kGpRing lists old; a full ring drops (counted) instead of
+// overwriting. The drain folds each record into the window totals of its scissornull state; the
+// perftimer window hook prints and resets them.
+namespace gp {
+namespace {
+constexpr uint32_t kGpRing = 64;
+struct Report {
+    uint64_t payload;    // +0: the report's payload word, never read
+    uint64_t timestamp;  // +8: the GPU timestamp
+};
+static_assert(sizeof(Report) == 16 && offsetof(Report, timestamp) == 8, "deko3d counter reports are 16 bytes");
+Block g_sink;
+Rec g_ring[kGpRing];
+uint64_t g_head = 0, g_tail = 0;  // records opened / drained (under g_queueMutex)
+Rec* g_cur = nullptr;
+uint64_t g_curSeq = 0;
+uint64_t g_ringDrops = 0;
+bool g_hookRegistered = false;
+// the previous drained list, for the GPU idle between lists
+uint64_t g_prevSerial = 0, g_prevEndTs = 0;
+bool g_prevEndValid = false;
+
+struct PassAcc {
+    double ns = 0;
+    uint64_t frames = 0, draws = 0, pipes = 0, binds = 0, sampled = 0, edgesAny = 0, edgesAdj = 0;
+    uint32_t w = 0, h = 0, colors = 0, depth = 0;
+};
+struct Acc {
+    uint64_t frameLists = 0, presentLists = 0, otherLists = 0, invalid = 0, overflow = 0;
+    // frame lists
+    double fSpan = 0, fHead = 0, fInPass = 0, fCopy = 0, fGapPass = 0, fGapCopy = 0, fTail = 0, fOther = 0;
+    uint64_t passes = 0, copyRuns = 0, qwFast = 0, qwUpload = 0;
+    uint64_t bars[BarCount] = {}, copies[CopCount] = {};
+    uint64_t cenRaw[BarCount] = {}, cenOther[BarCount] = {}, cenNone[BarCount] = {}, cenB2B[BarCount] = {},
+             cenEdge[BarCount] = {};
+    uint64_t edgesAny = 0, edgesAdj = 0;
+    PassAcc pass[kMaxPasses];
+    // present lists
+    double pSpan = 0, pHead = 0, pWait = 0, pBarrier = 0, pBlit = 0, pTail = 0;
+    // GPU idle before a list (previous list's end to this list's start), by this list's kind
+    double idleFrame = 0, idlePresent = 0, idleOther = 0;
+    uint64_t idleFrameN = 0, idlePresentN = 0;
+    // CPU submit to GPU list start, raw (GPU clock ns minus CPU clock ns: the offset between the two
+    // clocks is unknown, so only differences and the window minimum mean anything)
+    int64_t subFrameMin = INT64_MAX, subPresentMin = INT64_MAX;
+    double subFrameSum = 0, subPresentSum = 0;
+    uint64_t subFrameN = 0, subPresentN = 0;
+    // flush() waiting for the fence ring (CPU)
+    uint64_t fenceWaits = 0;
+    double fenceWaitNs = 0;
+};
+std::mutex g_winMutex;
+Acc g_acc[2];  // by scissornull state
+uint64_t g_winRingDrops = 0;
+
+Report* sink_at(uint64_t seq, uint32_t i) {
+    return reinterpret_cast<Report*>(g_sink.cpu) + (seq % kGpRing) * kMaxStamps + i;
+}
+
+void window_hook(uint64_t firstFrame, uint64_t lastFrame);
+
+Rec* open(bool hasStart) {
+    if (g_cur) return g_cur;
+    if (g_head - g_tail >= kGpRing) {
+        g_ringDrops++;
+        return nullptr;
+    }
+    if (!g_sink) {
+        g_sink = block_create(kGpRing * kMaxStamps * sizeof(Report), "gpupass timestamp sink");
+        std::memset(g_sink.cpu, 0, kGpRing * kMaxStamps * sizeof(Report));
+    }
+    if (!g_hookRegistered) {
+        AuroraSetPerfWindowHook(&window_hook);
+        g_hookRegistered = true;
+        dklog("gpupass: armed (stamp sink %u KiB, %u records)", unsigned(kGpRing * kMaxStamps * sizeof(Report) >> 10),
+              kGpRing);
+    }
+    g_curSeq = g_head++;
+    Rec& r = g_ring[g_curSeq % kGpRing];
+    r = Rec{};
+    r.serial = g_recording;
+    r.scissorNull = g_diag.scissorNull.load(std::memory_order_relaxed);
+    r.magenta = g_diag.magenta.load(std::memory_order_relaxed);
+    r.hasStart = hasStart;
+    g_cur = &r;
+    gp_census_list_start();
+    return g_cur;
+}
+
+double ts_ns(uint64_t a, uint64_t b) { return b >= a ? double(dkTimestampToNs(b - a)) : 0.0; }
+
+void fold(const Rec& r, uint64_t seq) {
+    uint64_t ts[kMaxStamps];
+    bool valid = !r.overflow && r.n > 0;
+    for (uint32_t i = 0; i < r.n; i++) {
+        ts[i] = sink_at(seq, i)->timestamp;
+        if (ts[i] == 0 || (i && ts[i] < ts[i - 1])) valid = false;
+    }
+    const bool hasPass = r.nPasses > 0;
+    std::lock_guard<std::mutex> lock(g_winMutex);
+    Acc& a = g_acc[r.scissorNull ? 1 : 0];
+    if (r.fenceWaitNs) {
+        a.fenceWaits++;
+        a.fenceWaitNs += double(r.fenceWaitNs);
+    }
+    if (!valid) {
+        a.invalid++;
+        if (r.overflow) a.overflow++;
+        g_prevEndValid = false;
+        return;
+    }
+    const bool startFirst = r.hasStart && r.kind[0] == ListStart;
+    const bool endLast = r.kind[r.n - 1] == ListEnd;
+    // GPU idle since the previous list, and CPU submit to GPU start
+    if (startFirst && g_prevEndValid && g_prevSerial + 1 == r.serial) {
+        const double idle = ts_ns(g_prevEndTs, ts[0]);
+        if (hasPass) {
+            a.idleFrame += idle;
+            a.idleFrameN++;
+        } else if (r.present) {
+            a.idlePresent += idle;
+            a.idlePresentN++;
+        } else {
+            a.idleOther += idle;
+        }
+    }
+    if (startFirst && r.cpuSubmitNs) {
+        const int64_t d = int64_t(dkTimestampToNs(ts[0])) - int64_t(r.cpuSubmitNs);
+        if (hasPass) {
+            a.subFrameMin = std::min(a.subFrameMin, d);
+            a.subFrameSum += double(d);
+            a.subFrameN++;
+        } else if (r.present) {
+            a.subPresentMin = std::min(a.subPresentMin, d);
+            a.subPresentSum += double(d);
+            a.subPresentN++;
+        }
+    }
+    g_prevSerial = r.serial;
+    g_prevEndValid = endLast;
+    g_prevEndTs = endLast ? ts[r.n - 1] : 0;
+    const double span = ts_ns(ts[0], ts[r.n - 1]);
+    if (hasPass) {
+        a.frameLists++;
+        a.fSpan += span;
+        for (uint32_t i = 1; i < r.n; i++) {
+            const Kind p = Kind(r.kind[i - 1]), k = Kind(r.kind[i]);
+            const double d = ts_ns(ts[i - 1], ts[i]);
+            if (p == ListStart) a.fHead += d;
+            else if (p == PassBegin && k == PassEnd) {
+                a.fInPass += d;
+                if (r.ord[i] < kMaxPasses) a.pass[r.ord[i]].ns += d;
+            } else if (p == CopyBegin) a.fCopy += d;  // to its CopyEnd, or to the list end
+            else if (p == PassEnd && k == ListEnd) a.fTail += d;
+            else if (p == CopyEnd && k == ListEnd) a.fTail += d;
+            else if (p == PassEnd) a.fGapPass += d;
+            else if (p == CopyEnd) a.fGapCopy += d;
+            else a.fOther += d;
+        }
+        a.passes += r.nPasses;
+        a.copyRuns += r.copyRuns;
+        a.qwFast += r.qwFast;
+        a.qwUpload += r.qwUpload;
+        a.edgesAny += r.edgesAny;
+        a.edgesAdj += r.edgesAdj;
+        for (uint32_t b = 0; b < BarCount; b++) {
+            a.bars[b] += r.bars[b];
+            a.cenRaw[b] += r.cenRaw[b];
+            a.cenOther[b] += r.cenOther[b];
+            a.cenNone[b] += r.cenNone[b];
+            a.cenB2B[b] += r.cenB2B[b];
+            a.cenEdge[b] += r.cenEdge[b];
+        }
+        for (uint32_t c = 0; c < CopCount; c++) a.copies[c] += r.copies[c];
+        for (uint32_t p = 0; p < r.nPasses && p < kMaxPasses; p++) {
+            PassAcc& pa = a.pass[p];
+            const PassInfo& pi = r.pass[p];
+            pa.frames++;
+            pa.draws += pi.draws;
+            pa.pipes += pi.pipes;
+            pa.binds += pi.binds;
+            pa.sampled += pi.sampled;
+            pa.edgesAny += pi.edgesAny;
+            pa.edgesAdj += pi.edgesAdj;
+            pa.w = pi.w;
+            pa.h = pi.h;
+            pa.colors = pi.colors;
+            pa.depth = pi.depth;
+        }
+    } else if (r.present) {
+        a.presentLists++;
+        a.pSpan += span;
+        for (uint32_t b = 0; b < BarCount; b++) a.bars[b] += r.bars[b];
+        for (uint32_t i = 1; i < r.n; i++) {
+            const Kind p = Kind(r.kind[i - 1]), k = Kind(r.kind[i]);
+            const double d = ts_ns(ts[i - 1], ts[i]);
+            if (k == PresentWait0) a.pHead += d;
+            else if (p == PresentWait0) a.pWait += d;
+            else if (p == PresentWait1) a.pBarrier += d;
+            else if (p == PresentBlit0) a.pBlit += d;
+            else a.pTail += d;
+        }
+    } else {
+        a.otherLists++;
+        a.qwFast += r.qwFast;
+        a.qwUpload += r.qwUpload;
+        for (uint32_t b = 0; b < BarCount; b++) a.bars[b] += r.bars[b];
+    }
+}
+
+void drain() {
+    const uint64_t done = poll_completed();
+    while (g_tail < g_head) {
+        Rec& r = g_ring[g_tail % kGpRing];
+        if (&r == g_cur || r.serial > done) break;
+        fold(r, g_tail);
+        g_tail++;
+    }
+}
+
+const char* kBarName[BarCount] = {"pass-end", "copy-in", "copy-out", "present-tail", "present", "present-clear",
+                                  "compute"};
+
+void print_acc(const Acc& a, int sn, uint64_t firstFrame, uint64_t lastFrame, uint64_t ringDrops,
+               uint64_t joinN, double joinMs, double joinMaxMs) {
+    const double f = a.frameLists ? double(a.frameLists) : 1.0;
+    const double ms = 1e-6 / f;
+    std::fprintf(stderr,
+                 "[gpupass] frames %llu-%llu scissornull=%d: lists frame %llu present %llu other %llu, invalid %llu "
+                 "(overflow %llu), ring drops %llu, magenta=%d\n",
+                 (unsigned long long)firstFrame, (unsigned long long)lastFrame, sn, (unsigned long long)a.frameLists,
+                 (unsigned long long)a.presentLists, (unsigned long long)a.otherLists, (unsigned long long)a.invalid,
+                 (unsigned long long)a.overflow, (unsigned long long)ringDrops,
+                 g_diag.magenta.load(std::memory_order_relaxed) ? 1 : 0);
+    if (!a.frameLists) return;
+    std::fprintf(stderr,
+                 "[gpupass]   frame list ms/f: span %.3f = head %.3f + in-pass %.3f + copy %.3f + gap after pass %.3f "
+                 "+ gap after copy %.3f + tail %.3f (+ other %.3f); passes/f %.2f, copy runs/f %.2f\n",
+                 a.fSpan * ms, a.fHead * ms, a.fInPass * ms, a.fCopy * ms, a.fGapPass * ms, a.fGapCopy * ms,
+                 a.fTail * ms, a.fOther * ms, double(a.passes) / f, double(a.copyRuns) / f);
+    std::fprintf(stderr,
+                 "[gpupass]   copies/f: write-buf %.2f write-tex %.2f b2b %.2f b2t %.2f t2b %.2f t2t %.2f resolve %.2f; "
+                 "queue writes/f: memcpy fast path %.2f, upload copy %.2f\n",
+                 double(a.copies[CopWriteBuf]) / f, double(a.copies[CopWriteTex]) / f, double(a.copies[CopB2B]) / f,
+                 double(a.copies[CopB2T]) / f, double(a.copies[CopT2B]) / f, double(a.copies[CopT2T]) / f,
+                 double(a.copies[CopResolve]) / f, double(a.qwFast) / f, double(a.qwUpload) / f);
+    char buf[640];
+    int at = 0;
+    for (uint32_t b = 0; b < BarCount; b++)
+        at += std::snprintf(buf + at, sizeof buf - at, "%s%s %.2f", b ? ", " : "", kBarName[b], double(a.bars[b]) / f);
+    std::fprintf(stderr, "[gpupass]   drains/f: %s\n", buf);
+    at = 0;
+    for (uint32_t b = 0; b < BarCount; b++) {
+        if (!a.bars[b]) continue;
+        at += std::snprintf(buf + at, sizeof buf - at, "%s%s %.2f/%.2f/%.2f/%.2f/%.2f", at ? ", " : "", kBarName[b],
+                            double(a.cenRaw[b]) / f, double(a.cenOther[b]) / f, double(a.cenNone[b]) / f,
+                            double(a.cenB2B[b]) / f, double(a.cenEdge[b]) / f);
+    }
+    std::fprintf(stderr,
+                 "[gpupass]   census/f (needed RAW / needed WAW-WAR / unneeded / back-to-back / list edge): %s; "
+                 "pass-to-pass sampling edges/f: any %.2f, adjacent %.2f\n",
+                 buf, double(a.edgesAny) / f, double(a.edgesAdj) / f);
+    const double pf = a.presentLists ? 1e-6 / double(a.presentLists) : 0.0;
+    std::fprintf(stderr,
+                 "[gpupass]   present list ms/present: span %.3f = head %.3f + image wait %.3f + barrier %.3f + blit "
+                 "%.3f + tail %.3f; gpu idle ms/f before frame list %.3f, before present list %.3f, before other "
+                 "%.3f\n",
+                 a.pSpan * pf, a.pHead * pf, a.pWait * pf, a.pBarrier * pf, a.pBlit * pf, a.pTail * pf,
+                 a.idleFrame * ms, a.idlePresent * ms, a.idleOther * ms);
+    std::fprintf(stderr,
+                 "[gpupass]   cpu: fence-ring waits %llu (%.3f ms/f); frame-worker join %.3f ms/f (max %.2f ms, %llu "
+                 "joins, window-wide); submit->gpu start raw us (clock offset unknown) frame min %.1f mean %.1f, "
+                 "present min %.1f mean %.1f\n",
+                 (unsigned long long)a.fenceWaits, a.fenceWaitNs * ms, joinMs, joinMaxMs, (unsigned long long)joinN,
+                 a.subFrameN ? double(a.subFrameMin) / 1e3 : 0.0,
+                 a.subFrameN ? a.subFrameSum / double(a.subFrameN) / 1e3 : 0.0,
+                 a.subPresentN ? double(a.subPresentMin) / 1e3 : 0.0,
+                 a.subPresentN ? a.subPresentSum / double(a.subPresentN) / 1e3 : 0.0);
+    // the top 8 pass ordinals by GPU time
+    uint32_t order[kMaxPasses];
+    uint32_t n = 0;
+    for (uint32_t p = 0; p < kMaxPasses; p++)
+        if (a.pass[p].frames) order[n++] = p;
+    std::sort(order, order + n, [&](uint32_t x, uint32_t y) { return a.pass[x].ns > a.pass[y].ns; });
+    for (uint32_t i = 0; i < n && i < 8; i++) {
+        const PassAcc& p = a.pass[order[i]];
+        const double pfr = double(p.frames);
+        std::fprintf(stderr,
+                     "[gpupass]   pass #%u: %.3f ms/f, draws/f %.1f, pipeline binds/f %.1f, stage binds/f %.1f, target "
+                     "%ux%u (%u color%s), sampled textures/f %.1f, pass-written of those %.2f (adjacent %.2f), in "
+                     "%llu of %llu frames\n",
+                     order[i], p.ns * ms, double(p.draws) / pfr, double(p.pipes) / pfr, double(p.binds) / pfr, p.w,
+                     p.h, p.colors, p.depth ? " + depth" : "", double(p.sampled) / pfr, double(p.edgesAny) / pfr,
+                     double(p.edgesAdj) / pfr, (unsigned long long)p.frames, (unsigned long long)a.frameLists);
+    }
+}
+
+void window_hook(uint64_t firstFrame, uint64_t lastFrame) {
+    uint64_t joinN = 0, joinNs = 0, joinMaxNs = 0;
+    aurora_take_end_frame_join(&joinN, &joinNs, &joinMaxNs);
+    if (!on()) {
+        std::lock_guard<std::mutex> lock(g_winMutex);
+        g_acc[0] = Acc{};
+        g_acc[1] = Acc{};
+        return;
+    }
+    Acc acc[2];
+    uint64_t drops;
+    {
+        std::lock_guard<std::mutex> lock(g_winMutex);
+        acc[0] = g_acc[0];
+        acc[1] = g_acc[1];
+        g_acc[0] = Acc{};
+        g_acc[1] = Acc{};
+        drops = g_winRingDrops;
+        g_winRingDrops = 0;
+    }
+    const double frames = double(lastFrame >= firstFrame ? lastFrame - firstFrame + 1 : 1);
+    for (int sn = 0; sn < 2; sn++) {
+        const Acc& a = acc[sn];
+        if (!a.frameLists && !a.presentLists && !a.otherLists && !a.invalid) continue;
+        print_acc(a, sn, firstFrame, lastFrame, drops, joinN, double(joinNs) / 1e6 / frames,
+                  double(joinMaxNs) / 1e6);
+    }
+    log_flush();
+}
+}  // namespace
+
+bool on() { return g_diag.gpuPass.load(std::memory_order_relaxed); }
+
+Rec* rec() {
+    if (!on()) return nullptr;
+    return g_cur ? g_cur : open(false);
+}
+
+void stamp(Kind k, uint8_t ord) {
+    Rec* r = rec();
+    if (!r) return;
+    if (r->n >= kMaxStamps) {
+        r->overflow = true;
+        return;
+    }
+    Report* rep = sink_at(g_curSeq, r->n);
+    rep->timestamp = 0;
+    dkCmdBufReportCounter(R.cmd, DkCounter_Timestamp,
+                          g_sink.gpu + ((g_curSeq % kGpRing) * kMaxStamps + r->n) * sizeof(Report));
+    r->kind[r->n] = k;
+    r->ord[r->n] = ord;
+    r->n++;
+}
+
+// flush() hooks (under g_queueMutex)
+void flush_end(uint64_t fenceWaitNs) {
+    if (!g_cur) {
+        if (!on()) return;
+        open(false);
+        if (!g_cur) return;
+    }
+    if (on()) {
+        g_cur->fenceWaitNs = fenceWaitNs;
+        gp_census_list_end(g_cur);
+        stamp(ListEnd);
+    } else {
+        g_cur->overflow = true;  // the switch went off mid-list: the record is incomplete
+    }
+}
+void flush_submitted() {
+    if (g_cur) g_cur->cpuSubmitNs = now_ns();
+    g_cur = nullptr;
+}
+void flush_next_list() {
+    {
+        std::lock_guard<std::mutex> lock(g_winMutex);
+        g_winRingDrops += g_ringDrops;
+        g_ringDrops = 0;
+    }
+    if (on() && open(true)) stamp(ListStart);
+    drain();
+}
+}  // namespace gp
+
 uint64_t recording_serial() { return g_recording; }
 
 void flush() {
     check_queue("a submit");
     const uint64_t serial = g_recording;
     FenceSlot& slot = g_fences[serial % kFenceRing];
+    uint64_t fenceWaitNs = 0;
     if (slot.serial != 0 && slot.serial > g_completed.load(std::memory_order_acquire)) {
         // the ring is full of unfinished work: the oldest submit has to finish first
+        const uint64_t w0 = now_ns();
         SpmWorkerBlockedScope blocked(kSpmBlockedGpuFence);
         DkFence copy;
         {
@@ -217,7 +616,9 @@ void flush() {
             dklog("submit %llu: the GPU has not finished submit %llu after 10 s", (unsigned long long)serial,
                   (unsigned long long)slot.serial);
         note_completed(slot.serial);
+        fenceWaitNs = now_ns() - w0;
     }
+    gp::flush_end(fenceWaitNs);  // gpupass: the list's end stamp, before its fence
     dkCmdBufSignalFence(R.cmd, &slot.fence, true);
     const DkCmdList list = dkCmdBufFinishList(R.cmd);
     {
@@ -226,6 +627,7 @@ void flush() {
         slot.serial = serial;
     }
     dkQueueFlush(R.queue);
+    gp::flush_submitted();
     g_submitted.store(serial, std::memory_order_release);
     g_stats.submits++;
     for (const Chunk& c : g_cmdInUse) g_cmdPool.give_back(c, serial);
@@ -240,6 +642,7 @@ void flush() {
     // submitted list still uses: feed a fresh chunk explicitly (as deko_examples' CCmdMemRing)
     dkCmdBufClear(R.cmd);
     add_cmd_memory(nullptr, R.cmd, kCmdChunkSize);
+    gp::flush_next_list();  // gpupass: the next list's start stamp; drains finished records
     release_done(poll_completed());
     descriptors_reclaim();
     descriptors_bind();
