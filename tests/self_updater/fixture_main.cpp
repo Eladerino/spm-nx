@@ -37,6 +37,7 @@ bool http_download_to_file(const char* url, const char* path, long long expected
 
 static std::string g_fixture_api_json;
 static std::string g_fixture_zip_path;
+static std::string g_fixture_download_url;  // last URL the core asked to download
 
 namespace selfupd {
 namespace detail {
@@ -47,10 +48,11 @@ bool http_get_to_memory(const char*, const Config&, std::string& out, FailReason
     return true;
 }
 
-bool http_download_to_file(const char*, const char* path, long long expected_size,
+bool http_download_to_file(const char* url, const char* path, long long expected_size,
                            const Config&,
                            bool (*progress)(long long, long long, void*), void* progress_ctx,
                            std::string& digest_hex_out, FailReason& reason) {
+    g_fixture_download_url = url ? url : "";
     digest_hex_out.clear();  // the core then hashes the file itself (digest path exercised)
     FILE* in = std::fopen(g_fixture_zip_path.c_str(), "rb");
     if (!in) { reason = FailReason::Io; return false; }
@@ -234,7 +236,10 @@ static CfgHolder spm_cfg(const std::string& case_dir, bool auto_download) {
     h.nro = "spm-nx.nro";
     h.cacert = g_work + "/cacert.pem";
     h.cfg.endpoint = selfupd::Endpoint::List;
-    h.cfg.asset_match = selfupd::AssetMatch::PrefixZip;
+    // Mirrors the shipped Switch config (updater_horizon.cpp): the exact
+    // spm-nx-{tag}.zip name, v kept, never the largest zip in the release.
+    h.tmpl = "spm-nx-{tag}.zip";
+    h.cfg.asset_match = selfupd::AssetMatch::ExactTemplate;
     h.cfg.compare = &selfupd::compare_semver_prerelease;
     h.cfg.file_rules = kSpmRules;
     h.cfg.file_rule_count = sizeof kSpmRules / sizeof kSpmRules[0];
@@ -573,6 +578,161 @@ int main(int argc, char** argv) {
         CHECK(!exists(h.root + "/update-pending.txt"));
         CHECK(!exists(h.root + "/update-staging"));
         CHECK(!exists(h.root + "/update.zip"));
+    }
+
+    // ------------------------------------------------------------------
+    section("i-exact-asset-name");
+    {
+        // A larger symbols zip, a name without the v, and a case variant all
+        // sit beside the real asset: only spm-nx-{tag}.zip may be downloaded.
+        CfgHolder h = spm_cfg(g_work + "/case_i1", true);
+        std::string decoys =
+            "{\"name\":\"spm-nx-v0.1.3-beta-symbols.zip\",\"size\":999999999,"
+            "\"browser_download_url\":\"fixture://symbols\"},"
+            "{\"name\":\"spm-nx-0.1.3-beta.zip\",\"size\":888888888,"
+            "\"browser_download_url\":\"fixture://no-v\"},"
+            "{\"name\":\"SPM-NX-v0.1.3-beta.zip\",\"size\":777777777,"
+            "\"browser_download_url\":\"fixture://case\"},";
+        g_fixture_download_url.clear();
+        run_check(list_json({release_json("v0.1.3-beta", false,
+                        decoys + asset_json("spm_good.zip", "spm-nx-v0.1.3-beta.zip", true))}),
+                  "spm_good.zip");
+        selfupd::init(h.build());
+        selfupd::request_check();
+        CHECK(wait_terminal());
+        CHECK(selfupd::status().state == State::ReadyToApply);
+        CHECK(g_fixture_download_url == "fixture://spm_good.zip");
+        CHECK(exists(h.root + "/update-staging/spm-nx.nro"));
+    }
+    {
+        // Decoys only (largest-zip matching would have taken the symbols
+        // zip): AssetMissing, and nothing is downloaded at all.
+        CfgHolder h = spm_cfg(g_work + "/case_i2", true);
+        std::string decoys =
+            "{\"name\":\"spm-nx-v0.1.3-beta-symbols.zip\",\"size\":999999999,"
+            "\"browser_download_url\":\"fixture://symbols\"},"
+            "{\"name\":\"spm-nx-0.1.3-beta.zip\",\"size\":888888888,"
+            "\"browser_download_url\":\"fixture://no-v\"}";
+        g_fixture_download_url.clear();
+        run_check(list_json({release_json("v0.1.3-beta", false, decoys)}), "spm_good.zip");
+        selfupd::init(h.build());
+        selfupd::request_check();
+        CHECK(wait_terminal());
+        CHECK(selfupd::status().state == State::Failed);
+        CHECK(selfupd::status().reason == FailReason::AssetMissing);
+        CHECK(g_fixture_download_url.empty());
+        CHECK(!exists(h.root + "/update.zip"));
+    }
+    {
+        // The exact name for a different tag is still missing: packaging
+        // must name the zip after the release tag or updates stop here.
+        CfgHolder h = spm_cfg(g_work + "/case_i3", true);
+        g_fixture_download_url.clear();
+        run_check(list_json({release_json("v0.1.3-beta", false,
+                        asset_json("spm_good.zip", "spm-nx-v0.1.2.zip", true))}),
+                  "spm_good.zip");
+        selfupd::init(h.build());
+        selfupd::request_check();
+        CHECK(wait_terminal());
+        CHECK(selfupd::status().state == State::Failed);
+        CHECK(selfupd::status().reason == FailReason::AssetMissing);
+        CHECK(g_fixture_download_url.empty());
+    }
+
+    // ------------------------------------------------------------------
+    section("j-bak-apply");
+    // The rename in is made to fail by removing the staged file after the
+    // download: the core has already moved the old file to .bak by then, so
+    // these cases run the real move-aside / put-back path, not a mock of it.
+    auto old_nro_bytes = [] {
+        std::string b(70000, 'O');
+        b.replace(0x10, 4, "NRO0");
+        b.replace(0x20, 4, "OLD!");
+        return b;
+    };
+    auto stage_good = [&](CfgHolder& h) {
+        run_check(list_json({release_json("v0.1.3-beta", false,
+                        asset_json("spm_good.zip", "spm-nx-v0.1.3-beta.zip", true))}),
+                  "spm_good.zip");
+        selfupd::init(h.build());
+        selfupd::request_check();
+        return wait_terminal() && selfupd::status().state == State::ReadyToApply;
+    };
+    auto apply_done = [] {
+        selfupd::request_apply();
+        return wait_until([] { return selfupd::applied() || selfupd::status().state == State::Failed; });
+    };
+    {
+        // Rename in fails for the NRO (applied last), with a stale .bak from
+        // some earlier update in the way: the old NRO is put back byte for
+        // byte, no .bak is left, and the assets before it did apply.
+        CfgHolder h = spm_cfg(g_work + "/case_j1", true);
+        write_file(h.root + "/spm-nx.nro", old_nro_bytes());
+        write_file(h.root + "/spm-nx.nro.bak", "STALE");
+        CHECK(stage_good(h));
+        std::remove((h.root + "/update-staging/spm-nx.nro").c_str());
+        CHECK(apply_done());
+        CHECK(selfupd::status().state == State::Failed);
+        CHECK(selfupd::status().reason == FailReason::Io);
+        CHECK(!selfupd::applied());
+        CHECK(read_file(h.root + "/spm-nx.nro") == old_nro_bytes());
+        CHECK(!exists(h.root + "/spm-nx.nro.bak"));
+        CHECK(read_file(h.root + "/LICENSE") == "license text");
+    }
+    {
+        // The move aside itself fails (.bak is a non-empty directory, so it
+        // can neither be removed nor renamed over): the old NRO never moves
+        // and the staged NRO is still there for a later retry.
+        CfgHolder h = spm_cfg(g_work + "/case_j2", true);
+        write_file(h.root + "/spm-nx.nro", old_nro_bytes());
+        write_file(h.root + "/spm-nx.nro.bak/keep.txt", "keep");
+        CHECK(stage_good(h));
+        CHECK(apply_done());
+        CHECK(selfupd::status().state == State::Failed);
+        CHECK(selfupd::status().reason == FailReason::Io);
+        CHECK(read_file(h.root + "/spm-nx.nro") == old_nro_bytes());
+        CHECK(exists(h.root + "/update-staging/spm-nx.nro"));
+        CHECK(read_file(h.root + "/spm-nx.nro.bak/keep.txt") == "keep");
+    }
+    {
+        // Clean apply over a stale .bak: new NRO in, .bak gone, so a
+        // successful update never leaves a second copy of the NRO behind.
+        CfgHolder h = spm_cfg(g_work + "/case_j3", true);
+        write_file(h.root + "/spm-nx.nro", old_nro_bytes());
+        write_file(h.root + "/spm-nx.nro.bak", "STALE");
+        CHECK(stage_good(h));
+        CHECK(apply_done());
+        CHECK(selfupd::applied());
+        CHECK(read_file(h.root + "/spm-nx.nro").compare(0x20, 4, "NEW!") == 0);
+        CHECK(!exists(h.root + "/spm-nx.nro.bak"));
+        CHECK(!exists(h.root + "/LICENSE.bak"));
+        CHECK(!exists(h.root + "/cacert.pem.bak"));
+    }
+    {
+        // No old file and the rename in fails: nothing to put back, and no
+        // .bak is invented.
+        CfgHolder h = spm_cfg(g_work + "/case_j4", true);
+        CHECK(stage_good(h));
+        std::remove((h.root + "/update-staging/spm-nx.nro").c_str());
+        CHECK(apply_done());
+        CHECK(selfupd::status().state == State::Failed);
+        CHECK(!exists(h.root + "/spm-nx.nro"));
+        CHECK(!exists(h.root + "/spm-nx.nro.bak"));
+    }
+    {
+        // An asset before the NRO fails the same way: it is put back, the
+        // apply stops there, and the old NRO is never touched.
+        CfgHolder h = spm_cfg(g_work + "/case_j5", true);
+        write_file(h.root + "/spm-nx.nro", old_nro_bytes());
+        write_file(h.root + "/LICENSE", "OLD-license");
+        CHECK(stage_good(h));
+        std::remove((h.root + "/update-staging/LICENSE").c_str());
+        CHECK(apply_done());
+        CHECK(selfupd::status().state == State::Failed);
+        CHECK(read_file(h.root + "/LICENSE") == "OLD-license");
+        CHECK(!exists(h.root + "/LICENSE.bak"));
+        CHECK(read_file(h.root + "/spm-nx.nro") == old_nro_bytes());
+        CHECK(exists(h.root + "/update-staging/spm-nx.nro"));
     }
 
     section("");  // flush the last section line

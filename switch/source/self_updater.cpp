@@ -958,10 +958,19 @@ void worker_apply() {
                     if (std::rename(target.c_str(), bak.c_str()) != 0) failed = true;
                 }
                 if (!failed && std::rename(staged.c_str(), target.c_str()) != 0) {
-                    if (had) std::rename(bak.c_str(), target.c_str());
+                    // Putting the old file back can fail too; if it does, the
+                    // .bak is the only copy, so say where it is instead of
+                    // failing silently with nothing at the live path.
+                    if (had && std::rename(bak.c_str(), target.c_str()) != 0)
+                        std::fprintf(stderr, "[updater] apply failed and %s could not be put back; "
+                                             "the old file is still at %s\n",
+                                     target.c_str(), bak.c_str());
                     failed = true;
                 }
-                if (!failed && had) std::remove(bak.c_str());
+                if (!failed && had && std::remove(bak.c_str()) != 0)
+                    std::fprintf(stderr, "[updater] applied %s but the old copy at %s "
+                                         "could not be removed\n",
+                                 target.c_str(), bak.c_str());
             }
         }
         if (failed) { publish_failed(FailReason::Io); return; }  // staging left in place
