@@ -5361,7 +5361,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Disable copy filter", OnOff(copyFilter), [copyFilter](int) {
             aurora_set_disable_copy_filter(!copyFilter);
             RuntimeConfigFile::SetDisableCopyFilter(!copyFilter);
-        }, "When on, EFB copies bypass the game's copy filter. Their filtering can look different from the game's intended result."});
+        }, "When on, the finished picture skips the game's copy filter, the slight vertical blur it adds against flicker, so it looks sharper. Off shows the softer look the game intended. Copies the game makes into textures are not affected."});
         const bool skipDraws = RuntimeConfigFile::SkipUnreadyPipelines(true);
         rows.push_back({"Skip draws while shaders compile", OnOff(skipDraws), [skipDraws](int) {
             aurora_set_skip_unready_pipelines(!skipDraws);
