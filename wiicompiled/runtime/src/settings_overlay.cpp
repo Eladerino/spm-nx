@@ -4612,79 +4612,79 @@ struct DiagRow {
 };
 constexpr DiagRow kDiagRows[] = {
     {"depth_off", "Depth test off (depth_off)", "Rendering checks",
-     "Forces depth and stencil tests and depth writes off for every pipeline. Geometry can show through other geometry; for isolating depth problems. Takes effect at once."},
+     "Turns depth and stencil tests off everywhere, so geometry shows through. For isolating depth bugs."},
     {"cull_off", "Face culling off (cull_off)", nullptr,
-     "Forces back-face culling off for every pipeline, so faces that would normally be hidden are drawn. For checking geometry that vanishes. Takes effect at once."},
+     "Turns back-face culling off, so hidden faces are drawn. For geometry that vanishes."},
     {"magenta", "Magenta behind the picture (magenta)", nullptr,
-     "Clears the screen magenta before the finished picture is copied over it. Magenta left visible marks pixels the copy did not cover. Takes effect at once."},
+     "Clears the screen magenta before the picture is copied on. Any magenta left is a pixel the copy missed."},
     {"efbclear", "Clear the EFB each pass (efbclear)", nullptr,
-     "Clears colour to magenta on EFB passes that have a depth target. If the result reaches the screen, those passes are reaching the picture. Takes effect at once."},
+     "Clears colour to magenta on EFB passes with a depth target. Magenta on screen means those passes reach the picture."},
     {"nomerge", "No draw merging (nomerge)", nullptr,
-     "Stops Aurora from merging compatible draws into one. This can slow rendering, but isolates bugs caused by merging. Takes effect at once."},
+     "Stops Aurora merging compatible draws. Slower, but isolates bugs caused by merging."},
     {"arrayup", "Re-upload vertex arrays (arrayup)", nullptr,
-     "Uploads every draw's vertex arrays again instead of trusting Aurora's cached copies. Slower; it tests for stale vertex data. Takes effect at once."},
+     "Re-uploads every draw's vertex arrays instead of using Aurora's cached copies. Slower; tests for stale vertex data."},
     {"picdump", "Log frame brightness (picdump)", "Dumps and traces",
-     "At a few presents, reads the picture back and logs sampled brightness, quadrant averages, and the centre pixel. It does not save an image."},
+     "At a few presents, logs the picture's brightness: quadrant averages and the centre pixel. Saves no image."},
     {"bufdump", "Log staged buffers (bufdump)", nullptr,
-     "At presents 600, 1800, and 3600, logs each live buffer's size, usage, and non-zero words. It waits for the GPU and can hitch."},
+     "At presents 600, 1800 and 3600, logs each live buffer's size, usage and non-zero words. Can hitch."},
     {"texdump", "Dump textures (texdump)", nullptr,
-     "At a few presents, saves the most-sampled textures and every mip level under UserData/Logs, for comparison with what appeared on screen."},
+     "At a few presents, saves the most-sampled textures and their mip levels to UserData/Logs."},
     {"shaderdump", "Dump shaders (shaderdump)", nullptr,
-     "Saves each newly compiled shader's WGSL and translated GLSL side by side under its cache key, so the code behind a suspect draw can be read."},
+     "Saves each new shader's WGSL and GLSL side by side under its cache key."},
     {"uvlog", "UV trace (uvlog)", nullptr,
-     "Logs staged textures whose texture-coordinate scale and size disagree. For tracing textures that sample the wrong place."},
+     "Logs staged textures whose coordinate scale and size disagree. For textures that sample the wrong place."},
     {"mtxlog", "Matrix trace (mtxlog)", nullptr,
-     "Logs the texture matrices Aurora stages for each draw. For tracing draws that transform or sample textures incorrectly; output can be large."},
+     "Logs the texture matrices staged for each draw. For textures transformed wrongly; the log can get large."},
     {"poselog", "Anim pose log (poselog)", nullptr,
-     "Logs the archive, group and pose of each n_controler pose drawn, once per distinct combination, with the map and sequence it was seen in. For naming the demo Wii Remote's teaching poses before any draw is ever skipped; it changes nothing on screen."},
+     "Logs each Wii Remote teaching pose drawn (n_controler archive, group and pose) once, with its map and sequence. Changes nothing on screen."},
     {"perftimer", "Performance timers (perftimer)", "Performance",
-     "Every 600 frames, prints producer, map-wait, encode, and total frame times to the log, plus the decode thread's time and what the game waited on it for. Use it to measure where frame time goes."},
+     "Every 600 frames, logs producer, map-wait, encode, decode and total frame times, to show where frame time goes."},
     {"profile", "Guest profiler (profile)", nullptr,
-     "Samples the game thread, and the GX decode thread and GX worker while they run, 200 times a second while on. Turning it off prints the most-sampled guest functions and every sampled stack to the log (switch/scripts/profile-report.py names them)."},
+     "Samples the game, GX decode and GX worker threads 200 times a second. Turning it off logs the hottest guest functions and stacks."},
     {"pmsmemo", "Message-string memo (pmsmemo)", nullptr,
-     "On by default (pmsmemo=0 turns it off): the game's instruction lines are rewritten for the controller by searching all of MEM1 for each line on every area change. While this is on, the patcher instead remembers where each line was patched and checks the bytes at that address first, only searching again for a line whose check fails. The wording patched is identical either way; with Performance timers or any trace on, a [pmsmemo] line in the log counts the checks, the fallbacks and the searches still run. Without it each door or area change spends about 600 ms on those searches in one frame, the hitch you see going through a door. Takes effect at once."},
+     "On by default. Rewrites the controller hint text from remembered addresses instead of searching all of MEM1 at each area change, which removes a 600 ms hitch at doors."},
     {"fps30", "30 fps cap (fps30)", nullptr,
-     "Caps the picture at 30 frames a second while you play: gameplay frames are shown one in two, each held for two screen refreshes, while the game itself keeps its own pace. For a locked 30 in places that cannot hold 60, or for curiosity. Takes effect at once; the title screen and the Prepare graphics sweep are not capped."},
+     "Caps gameplay at 30 fps, each frame held for two refreshes, while the game keeps its own pace. The title screen and Prepare graphics are not capped."},
     {"gxskip", "GX suppression spike (gxskip)", nullptr,
-     "A measurement spike, not a way to play: while on, every second gameplay frame's GX output is thrown away before any of it is decoded, and that frame's picture is not shown. The game tick itself still runs in full, so with Performance timers on, the log's [gxskip] line prices what a tick costs with no GX work — the number that decides whether a full-speed frame-skip mode is worth building. Expect judder, and drawing can go wrong around screen-copy effects; turn it off to play. Takes effect at once; the title screen and the Prepare graphics sweep are not skipped."},
+     "Measurement only: throws away every second gameplay frame's GX output, and the [gxskip] line prices a tick with no GX work. Expect judder; turn it off to play."},
     {"dlprobe", "Display-list cache probe (dlprobe)", nullptr,
-     "A measurement, not a cache: while on, every display list the game submits is hashed and compared with the last list seen at the same address, and every Performance timers window prints a [dlprobe] line giving the share of submitted list bytes that came back unchanged — what a decoded-display-list cache would serve instead of decoding again. It caches nothing and skips nothing; it only makes submitting lists slower while it runs. Use it with Performance timers on, in the place you want priced, then turn it off to play."},
+     "Measurement only: hashes every display list, and the [dlprobe] line says how much came back unchanged. Caches nothing; submitting lists is slower while on."},
     {"reverboff", "Reverb off (reverboff)", nullptr,
-     "A measurement, not a fix: the game's reverb effect costs about a tenth of the frame at stock. While this is on, the reverb is skipped, so sound is drier (no echo in big rooms). With Performance timers on, the frame time against the same scene with this off says what the reverb costs. Takes effect at once."},
+     "Measurement only: skips the game's reverb (about a tenth of the frame at stock), so sound is drier. Compare frame times with it off."},
     {"clockfloor", "Clock floor (clockfloor)", nullptr,
-     "While this is on, the game checks its handheld clocks about once a second and raises any that read below stock (1020 MHz CPU, 384 MHz GPU, 1331 MHz memory) back to stock, so a launch that drew the low GPU lottery clock still runs at full stock speed. It never lowers a clock and never sets anything above stock, it does nothing while docked, and if something keeps moving a clock back down it stops trying after a few attempts in a minute and just logs why. Turn it off to measure the clocks exactly as the system launched them. Takes effect at once."},
+     "Handheld: about once a second, raises any clock below stock (1020 MHz CPU, 384 MHz GPU, 1331 MHz memory) back to stock. Never goes above stock, and does nothing docked."},
     {"axfxnative", "AXFX Hi reverb native (axfxnative)", nullptr,
-     "Reserved for a future experiment: serving the game's AXFXReverbHiExp reverb callback (one of the hottest guest functions) from hand-written native code. It does nothing in this build: the callback is reached through a function table, and the runtime will not boot with a native registered for a table-called function (the first lab build crashed proving it), so serving it needs a different mechanism, and the effect's state layout has not been derived yet either. Leave it off; flipping it is harmless and changes nothing."},
+     "Does nothing in this build. Reserved for running the game's reverb callback as native code, which needs a mechanism not built yet. Leave it off."},
     {"gxdedup", "GX setter dedup (gxdedup)", nullptr,
-     "An experiment: while on, the vertex state setters (vertex descriptions, attribute formats and array bases) skip re-sending a value the graphics state already holds, except while a display list is being recorded, where every call is list content and always goes through. The picture should look exactly the same; if anything draws wrong, turn it off and say what you saw. With Performance timers on, a [gxdedup] line every 600 frames counts how many setter calls were skipped out of how many arrived. Takes effect at once."},
+     "Experiment: vertex state setters skip re-sending a value GX already holds (never while a display list records), counted in the [gxdedup] line. Turn it off if anything draws wrong."},
     {"dstep", "Double-step full speed (dstep)", nullptr,
-     "A full-speed mode for heavy areas: while on, the game runs two ticks for every picture shown. The first tick's GX output is thrown away before any of it is decoded (the GX suppression spike's sink) and its picture is not shown; the second tick renders and shows, so the game advances up to twice as fast as the picture updates. Whether it reaches full speed is set by what a rendered tick costs — in the heaviest rooms it will land short, and with Performance timers on, the log's [dstep] line reports the tick rate and game speed it actually reached. Input is read again on the second tick, so controls answer at tick rate. Exactly two ticks per picture, never more, so a slow room just runs slower rather than spiralling. If the GX suppression spike is on at the same time, the spike wins and this does nothing; the 30 fps cap stands down while this is on. Takes effect at once; the title screen and the Prepare graphics sweep are not doubled."},
+     "For heavy rooms: two game ticks per picture, the first not drawn, so the game can run up to twice the picture's rate. The [dstep] line shows what it reached; the 30 fps cap stands down."},
     {"dflushcoal", "DCFlush drain coalescing (dflushcoal)", nullptr,
-     "An experiment: the game flushes its data cache (DCFlushRange) dozens of times a frame, and in the GX worker thread mode each flush that finds graphics calls waiting makes the game thread wait for the worker to finish all of them — in heavy 2D scenes that wait is most of the worker wait there is. While this is on, a flush that arrives after another flush in the same frame has already waited everything out, with no graphics calls recorded since, skips its wait: there is nothing new to wait for. The first flush of a frame always waits as usual, and any graphics call recorded re-arms the next flush, so nothing the flush protects is ever skipped. The picture should look exactly the same; if anything draws wrong, turn it off and say what you saw. With Performance timers on, the [gxworker] block counts the drains skipped, and its DCFlushRange wait line against the same scene with this off is the measure. Takes effect at once."},
+     "Experiment: a data cache flush skips its wait for the GX worker when an earlier flush this frame already waited and nothing was recorded since. Turn it off if anything draws wrong."},
     {"dcnosync", "DCFlush without waiting (dcnosync)", nullptr,
-     "On unless turned off here or in dk_diag.txt (dcnosync=0). The game flushes its data cache (DCFlushRange) dozens of times a frame, and in the GX worker thread mode each flush makes the game thread wait for the worker to finish every graphics call queued so far. At stock clocks in heavy 2D that wait is about a third of the frame. While this is on, a flush only marks the cached textures, palettes and display lists over that memory as changed, right away on the game thread, and does not wait. A flush over a screen copy (doors, the 3D flip, character switches, where the game reads the picture back) still waits exactly as before. The picture should look exactly the same; if anything draws wrong, especially around doors, flips, character switches or textures after a map change, turn it off and say what you saw. With Performance timers on, the [gxworker] block counts the flushes that did not wait, and the DCFlushRange wait line against the same scene with this off is the measure. Takes effect at once."},
+     "On by default. A data cache flush marks the caches over that memory as changed instead of waiting for the GX worker; flushes over a screen copy still wait. Turn it off if doors, flips or textures look wrong."},
     {"invtexq", "Queue texture invalidates (invtexq)", nullptr,
-     "On unless turned off here or in dk_diag.txt (invtexq=0). The game tells the graphics side to recheck its texture cache (GXInvalidateTexAll) a few times a frame, and in the GX worker thread mode each of those makes the game thread wait for the worker to catch up. The call is a single command in the graphics stream, so while this is on it is queued for the worker in order with everything else instead of waiting. The picture should look exactly the same; if any texture looks stale or wrong, turn it off and say what you saw. With Performance timers on, the GXInvalidateTexAll wait line against the same scene with this off is the measure. Takes effect at once."},
+     "On by default. Queues texture cache invalidations for the GX worker instead of waiting for it. Turn it off if a texture looks stale."},
     {"kpadnosync", "Controller read without waiting (kpadnosync)", nullptr,
-     "An experiment: once a frame, after drawing, the game reads the controller (KPADRead and a few Wii Remote status calls), and in the GX worker thread mode that read makes the game thread wait for the worker to finish the whole frame's graphics calls, even though reading the controller has nothing to do with graphics. While this is on, the read no longer waits, so the game thread can carry on while the worker finishes; it still waits at the next point that really needs the worker. Controls and the picture should behave exactly the same; if anything feels or looks off, turn it off and say what you saw. With Performance timers on, the wait-by-cause lines show where the wait went, and the frame time against the same scene with this off is the measure. Takes effect at once."},
+     "Experiment: the once-a-frame controller read stops waiting for the GX worker to finish the frame. Turn it off if controls or the picture seem off."},
     {"natnosync", "Non-graphics calls without waiting (natnosync)", nullptr,
-     "On unless turned off here or in dk_diag.txt (natnosync=0). In the GX worker thread mode, every call the game makes into the port's own code outside graphics (controller, Wii Remote, interrupts, threads, timers, heaps, sound, saves) normally makes the game thread wait for the worker to finish the graphics calls queued so far, although none of them touches graphics. While this is on, none of them waits (it includes the controller reads kpadnosync covers, so that one needn't be on too); the wait moves to the next call that really needs the worker, such as the end-of-frame draw-done or the screen copy. Controls, sound and the picture should behave exactly the same; if anything feels, sounds or looks off, turn it off and say what you saw. With Performance timers on, the [gxworker] block counts the calls that skipped a wait, the wait-by-cause lines show where it went, and the frame time against the same scene with this off is the measure. Takes effect at once."},
+     "On by default. The game's calls into the port outside graphics (pad, timers, sound, saves and the like) stop waiting for the GX worker; this covers kpadnosync too. Turn it off if anything seems off."},
     {"gxspin", "GX worker short poll (gxspin)", nullptr,
-     "On unless turned off here or in dk_diag.txt (gxspin=0). When the GX worker thread has caught up with the game, it checks for new work for about a millisecond, letting other threads on its core run in between, before it goes to sleep. While the game is drawing, new work arrives that often, so the game thread no longer has to wake a sleeping worker for every batch. Turn it off to compare; nothing should look different either way. Takes effect at once."},
+     "On by default. A caught-up GX worker looks for new work for about a millisecond before it sleeps, so the game rarely has to wake it."},
     {"vcache", "Decoded-list vertex cache (vcache)", nullptr,
-     "An experiment: decoding the game's display lists costs real frame time in heavy 2D scenes, and the Display-list cache probe (dlprobe) measured almost every list coming back byte-for-byte unchanged. While this is on, the renderer remembers what a display list decoded into — its staged vertices, indices, uniforms and draw commands — under a key made of the list's bytes and the graphics state in force, and plays that back when the same list arrives under the same state instead of decoding it again. Anything it cannot key safely is decoded as usual: lists that change graphics state as they decode, lists over 64 KB, lists whose vertex arrays it cannot watch for changes, and a few diagnostic modes. The picture should look exactly the same; if anything draws wrong, turn it off and say what you saw. With Performance timers on, a [vcache] line every 600 frames counts the hits, the misses and why they missed, and the decode time in the timers is the A/B against the same scene with this off. Takes effect at once."},
+     "Experiment: when the same display list arrives under the same GX state, replays what it decoded to instead of decoding it again, counted in the [vcache] line. Turn it off if anything draws wrong."},
     {"godmode", "God mode (godmode)", "Test helpers",
-     "For test runs: your HP stays full from the moment the game boots, the same as the Infinite HP cheat but saved in dk_diag.txt, so it is already on after every boot and a scripted run never has to open the Cheats page. The Cheats page's own Infinite HP is separate, so turning either one off leaves the other alone. Takes effect at once."},
+     "For test runs: HP stays full from boot, saved in dk_diag.txt. Separate from the Cheats page's Infinite HP."},
     {"cpthread", "GX decode thread (cpthread)", "Threads",
-     "Decodes GX commands on core 1 while the game thread runs on, instead of on the game thread. On unless turned off here or in dk_diag.txt; switches at the end of the frame. Turn it off if anything draws wrong."},
+     "Decodes GX commands on core 1 instead of the game thread. On by default; switches at the end of the frame. Turn it off if anything draws wrong."},
     {"gxworker", "GX call records (gxworker)", nullptr,
-     "Records the game's GX calls and replays each one straight away, from the next frame. The picture should look exactly the same; anything that differs is a call the records do not carry yet. Every 600 frames with perftimer on, a [gxworker] line counts them."},
+     "Records GX calls and replays each at once, from the next frame. Anything that looks different is a call records don't carry yet."},
     {"gxdefer", "Deferred GX records (gxdefer)", nullptr,
-     "As GX call records, but the records wait until the game next needs GX state back (a getter, a wait, the end of the frame). Turns records on by itself. Turn it off if anything draws wrong."},
+     "Like GX call records, but replay waits until the game next needs GX state back. Turns records on. Turn it off if anything draws wrong."},
     {"gxthread", "GX worker thread (gxthread)", nullptr,
-     "As deferred GX records, but the records replay on a thread of their own on core 2 while the game thread runs on; anything that needs GX state back waits for it. Turns records on by itself. Experimental; turn it off if anything draws wrong or the game stalls."},
+     "Like deferred records, but replay runs on its own thread on core 2. Turns records on. Experimental; turn it off if anything draws wrong or stalls."},
     {"dkcmd", "Command channel (dkcmd)", "Command channel",
-     "Arms the dk_cmd.txt command channel: while on, the game checks UserData/dk_cmd.txt twice a second and runs the command it finds there (flush, mark, or set a switch), so a test run can be driven without editing dk_diag.txt and rebooting. Takes effect at once; the channel is live while any dump, timer, profiler or trace is on anyway. For scripted test runs; leave off for normal play."},
+     "Reads UserData/dk_cmd.txt twice a second and runs the command in it (flush, mark or set a switch). For scripted test runs."},
 };
 constexpr int kDiagCount = int(std::size(kDiagRows));
 
@@ -4942,12 +4942,12 @@ OptRow BloomRow() {
         const uint32_t next = (paths & 0x10u) == 0 ? (paths | 0x10u) : (paths & ~0x10u);
         RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(next);
         RuntimeConfigFile::SetDisabledPostProcessingPaths(next);
-    }, "Enables the game's bloom post-processing. Bloom is the only post-processing path this build can switch off."};
+    }, "The game's soft glow around bright areas."};
 }
 
 OptRow SpinningCoinsRow() {
     return {"Spinning coins", OnOff(SpinningCoins()), [](int) { SetSpinningCoins(!SpinningCoins()); },
-            "Enables Aurora's animated tile texture patches, including spinning coins and ? blocks. Turn it off if a patched tile looks wrong."};
+            "Animated tiles such as spinning coins and ? blocks. Turn it off if a tile looks wrong."};
 }
 #endif
 
@@ -4972,7 +4972,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             static constexpr const char* kSave[] = {"Save game", "Saving...", "Save game - saved!", "Save game - can't save right now"};
             rows.push_back({kSave[std::clamp(SpmMapSweep::SaveStatus(), 0, 3)], "", [](int d) {
                 if (d == 0 && SpmMapSweep::SaveStatus() != 1) SpmMapSweep::SaveGame();
-            }, "Saves to the file you are playing, like a Save Block. Loading it puts you right here."});
+            }, "Saves to your file like a Save Block. Loading it puts you right here."});
         }
 #if defined(__SWITCH__)
         rows.push_back(SectionHeading("Quick swap"));
@@ -4980,8 +4980,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Stick clicks", g_stickClickRadial ? "Radial" : "Cycle", [](int) {
             g_stickClickRadial = !g_stickClickRadial;
             RuntimeConfigFile::SetStickClickRadial(g_stickClickRadial);
-        }, "Cycle: L3 and R3 move to the next character or Pixl. Radial: they open a ring and the game "
-           "waits while you pick with the same stick or the D-pad. A chooses, B backs out."});
+        }, "Cycle: L3 and R3 move to the next character or Pixl. Radial: they open a ring; pick with the stick or D-pad, A chooses, B backs out."});
 #if defined(__SWITCH__)
         // The rows from here on (language, updates, Prepare graphics, return
         // to title) sit under one System heading; which of them exist
@@ -5023,8 +5022,8 @@ std::vector<OptRow> OptionsRows(int tab) {
             // state_text already returns "Verifying..."/"Applying...");
             // the Switch glue no longer folds them into Downloading.
             const std::string updateHelp =
-                st == S::Available ? "Update " + Updater::Latest() + " is ready. Downloads the new version. You choose whether to restart into it right away. Saves and settings are kept."
-              : st == S::ReadyToApply ? "Update " + Updater::Latest() + " is downloaded and ready. Tap to apply the update and restart into the new version now."
+                st == S::Available ? "Update " + Updater::Latest() + " is ready. Downloads it, then you choose when to restart. Saves and settings are kept."
+              : st == S::ReadyToApply ? "Update " + Updater::Latest() + " is downloaded. Tap to restart into it now."
               : st == S::Checking ? "Checking... Looking for a new version."
               : st == S::Downloading ? "Downloading... Getting the new version."
               : st == S::Verifying ? "Verifying... Checking the download before it is staged."
@@ -5083,8 +5082,8 @@ std::vector<OptRow> OptionsRows(int tab) {
                     SpmPrepareGraphics::Start();
                     SetOptionsOpen(false);
                 }
-            }, active ? "Visits every room so the effects compile now instead of while you play. Hold B to stop; it carries on later from where it was."
-                      : "Takes 30 to 60 minutes once. Visits every room with your save loaded so effects don't stutter the first time you see them. Your save is copied first and put back after."});
+            }, active ? "Compiles every room's effects now so they don't stutter in play. Hold B to stop; it picks up where it left off."
+                      : "Takes 30 to 60 minutes, once. Visits every room so effects never stutter the first time. Your save is copied first and put back after."});
         }
         rows.push_back({"Return to title screen", "", [](int d) {
             if (d != 0) return;
@@ -5092,9 +5091,9 @@ std::vector<OptRow> OptionsRows(int tab) {
             SetOptionsOpen(false);
         }, "Leave the game without saving and go back to the title screen."});
 #if defined(__SWITCH__)
-        const char* resetHelp = "Put every setting in this menu back to how it ships: game, display, sound, cheats, controls, and the Developer and Diagnostics pages. Your saves are not touched. Some display changes apply after a restart.";
+        const char* resetHelp = "Puts every setting here back to how it ships, the Developer and Diagnostics pages included. Saves are kept. Some display changes need a restart.";
 #else
-        const char* resetHelp = "Put every setting in this menu back to how it ships: game, display, sound, cheats and controls. Your saves are not touched. Some display changes apply after a restart.";
+        const char* resetHelp = "Puts every setting here back to how it ships. Saves are kept. Some display changes need a restart.";
 #endif
         rows.push_back({"Reset all settings", "", [](int d) {
             if (d != 0) return;
@@ -5136,7 +5135,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                 if (!(IsHighFrameRateMode() && IsHighResolutionScale(kResolutions[next].scale))) break;
             }
             SetResolutionScale(kResolutions[next].scale);
-        }, "How sharp the picture is. Auto matches your screen; higher looks better but needs a faster GPU."});
+        }, "Auto matches your screen. Higher is sharper but needs a faster GPU."});
         const int aspectMode = DisplaySettings::Latest().aspect;
         int asp = 0;
         for (int i = 0; i < int(kAspects.size()); ++i)
@@ -5170,9 +5169,9 @@ std::vector<OptRow> OptionsRows(int tab) {
         // so the row could not change the thing it names.
 #if !defined(__SWITCH__)
         rows.push_back({"V-Sync", OnOff(g_vsync.load()), [](int) { SetVSync(!g_vsync.load()); },
-                        "No screen tearing. Turn off only if your screen has its own sync (G-Sync, FreeSync)."});
+                        "Stops screen tearing. Turn it off only if your screen syncs itself (G-Sync, FreeSync)."});
 #endif
-        rows.push_back({"FPS counter", OnOff(g_showFps), [](int) { SetShowFps(!g_showFps); }, "Shows the frame rate in the corner of the screen. Applies at once."});
+        rows.push_back({"FPS counter", OnOff(g_showFps), [](int) { SetShowFps(!g_showFps); }, "Shows the frame rate in a corner of the screen."});
 #if defined(__SWITCH__)
         // The CRT post filter and its companion vignette, applied by the deko3d
         // present to the finished picture: JSRF NX's steps and scale, off by
@@ -5186,13 +5185,13 @@ std::vector<OptRow> OptionsRows(int tab) {
                 const int next = Cycle(crtFilter, d == 0 ? 1 : d, 5);
                 aurora_set_crt_filter(next);
                 RuntimeConfigFile::SetCrtFilter(next);
-            }, "A CRT look for the picture: scanlines, an aperture grille and a colour grade, in five steps. Applies at once; off costs nothing."});
+            }, "Scanlines, an aperture grille and a colour grade, in five steps. Off costs nothing."});
             const int crtVignette = RuntimeConfigFile::CrtVignette(0);
             rows.push_back({"Vignette", kCrtLevels[crtVignette], [crtVignette](int d) {
                 const int next = Cycle(crtVignette, d == 0 ? 1 : d, 5);
                 aurora_set_crt_vignette(next);
                 RuntimeConfigFile::SetCrtVignette(next);
-            }, "Darkens the corners of the picture, the CRT filter's companion. Applies at once."});
+            }, "Darkens the picture's corners, to go with the CRT filter."});
         }
 #endif
 #if defined(__SWITCH__)
@@ -5209,10 +5208,10 @@ std::vector<OptRow> OptionsRows(int tab) {
             // flip only takes effect on the next launch (the row says so).
             RuntimeConfigFile::Mutable().textureReplacements = !texReplacements;
             RuntimeConfigFile::WriteSetting("video", "texture_replacements", !texReplacements ? "true" : "false");
-        }, "Enables replacement textures, including button icons, prompt pictures, the Controls panel, and installed texture packs. Applies after a restart."});
+        }, "Button icons, prompt pictures, the Controls panel and texture packs. Needs a restart."});
         rows.push_back({"Menu look", RuntimeConfigFile::MenuNotebook() ? "Notebook" : "Classic", [](int) {
             RuntimeConfigFile::SetMenuNotebook(!RuntimeConfigFile::MenuNotebook());
-        }, "How this menu looks. Notebook turns the card into a notebook page: bookmark tabs, a highlighter on the chosen row and help on a taped note. Changes at once."});
+        }, "Classic, or Notebook: a notebook page with bookmark tabs and help on a taped note."});
         // Grouped the way the Notebook proposal laid the page out (Dec 2026): what the picture
         // is, the effects on it, and what is drawn over it. The rows above are built in the
         // order they always were and only placed here, so each row's code and saved key stay
@@ -5274,7 +5273,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         }, "Controls the loudness of menu and interface sounds."});
 #endif
 #if defined(__SWITCH__)
-        const char* muteHelp = "Silences all sound at once. The volumes above keep their levels for when you turn it back off.";
+        const char* muteHelp = "Silences all sound. The volumes keep their levels.";
 #else
         const char* muteHelp = "The \\ key mutes and unmutes at any time.";
 #endif
@@ -5373,7 +5372,7 @@ std::vector<OptRow> OptionsRows(int tab) {
 #if !defined(__SWITCH__)
         rows.push_back({"Open the cheats folder", "", [](int d) {
             if (d == 0) SDL_OpenURL(("file:///" + ModRuntime::CheatFolder()).c_str());
-        }, "Put Gecko codes here as a Dolphin game .ini file (R8PE01.ini); they show up after a restart."});
+        }, "Put Gecko codes in R8PE01.ini (a Dolphin game .ini). They show up after a restart."});
 #endif
     } else if (tab == 5) {
         const std::vector<ModInstall::Mod> mods = ModInstall::List();
@@ -5388,7 +5387,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         // Switch, so with no mods installed the page would be empty.
         if (mods.empty()) {
             rows.push_back({"No mods installed", "", [](int) {},
-                            "Put a mod's .zip (or its folder) in the mods folder; it is installed the next time the game starts and then shows up here."});
+                            "Put a mod's .zip or folder in the mods folder. It installs and shows up here on the next start."});
         }
 #endif
 #if !defined(__SWITCH__)
@@ -5397,7 +5396,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             std::error_code ec;
             std::filesystem::create_directories(ModInstall::Folder(), ec);
             SDL_OpenURL(("file:///" + RuntimeConfigFile::PathToUtf8(ModInstall::Folder())).c_str());
-        }, "Put a mod's .zip (or its folder) here; it is installed the next time the game starts."});
+        }, "Put a mod's .zip or folder here. It installs on the next start."});
 #endif
     } else if (tab == 6) {
 #if defined(__SWITCH__)
@@ -5408,20 +5407,20 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Disable copy filter", OnOff(copyFilter), [copyFilter](int) {
             aurora_set_disable_copy_filter(!copyFilter);
             RuntimeConfigFile::SetDisableCopyFilter(!copyFilter);
-        }, "When on, the finished picture skips the game's copy filter, the slight vertical blur it adds against flicker, so it looks sharper. Off shows the softer look the game intended. Copies the game makes into textures are not affected."});
+        }, "Skips the slight vertical blur the game puts on the finished picture, so it looks sharper. Copies into textures keep it."});
         const bool skipDraws = RuntimeConfigFile::SkipUnreadyPipelines(true);
         rows.push_back({"Skip draws while shaders compile", OnOff(skipDraws), [skipDraws](int) {
             aurora_set_skip_unready_pipelines(!skipDraws);
             RuntimeConfigFile::SetSkipUnreadyPipelines(!skipDraws);
-        }, "When a shader is still compiling, skip its draws instead of pausing to wait. This avoids compile hitches, but some effects may be missing briefly."});
+        }, "Skips a draw while its shader compiles instead of pausing. No hitches, but an effect may be missing briefly."});
         rows.push_back({"Frame graph", OnOff(FrameGraph()), [](int) { SetFrameGraph(!FrameGraph()); },
-                        "Adds a rolling graph of the last 180 frame times to the FPS overlay, so spikes and uneven pacing are easy to see."});
+                        "Adds a graph of the last 180 frame times to the FPS overlay."});
         rows.push_back(SectionHeading("Audio"));
         const bool mixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
         rows.push_back({"Audio mix worker", OnOff(mixWorker), [mixWorker](int) {
             AxDspHle::SetMixWorkerEnabled(!mixWorker);
             RuntimeConfigFile::SetAudioMixWorker(!mixWorker);
-        }, "Runs the AX/DSP voice mix on a worker thread instead of inline. Turn it off if you suspect an audio problem."});
+        }, "Mixes the game's audio on a worker thread. Turn it off if you hear a problem."});
         rows.push_back(SectionHeading("Textures and cache"));
         const bool texDumps = RuntimeConfigFile::TextureDumps(false);
         rows.push_back({"Texture dumps", OnOff(texDumps), [texDumps](int) {
@@ -5429,7 +5428,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             // pair once while Aurora initializes.
             RuntimeConfigFile::Mutable().textureDumps = !texDumps;
             RuntimeConfigFile::WriteSetting("video", "texture_dumps", !texDumps ? "true" : "false");
-        }, "Saves textures with no replacement to Cache/texture_dumps under the names a replacement would use, for making new pictures. Applies after a restart."});
+        }, "Saves textures that have no replacement to Cache/texture_dumps, named for making replacements. Needs a restart."});
         rows.push_back({"Clear shader cache",
                         g_clearCacheState == 1 ? "Press again to clear"
                         : g_clearCacheState == 2 ? "Armed for next launch"
@@ -5459,7 +5458,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             } else {
                 std::fprintf(stderr, "[diag] menu: could not write dksh_cache.clear\n");
             }
-        }, "Requests deletion of the compiled shader cache at the next launch. Press once, then again to confirm. Use it for a cache that has gone wrong; shaders then compile again as needed."});
+        }, "Deletes the shader cache at the next launch. Press twice to confirm. For a cache that has gone wrong."});
 #endif
     } else if (tab == 7) {
 #if defined(__SWITCH__)
@@ -5484,7 +5483,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                     const int gxMode = GxWorkerMode();
                     rows.push_back({"GX worker mode", kGxModes[gxMode], [gxMode](int d) {
                         SetGxWorkerMode(Cycle(gxMode, d == 0 ? 1 : d, 4));
-                    }, "How the game's GX calls reach the renderer. Off: calls run on the game thread as they are made. Records: calls are recorded and replayed straight away; the picture should look exactly the same. Deferred: records wait until the game next needs GX state back (a getter, a wait, the end of the frame). Threaded: records replay on a thread of their own on core 2 while the game thread runs on; experimental. Applies from the next frame. Turn it down a rung if anything draws wrong or the game stalls."});
+                    }, "Off: GX calls run on the game thread. Records: recorded and replayed at once. Deferred: replayed when the game needs GX state back. Threaded: replayed on core 2 (experimental). From the next frame; step down if anything breaks."});
                 }
                 continue;
             }
@@ -5495,14 +5494,14 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back(SectionHeading("Log actions"));
         rows.push_back({"Flush logs", "", [](int d) {
             if (d == 0) swdk::diag_flush_all("menu");
-        }, "Writes buffered diagnostic output to stderr.log now. If performance timers are on, it also prints their partial 600-frame window."});
+        }, "Writes buffered diagnostic output to stderr.log now, plus the timers' partial window if they are on."});
         rows.push_back({"Mark log", "", [](int d) {
             if (d != 0) return;
             // diag_cmd_poll's mark, verbatim format: the line, then the flush.
             std::fprintf(stderr, "[diag] mark \"%s\" at present %llu\n", "menu",
                          static_cast<unsigned long long>(swdk::diag_present_count()));
             swdk::diag_flush_all("mark");
-        }, "Writes a 'menu' marker at the current frame and flushes the log, so a moment in a test run is easy to find later."});
+        }, "Writes a 'menu' marker to the log at this frame, so the moment is easy to find."});
 #endif
     } else {
         rows.push_back({"Vibration", OnOff(g_rumbleEnabled), [](int) {
@@ -5523,7 +5522,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         const bool touchTippi = RuntimeConfigFile::TouchTippi(false);
         rows.push_back({"Touch Tippi", OnOff(touchTippi), [touchTippi](int) {
             RuntimeConfigFile::SetTouchTippi(!touchTippi);
-        }, "Handheld only. Drag on the touchscreen to aim Tippi's pointer; let go to examine what it points at. In the arcade games, letting go does not examine."});
+        }, "Handheld: drag on the touchscreen to aim Tippi, let go to examine. In the arcade games, letting go doesn't examine."});
 #endif
 #if !defined(__SWITCH__)
         const int capturing = Keybinds::Capturing();
@@ -5548,7 +5547,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                 BeginRebind(RebindKind::Controller, kPadRows[i].target, kPadRows[i].label);
                 g_rebind.openPopup = false;  // picked here, not in the developer window
                 g_optPadCapture = i;
-            }, "Press A / 2, then the controller button to use. Takes a controller that is connected."});
+            }, "Press A / 2, then the controller button. Needs a connected controller."});
         }
 #endif
 #if defined(__SWITCH__)
@@ -5628,8 +5627,8 @@ std::vector<OptRow> OptionsRows(int tab) {
                         g_optGamepadCapture = idx;
                     };
                     row.help = capturing
-                        ? "Press the button for this slot; it applies at once. Pressing the button already in the slot clears it. Right stick click cancels; left stick click puts the slot's default back."
-                        : "Player 1's gamepad. Left and right pick the slot, select sets it. The change applies at once.";
+                        ? "Press a button for this slot, or the one already in it to clear it. Right stick cancels, left stick restores the default."
+                        : "Left and right pick the slot; select sets it.";
                     rows.push_back(row);
                 }
             }
