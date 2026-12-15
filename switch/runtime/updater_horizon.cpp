@@ -1,8 +1,8 @@
 // The Switch backend for the built-in updater (wiicompiled/runtime/include/updater.h),
-// over the shared cross-port self-updater core (switch/source/self_updater.{h,cpp},
-// design: ~/workspace/spm-updater-2026-11-05/DESIGN.md). It replaces the old inert stub:
+// over the shared cross-port self-updater core (switch/source/self_updater.{h,cpp}).
+// It replaces the old inert stub:
 // Current() now reports the baked version, so the Options > Game update rows appear, and
-// the row's taps drive the core. Everything is menu-triggered (Brandon's locked rule):
+// the row's taps drive the core. Everything is menu-triggered, by design:
 // Start() only stores the core's config -- no check, no thread, no sockets at boot.
 // Sockets, the download and the staged apply all happen inside the core, on its worker,
 // only after a tap. Merge-never-replace is the core's rule table below: UserData/ and
@@ -48,8 +48,8 @@ const std::string& CaCertPath() {
     return path;
 }
 
-// Brandon's locked rule, no exceptions (DESIGN.md §3): the updater may never write
-// UserData/ (saves, settings, caches, logs) or game/ (the player's own dump).
+// A fixed rule, no exceptions: the updater may never write UserData/ (saves,
+// settings, caches, logs) or game/ (the player's own dump).
 const selfupd::FileRule kFileRules[] = {
     {"UserData/", selfupd::RuleMode::Deny},
     {"game/", selfupd::RuleMode::Deny},
@@ -104,7 +104,7 @@ void ObserveApplied() {
 
 void Start() {
     // init() only: stores the config in the core. No check, no thread, no sockets --
-    // Brandon's menu-triggered-only rule overrides the desktop updater's boot check,
+    // the menu-triggered-only rule overrides the desktop updater's boot check,
     // so the existing call site in InitializeRuntimeSettings() stays and stays inert.
     static std::once_flag once;
     std::call_once(once, [] {
