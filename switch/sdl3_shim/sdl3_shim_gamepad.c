@@ -50,6 +50,13 @@ static float g_imu_accel[3]; // in g, HID frame (x right, y up, z toward the pla
 static float g_imu_gyro[3];  // rad/s, same frame
 static u64 g_imu_sampling;   // sampling_number of the stashed sample; 0 = none yet
 static Uint64 g_imu_tick;    // SDL_GetTicks() when it was stashed
+// Raw gyro measurement probe (issue #13 prep, not a feature): off unless
+// UserData/gyro_probe.txt exists at boot. When armed it only logs raw HID
+// six-axis samples to stderr; it steers nothing and changes no getter.
+static bool g_gyro_probe;
+static u64 g_gyro_probe_last[SIXAXIS_HANDLES];
+static unsigned g_gyro_probe_lines;
+static const char* g_sixaxis_label[SIXAXIS_HANDLES];  // probe: which target each handle came from
 
 // Rumble through HD rumble: handheld Joy-Cons, and player 1's paired
 // Joy-Cons or Pro Controller. The pump stops it when its duration ends.
@@ -121,12 +128,23 @@ void sdl3_shim_gamepad_init(void) {
                                                 kSixAxisTargets[i].style)))
             continue;
         for (int h = 0; h < kSixAxisTargets[i].handles && g_sixaxis_count < SIXAXIS_HANDLES; ++h) {
-            if (R_SUCCEEDED(hidStartSixAxisSensor(handles[h])))
+            if (R_SUCCEEDED(hidStartSixAxisSensor(handles[h]))) {
+                g_sixaxis_label[g_sixaxis_count] =
+                    i == 0 ? "handheld" : i == 1 ? "full-key" : h == 0 ? "joy-dual-0" : "joy-dual-1";
                 g_sixaxis[g_sixaxis_count++] = handles[h];
+            }
         }
     }
     if (g_sixaxis_count > 0)
         fprintf(stderr, "[switch] six-axis: %d motion sensor(s) started\n", g_sixaxis_count);
+    FILE* probe_file = fopen("/switch/spm-nx/UserData/gyro_probe.txt", "r");
+    if (probe_file) {
+        fclose(probe_file);
+        g_gyro_probe = true;
+        fprintf(stderr, "[gyro-probe] armed sensors=%d raw HID values, no unit conversion, "
+                        "newest sample per pump so sampling gaps are visible, cap=60000 lines\n",
+                g_sixaxis_count);
+    }
     g_gamepad.properties = SDL_CreateProperties();
     SDL_SetBooleanProperty(g_gamepad.properties, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, rumble);
     SDL_SetBooleanProperty(g_gamepad.properties, SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN, false);
@@ -318,6 +336,45 @@ const char* sdl3_shim_gamepad_form_name(Sdl3ShimGamepadForm form) {
     }
 }
 
+// One line per new sampling_number per connected sensor (all sensors, not
+// just the first connected one the getters serve, so a paired Joy-Con run
+// shows which handle moves). delta_time and angle are logged raw beside
+// angular_velocity so units can be settled by integration against a known
+// turn, without trusting any notes claim. Pump thread only.
+static void gyro_probe_log(Sdl3ShimGamepadForm form) {
+    if (!g_gyro_probe)
+        return;
+    for (int i = 0; i < g_sixaxis_count; ++i) {
+        HidSixAxisSensorState state;
+        if (hidGetSixAxisSensorStates(g_sixaxis[i], &state, 1) == 0)
+            continue;
+        if ((state.attributes & HidSixAxisSensorAttribute_IsConnected) == 0)
+            continue;
+        if (state.sampling_number == g_gyro_probe_last[i])
+            continue;
+        g_gyro_probe_last[i] = state.sampling_number;
+        if (g_gyro_probe_lines >= 60000) {
+            if (g_gyro_probe_lines == 60000) {
+                ++g_gyro_probe_lines;
+                fprintf(stderr, "[gyro-probe] line cap reached, logging stopped\n");
+            }
+            return;
+        }
+        ++g_gyro_probe_lines;
+        fprintf(stderr,
+                "[gyro-probe] tick_ms=%llu form=%s idx=%d label=%s sampling=%llu delta_time=%llu attr=%u "
+                "gyro=%.9g,%.9g,%.9g accel=%.9g,%.9g,%.9g angle=%.9g,%.9g,%.9g\n",
+                (unsigned long long)SDL_GetTicks(), sdl3_shim_gamepad_form_name(form), i,
+                g_sixaxis_label[i] ? g_sixaxis_label[i] : "?",
+                (unsigned long long)state.sampling_number, (unsigned long long)state.delta_time,
+                (unsigned)state.attributes,
+                (double)state.angular_velocity.x, (double)state.angular_velocity.y,
+                (double)state.angular_velocity.z, (double)state.acceleration.x,
+                (double)state.acceleration.y, (double)state.acceleration.z,
+                (double)state.angle.x, (double)state.angle.y, (double)state.angle.z);
+    }
+}
+
 void sdl3_shim_gamepad_pump(void) {
     if (!g_initialized)
         return;
@@ -372,6 +429,7 @@ void sdl3_shim_gamepad_pump(void) {
         break;
     }
     mutexUnlock(&g_lock);
+    gyro_probe_log(form);
     static int s_attached = -1;
     if ((int)attached != s_attached) {
         s_attached = attached;
