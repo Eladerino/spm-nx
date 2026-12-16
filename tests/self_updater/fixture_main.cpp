@@ -267,7 +267,7 @@ int main(int argc, char** argv) {
                 g_manifest[name] = {size, sha};
         }
     }
-    CHECK(g_manifest.size() == 5);
+    CHECK(g_manifest.size() == 6);
     write_file(g_work + "/cacert.pem", "fixture CA bundle placeholder");
 
     // ------------------------------------------------------------------
@@ -380,6 +380,20 @@ int main(int argc, char** argv) {
         CHECK(selfupd::status().state == State::Failed);
         CHECK(selfupd::status().reason == FailReason::Layout);
         CHECK(!exists(h.root + "/update-staging"));
+    }
+    {
+        // Folder entries above the prefix ("switch/") are passed over; the
+        // files under the prefix still stage and the update is ready.
+        CfgHolder h = spm_cfg(g_work + "/case_d2b", true);
+        run_check(list_json({release_json("v0.1.3-beta", false,
+                        asset_json("dirs.zip", "spm-nx-v0.1.3-beta.zip", true))}),
+                  "dirs.zip");
+        selfupd::init(h.build());
+        selfupd::request_check();
+        CHECK(wait_terminal());
+        CHECK(selfupd::status().state == State::ReadyToApply);
+        CHECK(exists(h.root + "/update-staging/spm-nx.nro"));
+        CHECK(exists(h.root + "/update-staging/cacert.pem"));
     }
 
     // ------------------------------------------------------------------
@@ -538,6 +552,27 @@ int main(int argc, char** argv) {
         CHECK(selfupd::status().state == State::Idle);
         CHECK(!selfupd::resume_staged());
         CHECK(!exists(h.root + "/update-pending.txt"));
+    }
+
+    {
+        // A staged update that is no longer newer than the running build (the
+        // player declined it, then installed a newer NRO by hand) is dropped on
+        // the next boot instead of being offered as a downgrade.
+        CfgHolder h = spm_cfg(g_work + "/case_h3", true);
+        run_check(list_json({release_json("v0.1.3-beta", false,
+                        asset_json("spm_good.zip", "spm-nx-v0.1.3-beta.zip", true))}),
+                  "spm_good.zip");
+        selfupd::init(h.build());
+        selfupd::request_check();
+        CHECK(wait_terminal());
+        CHECK(selfupd::status().state == State::ReadyToApply);
+        h.baked = "0.1.4";  // the hand-installed build
+        selfupd::init(h.build());
+        CHECK(selfupd::status().state == State::Idle);
+        CHECK(!selfupd::resume_staged());
+        CHECK(!exists(h.root + "/update-pending.txt"));
+        CHECK(!exists(h.root + "/update-staging"));
+        CHECK(!exists(h.root + "/update.zip"));
     }
 
     section("");  // flush the last section line
