@@ -39,6 +39,10 @@ extern "C" void spm_wii_suppress_set(bool enabled);
 // diag_init and diag_set forward the "rttlog" switch to it.
 extern "C" void spm_rtt_log_set(bool enabled);
 
+// The runtime's Touch Tippi log (virtual_remote.cpp), declared here the same way:
+// diag_init and diag_set forward the "touchlog" switch to it.
+extern "C" void spm_touch_log_set(bool enabled);
+
 // The runtime's GX-suppression spike (gx_worker.cpp), declared here the same way:
 // diag_init and diag_set forward the "gxskip" switch to it.
 extern "C" void spm_gxskip_set(bool enabled);
@@ -122,6 +126,15 @@ extern "C" void spm_input_record_set(bool enabled);
 // and a live flip off passes nullptr to disarm.
 extern "C" void spm_input_replay_set(const char* filename);
 
+// The runtime's Touch Tippi calibration (virtual_remote.cpp), declared here the same
+// way: diag_init hands the touchxscale / touchyscale values over (the parameterized
+// parsers below took them from dk_diag.txt; the compiled-in candidate defaults stand
+// when the file names neither), and diag_set forwards the "touchtrace" switch to the
+// calibration trace.
+extern "C" void spm_touch_xscale_set(int permille);
+extern "C" void spm_touch_yscale_set(int permille);
+extern "C" void spm_touch_trace_set(bool enabled);
+
 // The runtime's GX record ring (gx_worker.h), declared here the same way: the gxworker, gxdefer and gxthread
 // switches pick its mode, which it applies at the next frame boundary.
 namespace GxWorker {
@@ -151,9 +164,11 @@ constexpr DiagKey kDiagKeys[] = {
     {"gxthread", &Diag::gxThread},    {"poselog", &Diag::poseLog},      {"dkcmd", &Diag::dkCmd},
     {"zcull", &Diag::zcull},          {"guestcore", &Diag::guestCore},  {"dkserver", &Diag::dkServer},
     {"rttlog", &Diag::rttLog},        {"pmsmemo", &Diag::pmsMemo},      {"gxskip", &Diag::gxSkip},
+    {"touchlog", &Diag::touchLog},
     {"dlprobe", &Diag::dlProbe},      {"gxdedup", &Diag::gxDedup},      {"axfxnative", &Diag::axfxNative},
     {"reverboff", &Diag::reverbOff},  {"godmode", &Diag::godMode},
     {"clockfloor", &Diag::clockFloor},
+    {"touchtrace", &Diag::touchTrace},
     {"dstep", &Diag::dstep},          {"dflushcoal", &Diag::dflushCoal}, {"vcache", &Diag::vcache},
     {"abtoggle", &Diag::abToggle},    {"wiisuppress", &Diag::wiiSuppress}, {"dcnosync", &Diag::dcNoSync},
     {"invtexq", &Diag::invTexQ},       {"kpadnosync", &Diag::kpadNoSync},
@@ -228,6 +243,33 @@ void padreplay_parse_params(const char* value) {
     std::memcpy(g_padReplayFile, value, length + 1);
 }
 
+// The Touch Tippi calibration scales (the "touchxscale" / "touchyscale" keys): like
+// padreplay, these keys' values carry more than on/off -- a per-mille integer the touch
+// feed pre-divides the pointer position by (virtual_remote.cpp). They are not switches,
+// so they have no Diag field and no kDiagKeys entry; diag_read_file hands each value to
+// the parser and skips the table store (otherwise the line would log as an unknown
+// switch). A plain integer in 100-1500 is accepted; anything else (a bare key, 0, junk,
+// out of range) keeps the value already held and logs why. The held values start at the
+// compiled-in candidate calibration (575 / 525), and diag_init always hands them to the
+// runtime, so a boot with neither line runs the candidate as-is. Because the plumbing
+// here is bool-only, the scales are per-boot settings, not live flips like the trace.
+int g_touchXScale = 575;
+int g_touchYScale = 525;
+bool g_touchXScaleFromFile = false;
+bool g_touchYScaleFromFile = false;
+
+void touchscale_parse_params(const char* key, const char* value, int& held, bool& fromFile) {
+    if (!value) return;
+    char* end = nullptr;
+    const long parsed = std::strtol(value, &end, 10);
+    if (end == value || *end != '\0' || parsed < 100 || parsed > 1500) {
+        dklog("diag: %s=%s is not a per-mille scale in 100-1500; keeping %d", key, value, held);
+        return;
+    }
+    held = int(parsed);
+    fromFile = true;
+}
+
 // dk_diag.txt: one switch per line as "key=1" or "key=0". A "#" starts a comment, blank lines and
 // spaces around the "=" are fine, a bare "key" means on, and "0", "off" or "false" mean off. A key
 // the file does not name keeps its default (dk.h); an unknown one is logged and skipped.
@@ -257,6 +299,17 @@ void diag_read_file(FILE* f) {
         if (!std::strcmp(key, "abtoggle")) ab_parse_params(value);
         // padreplay's value carries its file the same way (padreplay_parse_params, above).
         if (!std::strcmp(key, "padreplay")) padreplay_parse_params(value);
+        // The calibration scales carry their per-mille values the same way
+        // (touchscale_parse_params, above) and are not switches: hand the value to the
+        // parser and skip the table store, or the line would log as unknown.
+        if (!std::strcmp(key, "touchxscale")) {
+            touchscale_parse_params(key, value, g_touchXScale, g_touchXScaleFromFile);
+            continue;
+        }
+        if (!std::strcmp(key, "touchyscale")) {
+            touchscale_parse_params(key, value, g_touchYScale, g_touchYScaleFromFile);
+            continue;
+        }
         if (const DiagKey* entry = find_diag_key(key)) {
             g_diag.*(entry->field) = !off;
         } else {
@@ -403,6 +456,17 @@ void diag_init() {
     // The runtime's clock floor, on unless dk_diag.txt says clockfloor=0, armed the
     // same way: hand the boot value (on or off) to the runtime unconditionally.
     spm_clock_floor_set(g_diag.clockFloor);
+    // The Touch Tippi calibration scales, handed over the same way: the held values
+    // (the dk_diag.txt lines', or the compiled-in candidate's) go to the runtime
+    // unconditionally, so a boot with neither line runs the candidate as-is; the
+    // log line says so when the file set one.
+    spm_touch_xscale_set(g_touchXScale);
+    spm_touch_yscale_set(g_touchYScale);
+    if (g_touchXScaleFromFile) dklog("diag: touchxscale=%d per-mille from dk_diag.txt", g_touchXScale);
+    if (g_touchYScaleFromFile) dklog("diag: touchyscale=%d per-mille from dk_diag.txt", g_touchYScale);
+    // A touchtrace=1 in dk_diag.txt arms the runtime's calibration trace from the
+    // start, so the session's first calibration holds are already logged.
+    if (g_diag.touchTrace) spm_touch_trace_set(true);
     // A dkserver=1 in dk_diag.txt starts the debug server (TCP 6543, LAN only, no auth).
     // With the switch off this call returns at once: no socket, no thread.
     spm_debug_server_boot(g_diag.dkServer);
@@ -410,6 +474,9 @@ void diag_init() {
     // so the session covers the boot's own file select too: the working arrival the hanging
     // one gets compared against.
     if (g_diag.rttLog) spm_rtt_log_set(true);
+    // A touchlog=1 in dk_diag.txt arms the Touch Tippi log from the start; it writes nothing
+    // until a finger is down with Touch Tippi on.
+    if (g_diag.touchLog) spm_touch_log_set(true);
     // A gxskip=1 in dk_diag.txt arms the runtime's GX-suppression spike from the start. The
     // runtime only sinks frames while its gameplay gate is open, so boot and the title are
     // untouched either way.
@@ -508,6 +575,7 @@ bool diag_set(const char* key, bool on) {
     else if (!std::strcmp(key, "wiisuppress")) spm_wii_suppress_set(on);
     else if (!std::strcmp(key, "pmsmemo")) spm_pmsmemo_set(on);
     else if (!std::strcmp(key, "rttlog")) spm_rtt_log_set(on);
+    else if (!std::strcmp(key, "touchlog")) spm_touch_log_set(on);
     else if (!std::strcmp(key, "gxskip")) spm_gxskip_set(on);
     else if (!std::strcmp(key, "dlprobe")) spm_dlprobe_set(on);
     else if (!std::strcmp(key, "bboxcache")) spm_bboxcache_set(on);
@@ -518,6 +586,7 @@ bool diag_set(const char* key, bool on) {
     else if (!std::strcmp(key, "reverboff")) spm_reverboff_set(on);
     else if (!std::strcmp(key, "godmode")) spm_godmode_set(on);
     else if (!std::strcmp(key, "clockfloor")) spm_clock_floor_set(on);
+    else if (!std::strcmp(key, "touchtrace")) spm_touch_trace_set(on);
     else if (!std::strcmp(key, "gxdedup")) spm_gxdedup_set(on);
     else if (!std::strcmp(key, "hashcheck")) spm_hashcheck_set(on);
     else if (!std::strcmp(key, "applymemo")) spm_applymemo_set(on);

@@ -28,6 +28,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -35,6 +36,19 @@
 #include <mutex>
 #include <string>
 #include <vector>
+
+// The Touch Tippi log ("touchlog" in dk_diag.txt, armed through spm_touch_log_set). The
+// touch mapping was calibrated by judging where the cursor sat under a finger, and the
+// game's own step from KPAD position to on-screen pointer (wpadMain) is not decompiled,
+// so its gain could only be guessed. Each line records the finger next to the position
+// the port fed the game and the game's results read back from wpadmgr: its copy of the
+// KPAD position and the pointer it derived. A slow drag across the panel then measures
+// that step directly; switch/scripts/touch-fit.py does the fit.
+namespace {
+std::atomic<bool> g_touchLog{false};
+}  // namespace
+
+extern "C" void spm_touch_log_set(bool enabled) { g_touchLog.store(enabled, std::memory_order_relaxed); }
 
 namespace VirtualRemote {
 namespace {
@@ -94,6 +108,24 @@ std::atomic<uint32_t> g_lastButtons{0};  // player 1's WPAD buttons from the las
 std::atomic<bool> g_touchShake{false};
 std::atomic<bool> g_touchShakeSinceRead{false};
 std::atomic<float> g_touchTilt{0.0f};
+
+// The Touch Tippi calibration (the touch block in UpdatePointer): per-mille scales the
+// feed applies to the pointer position before the game's own pointer conversion sees
+// it, pre-compensating that conversion's gain. X is the value fitted on hardware
+// (Nov 11, 2026: the guest's X gain measured 1.70-1.83 across two passes, and 575 was
+// flown and validated in the same session); Y is the provisional fit from the same
+// session's single off-centre hold (guest gain about 1.89, cancelling scale about 529),
+// so 525 is the candidate until a confirmation pass measures Y properly. The frontend
+// sets both from dk_diag.txt at boot (spm_touch_xscale_set / spm_touch_yscale_set,
+// device.cpp); the compiled-in values here are the candidate calibration, so a boot
+// whose file names neither line runs it as-is. Read on every touch sample.
+std::atomic<int> g_touchXScalePermille{575};
+std::atomic<int> g_touchYScalePermille{525};
+// The calibration trace (the touch block's [touchtrace] lines): while on, the block
+// logs each touch-down, every 30th drag sample and the release, so a calibration pass
+// reads the finger fraction and the pre/post-scale positions straight from the log.
+// Set through spm_touch_trace_set (the "touchtrace" dk_diag switch, live-flippable).
+std::atomic<bool> g_touchTrace{false};
 
 
 std::mutex g_mutex;
@@ -635,6 +667,15 @@ void AnnounceLocked(uint32_t chan, bool pad) {
 
 } // namespace
 
+// The Touch Tippi calibration's frontend handshakes (device.cpp, declared there the
+// same way as the other runtime handshakes): diag_init hands the dk_diag.txt values
+// over at boot, on top of the compiled-in candidate defaults in the atomics above.
+// The scales are per-mille integers because the dk_diag plumbing is bool-only; the
+// trace is a plain bool, and diag_set forwards flips to it live.
+extern "C" void spm_touch_xscale_set(int permille) { g_touchXScalePermille.store(permille, std::memory_order_relaxed); }
+extern "C" void spm_touch_yscale_set(int permille) { g_touchYScalePermille.store(permille, std::memory_order_relaxed); }
+extern "C" void spm_touch_trace_set(bool enabled) { g_touchTrace.store(enabled, std::memory_order_relaxed); }
+
 // In one of SPM's arcade minigames (maps mg*: Forget Me Not, Mansion Patrol, Tilt Island ...)? The map name sits at
 // +0x44 of the spmario globals (gp).
 bool InArcade() {
@@ -670,6 +711,34 @@ bool Present(uint32_t chan) {
 // Which device player 1 last pressed something on. While it's a gamepad the mouse never aims the pointer: a nudged
 // mouse (or one moved to start a screen recording) would bring Tippi's pointer up and freeze Mario mid-run.
 bool g_lastInputWasPad = false;
+
+// One [touchlog] line (see g_touchLog above). The game's copy trails the fed position by
+// one sample, because the game derives it after this read hands the sample over; the fit
+// script pairs each fed value with the game's later copy of it rather than trusting the
+// lines to line up. Offsets are spm-decomp's (WpadWork: pointingPos[0] at 0x4C, statuses
+// at 0x6C; KPADStatus: pos at 0x20, dpd status at 0x5E), and the wpadmgr pointer is the
+// same r13-relative read the map sweep's SPM_SWEEP_WPAD line uses (USA rev 0 only).
+void LogTouchSample(const char* phase, float fingerX, float fingerY, uint32_t surfaceW, uint32_t surfaceH,
+                    const float pos[2]) {
+    static uint32_t sequence = 0;
+    constexpr uint32_t kWpadWorkPtr = 0x80574F20u - 0x7D68u;
+    const auto settings = DisplaySettings::Current();
+    char game[160] = "game n/a";
+    uint32_t wp = 0;
+    if (Memory::TryRead32(kWpadWorkPtr, wp) && Memory::Contains(wp, 0x9DC8)) {
+        const uint32_t status = wp + 0x6C;
+        std::snprintf(game, sizeof game, "game kpad %.4f,%.4f dpd %d pointing %.3f,%.3f cursor %d",
+                      Memory::ReadFloat32(status + 0x20), Memory::ReadFloat32(status + 0x24),
+                      static_cast<int>(static_cast<int8_t>(Memory::Read8(status + 0x5E))),
+                      Memory::ReadFloat32(wp + 0x4C), Memory::ReadFloat32(wp + 0x50),
+                      (Memory::Read32(wp) & 2u) ? 1 : 0);
+    }
+    RT_LOGF(RT_TAG_RUNTIME,
+            "[touchlog] %u %s aspect %d wide %d surface %ux%u finger %.1f,%.1f fed %.4f,%.4f %s\n", sequence++,
+            phase, static_cast<int>(settings.aspect), DisplaySettings::GameWidescreen() ? 1 : 0, surfaceW,
+            surfaceH, fingerX * static_cast<float>(surfaceW), fingerY * static_cast<float>(surfaceH), pos[0],
+            pos[1], game);
+}
 
 void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     static float pos[2] = {0.0f, 0.0f};
@@ -783,6 +852,10 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     static bool touchDown = false;
     static SDL_FingerID touchFinger = 0;
     static int touchPulseFrames = 0;
+    static int touchSampleCount = 0;  // drag samples since touch-down, for the trace's every-30th line
+    static float touchLastFrac[2] = {0.0f, 0.0f};   // the last drag sample's numbers, kept while the
+    static float touchLastPre[2] = {0.0f, 0.0f};    // trace is off too (three float pairs per sample),
+    static float touchLastPost[2] = {0.0f, 0.0f};   // so the release line is exact when the trace is on
     constexpr int kTouchPulseFrames = 3;  // ~50 ms at the game's read rate: a short tap of A
     if (RuntimeConfigFile::TouchTippi(false)) {
         bool fingerDown = false;
@@ -832,32 +905,85 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
                 const float viewW = std::min(pictureW, pictureH * (DisplaySettings::GameWidescreen() ? 16.0f / 9.0f : 4.0f / 3.0f));
                 pos[0] = (fingerX * static_cast<float>(surfaceW) - surfaceW * 0.5f) / (viewW * 0.5f);
                 pos[1] = (fingerY * static_cast<float>(surfaceH) - surfaceH * 0.5f) / (pictureH * 0.5f);
-                // Calibration (Brandon's hands-on, Nov 10): with the identity feed
-                // above, the pointer overshot the finger horizontally by a
-                // centre-referenced gain of about 4/3 - exact at centre, ~107 px
-                // off at the quarter points, pinned to the panel edge for edge
-                // touches - while vertically it tracked exactly. The feed itself
-                // is the mouse's own arithmetic and reduces to the identity map
-                // on this panel, so the gain sits in the game's own pointer
-                // conversion, whose one width duality in the whole stack is 4:3
-                // against 16:9 (the ratio viewW's cap above encodes). Pre-divide
-                // X by that ratio when the game booted widescreen, so the game's
-                // conversion lands the pointer on the finger; a 4:3 boot's
-                // mapping already agrees with its canvas and is left alone. Y
-                // needs no correction and is untouched.
-                if (DisplaySettings::GameWidescreen()) {
-                    constexpr float kTouchPointerXScale = 3.0f / 4.0f;
-                    pos[0] *= kTouchPointerXScale;
+                // Calibration (hands-on, Nov 10-11, 2026): with the identity feed
+                // above, the pointer overshoots the finger by a centre-referenced
+                // gain - exact at centre, growing toward the edges - because the
+                // gain sits in the game's own pointer conversion, not in this feed
+                // (the feed is the mouse's own arithmetic and reduces to the
+                // identity map on this panel). The first model blamed the game's
+                // 4:3-against-16:9 width duality and pre-divided X by 4/3 in
+                // widescreen boots; the Nov 11 measurement session replaced the
+                // model with numbers: the guest's gain is about 1.70-1.83 in X
+                // and about 1.89 in Y (Y from a single off-centre hold, so its
+                // scale stays provisional until a confirmation pass measures
+                // it). The feed therefore pre-divides both axes by per-mille
+                // scales (g_touchXScalePermille / g_touchYScalePermille, 575 /
+                // 525 as compiled in; the "touchxscale" / "touchyscale"
+                // dk_diag.txt lines override them per boot) when the game booted
+                // widescreen, so the game's conversion lands the pointer on the
+                // finger; a 4:3 boot's mapping already agrees with its canvas
+                // and is left alone.
+                const float preX = pos[0], preY = pos[1];
+                const bool wide = DisplaySettings::GameWidescreen();
+                const int xScale = g_touchXScalePermille.load(std::memory_order_relaxed);
+                const int yScale = g_touchYScalePermille.load(std::memory_order_relaxed);
+                if (wide) {
+                    pos[0] *= xScale / 1000.0f;
+                    pos[1] *= yScale / 1000.0f;
                 }
+                // The calibration trace (the "touchtrace" switch): log the
+                // touch-down, every 30th drag sample and (in the release branch
+                // below) the release, with the finger fraction and the positions
+                // before and after the scales, so a calibration pass reads its
+                // fit straight from the log. The last sample's numbers are kept
+                // either way, so the release line is exact.
+                touchLastFrac[0] = fingerX;
+                touchLastFrac[1] = fingerY;
+                touchLastPre[0] = preX;
+                touchLastPre[1] = preY;
+                touchLastPost[0] = pos[0];
+                touchLastPost[1] = pos[1];
+                if (g_touchTrace.load(std::memory_order_relaxed) &&
+                    (!touchDown || touchSampleCount % 30 == 0)) {
+                    RT_LOGF(RT_TAG_RUNTIME,
+                            "[touchtrace] %s frac=(%.4f, %.4f) posPre=(%.4f, %.4f) posPost=(%.4f, %.4f) "
+                            "xscale=%d yscale=%d wide=%d\n",
+                            touchDown ? "move" : "down", fingerX, fingerY, preX, preY, pos[0], pos[1],
+                            xScale, yScale, wide ? 1 : 0);
+                }
+                ++touchSampleCount;
                 touchDown = true;
+                if (g_touchLog.load(std::memory_order_relaxed)) {
+                    LogTouchSample("drag", fingerX, fingerY, surfaceW, surfaceH, pos);
+                }
             }
         } else {
+            if (touchDown && g_touchLog.load(std::memory_order_relaxed)) {
+                // The game's copy of the last drag point lands with this sample, so the
+                // release line closes the pair the final drag line opened.
+                uint32_t surfaceW = 0, surfaceH = 0;
+                AuroraGetSurfaceSize(&surfaceW, &surfaceH);
+                LogTouchSample("release", 0.0f, 0.0f, surfaceW, surfaceH, pos);
+            }
             if (touchDown) {
                 // Release: pos already holds the last drag point, so the latch is just
                 // keeping it. A finger that slides off the panel stops being reported,
                 // which reads as a release at the edge — the same as lifting there.
                 visibleUntilNs = now + kLingerNs;
                 if (!InArcade()) touchPulseFrames = kTouchPulseFrames;
+                // The trace's release line: the last drag sample's numbers, kept
+                // above whether the trace was on for the drag or not.
+                if (g_touchTrace.load(std::memory_order_relaxed)) {
+                    RT_LOGF(RT_TAG_RUNTIME,
+                            "[touchtrace] up frac=(%.4f, %.4f) posPre=(%.4f, %.4f) posPost=(%.4f, %.4f) "
+                            "xscale=%d yscale=%d wide=%d\n",
+                            touchLastFrac[0], touchLastFrac[1], touchLastPre[0], touchLastPre[1],
+                            touchLastPost[0], touchLastPost[1],
+                            g_touchXScalePermille.load(std::memory_order_relaxed),
+                            g_touchYScalePermille.load(std::memory_order_relaxed),
+                            DisplaySettings::GameWidescreen() ? 1 : 0);
+                }
+                touchSampleCount = 0;
             }
             touchDown = false;
         }

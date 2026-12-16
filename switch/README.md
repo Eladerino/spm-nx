@@ -200,7 +200,8 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   the state the file select waits on when Return to Title hangs, and the state at
   the moment Return to Title is chosen (edit the `rttlog` line). Others are set from the file only: wiisuppress (the tutorial Wii Remote suppression, on by
   default), gxfutex and gxsvclate (the GX worker switches described below), and
-  padrec and padreplay (the input recorder and its replay), and the hit index and bounds cache switches described below. One more is abtoggle,
+  padrec and padreplay (the input recorder and its replay), touchlog (logs each Touch Tippi
+  drag next to the game's own pointer, for `switch/scripts/touch-fit.py`), and the hit index and bounds cache switches described below. One more is abtoggle,
   which carries parameters and is covered in its own paragraph below. One of the page's rows is a display option rather than a
   check: 30 fps cap (`fps30`), under Performance, shows gameplay frames one in two
   for a locked 30 fps while the game keeps its own pace; the title screen and the
@@ -340,6 +341,17 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   the line itself survives menu flips). Edit the `abtoggle` line in the file
   instead; it needs Performance timers on, because with no windows closing there is
   nothing to flip at.
+  The Touch Tippi calibration scales are the same shape again: `touchxscale=<n>` and
+  `touchyscale=<n>` each carry a per-mille integer (100-1500), the pre-divide the
+  touch feed applies to Tippi's pointer position on that axis to cancel the game's
+  own pointer conversion gain. They are not switches either, so they have no
+  Diagnostics row; edit the lines in the file. The compiled-in defaults are the
+  current calibration (575 for X, fitted on hardware; 525 for Y, still provisional),
+  so a file with neither line runs it as-is, and a line whose value is not a plain
+  integer in range is logged and ignored, keeping the value already held. Their
+  companion switch `touchtrace=1` does have a row: it logs a `[touchtrace]` line at
+  every touch-down, every 30th drag sample and the release, which is how the scales
+  were fitted.
   All of the page's switches start off except the GX decode thread (cpthread, on core 1)
   and the GX worker thread (gxthread), which are on unless turned off there; zcull also
   starts on. The message-string memo (`pmsmemo`) is on by default too: it makes the
