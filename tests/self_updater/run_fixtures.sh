@@ -7,6 +7,10 @@
 set -eu
 cd "$(dirname "$0")"
 ROOT=$(cd ../.. && pwd)
+# The SPM cases mirror the shipped Switch config, which cannot link here;
+# pin the two lines they mirror so the fixtures cannot drift from it.
+grep -q 'cfg.asset_match = selfupd::AssetMatch::ExactTemplate;' "$ROOT/switch/runtime/updater_horizon.cpp"
+grep -q 'cfg.asset_template = "spm-nx-{tag}.zip";' "$ROOT/switch/runtime/updater_horizon.cpp"
 WORK=$(mktemp -d /tmp/selfupd-fixtures.XXXXXX)
 echo "work dir: $WORK"
 python3 make_fixtures.py "$WORK"

@@ -945,11 +945,32 @@ void worker_apply() {
         if (!mkdirs_for_file(target)) failed = true;
         else if (mode == RuleMode::CreateOnly) {
             if (!path_exists(target.c_str()) && std::rename(staged.c_str(), target.c_str()) != 0) failed = true;
-        } else {  // Overwrite: remove-then-rename (FAT semantics)
+        } else {  // Overwrite: FAT rename never replaces, so the old file has to move first
             if (path_is_dir(target.c_str())) failed = true;  // never remove a directory
             else {
-                if (path_exists(target.c_str())) std::remove(target.c_str());
-                if (std::rename(staged.c_str(), target.c_str()) != 0) failed = true;
+                // Moved aside, not removed: if the rename in fails or the power goes in
+                // between, the old file (the NRO above all, which is applied last) is still
+                // there to put back or recover by hand, instead of nothing at all.
+                const std::string bak = target + ".bak";
+                const bool had = path_exists(target.c_str());
+                if (had) {
+                    std::remove(bak.c_str());
+                    if (std::rename(target.c_str(), bak.c_str()) != 0) failed = true;
+                }
+                if (!failed && std::rename(staged.c_str(), target.c_str()) != 0) {
+                    // Putting the old file back can fail too; if it does, the
+                    // .bak is the only copy, so say where it is instead of
+                    // failing silently with nothing at the live path.
+                    if (had && std::rename(bak.c_str(), target.c_str()) != 0)
+                        std::fprintf(stderr, "[updater] apply failed and %s could not be put back; "
+                                             "the old file is still at %s\n",
+                                     target.c_str(), bak.c_str());
+                    failed = true;
+                }
+                if (!failed && had && std::remove(bak.c_str()) != 0)
+                    std::fprintf(stderr, "[updater] applied %s but the old copy at %s "
+                                         "could not be removed\n",
+                                 target.c_str(), bak.c_str());
             }
         }
         if (failed) { publish_failed(FailReason::Io); return; }  // staging left in place
