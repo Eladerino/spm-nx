@@ -10,6 +10,7 @@ extern "C" unsigned g_spmAudit[8];
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
+#include <optional>
 
 // Helper to write GXTexObj structure to guest memory in SDK format
 // This is needed because other code may read the structure directly
@@ -493,14 +494,43 @@ static void BindTexMap(const uint8_t* objBytes, BoundTexInfo bound, uint32_t tid
         GXLoadTexObj(&copy, static_cast<GXTexMapID>(tid));
     }
 }
-static void BindHostTexObj(GXTexObj* obj, const BoundTexInfo& bound, uint32_t tid, uint32_t flags) {
-    GxWorker::DeferOrRun<&BindTexMap>(reinterpret_cast<const uint8_t*>(obj), sizeof(GXTexObj), bound, tid, flags);
+// Everything a bind needs, copied out while g_texObjMutex is held so the bind
+// itself can run after the lock is dropped. That split is load-bearing, not
+// tidiness: recording the bind can wait (a full ring drains, a pending seal
+// fires, an unrecordable call drains and runs inline), and a Threaded drain
+// wait services the guest's retraces, alarms and audio on this thread. Those
+// callbacks are guest code, and a cache op in one of them notifies a DMA-class
+// write, which marks texture objects dirty under g_texObjMutex. Binding under
+// the lock therefore deadlocked the game thread on itself whenever a ring-full
+// drain from a texture load serviced such a callback (issue 33: the worker
+// caught up and slept while the owner sat in pthread_mutex_lock). The snapshot
+// also fixes what the record copies: DeferOrRun copies the object bytes only
+// after Reserve, so a live object could be rebuilt by a callback the drain
+// serviced and the bind would carry the rebuilt texture, not the loaded one.
+struct TexBindSnapshot {
+    GXTexObj obj;
+    BoundTexInfo bound;
+    uint32_t flags = 0;
+};
+
+static TexBindSnapshot SnapshotTexBind(const GXTexObj* obj, const BoundTexInfo& bound, uint32_t flags) {
+    TexBindSnapshot snapshot{};
+    std::memcpy(&snapshot.obj, obj, sizeof(snapshot.obj));
+    snapshot.bound = bound;
+    snapshot.flags = flags;
+    return snapshot;
 }
 
-static void BindUnloadableTexturePlaceholder(uint32_t tid) {
-    if (tid >= g_boundTexMaps.size()) {
-        return;
-    }
+// Callers must not hold g_texObjMutex (see TexBindSnapshot above). Nothing here
+// reads the texture table: BindTexMap decides g_boundTexMaps at replay, and the
+// worker never took the table lock for it, so dropping the lock first removes
+// no protection the bound maps ever had.
+static void BindTexSnapshot(const TexBindSnapshot& snapshot, uint32_t tid) {
+    GxWorker::DeferOrRun<&BindTexMap>(reinterpret_cast<const uint8_t*>(&snapshot.obj), sizeof(snapshot.obj),
+                                      snapshot.bound, tid, snapshot.flags);
+}
+
+static TexBindSnapshot UnloadableTexturePlaceholder() {
     // Callers hold g_texObjMutex, so this initialization is serialized.
     static GXTexObj s_placeholder{};
     static bool s_placeholderReady = false;
@@ -511,7 +541,7 @@ static void BindUnloadableTexturePlaceholder(uint32_t tid) {
     // A zeroed binding record can never compare equal to a real load (those
     // always carry a non-zero objAddr), so the CanSkipHostLoad fast path cannot
     // mistake a later genuine bind for a no-op.
-    BindHostTexObj(&s_placeholder, BoundTexInfo{}, tid, kBindAlways);
+    return SnapshotTexBind(&s_placeholder, BoundTexInfo{}, kBindAlways);
 }
 
 // One host texture object per (image, sampler) for loads recorded into display lists; never freed
@@ -541,7 +571,14 @@ extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid) {
     static uint32_t s_metaLookupLogCount = 0;
     static uint32_t s_unknownFormatLogCount = 0;
     static uint32_t s_invalidDataLogCount = 0;
-    std::lock_guard<std::mutex> guard(g_texObjMutex);
+    std::unique_lock<std::mutex> guard(g_texObjMutex);
+    // A refused load binds the placeholder the same way a good one binds its
+    // texture: snapshot under the lock, record after dropping it.
+    const auto bindPlaceholder = [&guard, tid] {
+        const TexBindSnapshot placeholder = UnloadableTexturePlaceholder();
+        guard.unlock();
+        BindTexSnapshot(placeholder, tid);
+    };
 
     if (tid >= g_boundTexMaps.size()) {
         if (s_invalidTidLogCount < 128) {
@@ -559,7 +596,7 @@ extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid) {
             RT_LOGF(RT_TAG_GX,
                     "GXLoadTexObj rejected reason=no-metadata oa=0x%08X tid=%u\n", oa, tid);
         }
-        BindUnloadableTexturePlaceholder(tid);
+        bindPlaceholder();
         return;
     }
 
@@ -569,7 +606,7 @@ extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid) {
                     "GXLoadTexObj rejected reason=invalid-meta oa=0x%08X tid=%u data=0x%08X %ux%u\n",
                     oa, tid, meta.dataAddr, meta.width, meta.height);
         }
-        BindUnloadableTexturePlaceholder(tid);
+        bindPlaceholder();
         return;
     }
     if (!IsReasonableTextureDimensions(meta.width, meta.height)) {
@@ -578,7 +615,7 @@ extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid) {
                     "GXLoadTexObj rejected reason=bad-dimensions oa=0x%08X tid=%u %ux%u fmt=0x%X\n",
                     oa, tid, meta.width, meta.height, meta.format);
         }
-        BindUnloadableTexturePlaceholder(tid);
+        bindPlaceholder();
         return;
     }
     // One gate, two reasons: every aurora-loadable format is also a known one,
@@ -594,7 +631,7 @@ extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid) {
                     known ? "unsupported-format" : "unknown-format", oa, tid, meta.format,
                     meta.width, meta.height);
         }
-        BindUnloadableTexturePlaceholder(tid);
+        bindPlaceholder();
         return;
     }
     const float maxMipLevel = static_cast<float>(ComputeMaxMipLevel(meta.width, meta.height));
@@ -615,7 +652,7 @@ extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid) {
                     meta.mipmap ? 1u : 0u, static_cast<uint32_t>(maxLod),
                     cpu ? cpu->pc : 0u, cpu ? cpu->lr : 0u);
         }
-        BindUnloadableTexturePlaceholder(tid);
+        bindPlaceholder();
         return;
     }
     const GXTexWrapMode wrapS = SanitizeWrapMode(meta.wrapS);
@@ -658,6 +695,7 @@ extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid) {
     }
     bool tlutChanged = false;
     bool textureDataUploaded = false;
+    std::optional<TexBindSnapshot> bind;
     try {
         if (needsInit) {
             if (!obj) {
@@ -709,12 +747,12 @@ extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid) {
             // SPM builds map materials into display lists from a stack GXTexObj reused for every
             // material, so the shared host twin (keyed by that stack address) would give every recorded
             // load the same texture identity. Recorded loads get a permanent host object per image.
-            BindHostTexObj(PersistentDlTexObj(meta, wrapS, wrapT, minFilter, magFilter, maxAnisoSafe, size), newBound,
-                           tid, kBindAlways);
+            bind = SnapshotTexBind(PersistentDlTexObj(meta, wrapS, wrapT, minFilter, magFilter, maxAnisoSafe, size),
+                                   newBound, kBindAlways);
         } else {
             const uint32_t flags = (needsInit ? kBindInit : 0u) | (tlutChanged ? kBindTlutChanged : 0u) |
                                    (textureDataUploaded ? kBindUploaded : 0u);
-            BindHostTexObj(obj, newBound, tid, flags);
+            bind = SnapshotTexBind(obj, newBound, flags);
         }
     } catch (const std::exception& ex) {
         if (s_hostExceptionLogCount++ < 64) {
@@ -722,7 +760,7 @@ extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid) {
                     "GXLoadTexObj rejected reason=host-exception (%s) oa=0x%08X tid=%u fmt=0x%X %ux%u data=0x%08X\n",
                     ex.what(), oa, tid, meta.format, meta.width, meta.height, meta.dataAddr);
         }
-        BindUnloadableTexturePlaceholder(tid);
+        bindPlaceholder();
         return;
     } catch (...) {
         if (s_hostExceptionLogCount++ < 64) {
@@ -730,8 +768,16 @@ extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid) {
                     "GXLoadTexObj rejected reason=host-exception-unknown oa=0x%08X tid=%u fmt=0x%X %ux%u data=0x%08X\n",
                     oa, tid, meta.format, meta.width, meta.height, meta.dataAddr);
         }
-        BindUnloadableTexturePlaceholder(tid);
+        bindPlaceholder();
         return;
+    }
+    // The table writeback above (needsUpload cleared, interval patch queued)
+    // is already in before the lock drops, so a dirty mark from a callback the
+    // bind's drain services lands after it and stands: the next load
+    // re-uploads rather than the mark being overwritten by this call.
+    guard.unlock();
+    if (bind) {
+        BindTexSnapshot(*bind, tid);
     }
     try { uint32_t gd = Memory::Read32(kGXDataPtrAddr); if (gd) { Memory::Write32(gd + 0x5FCu, Memory::Read32(gd + 0x5FCu) | 1u); Memory::Write16(gd + 2, 0); } } catch (...) {}
 }
