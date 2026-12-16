@@ -46,6 +46,48 @@ One signpost for readers browsing the tree: `wiicompiled/README.md` is the NSMB 
 project's own readme, kept verbatim from upstream, not this game's. This page and
 `switch/README.md` are the spm-nx documentation.
 
+## Current state
+
+The current Switch release is **v0.5.5**. It adds quick hero and Pixl
+switching on the stick clicks, with a Cycle mode and a Radial ring, a
+Notebook look for Options alongside Classic, and a controls panel and
+binding table built from your live bindings with Kenney button icons. It
+also fixes the 5-4 boss freeze mechanism found on hardware (issue #33),
+the 5-2 Gap of Crag opening on the US version (issue #34), and an item
+menu memory mismatch (issue #32, still open until someone with a Chapter 7
+save confirms the symptom there), and it keeps the previous run's log so a
+crash log survives a relaunch. The release notes carry the exact evidence
+and caveats for each fix.
+
+Update to v0.5.5 manually with the whole zip, merging it over your existing
+`switch/spm-nx/` folder. The button icons changed, and the in-game updater
+never writes `UserData`, so it cannot land the new icons. Do not delete the
+folder first: your saves, settings and caches carry over.
+
+Known issues, plainly: performance in heavy 3D areas and the 5-4 boss fight
+is still much slower than the original game, and 60 fps is not claimed
+anywhere. Performance work continues. Touch Tippi calibration is still
+approximate, gyro aiming is not in yet, and single Joy-Con play is not
+supported yet. Cinematic door, pipe and flip-panel effects can still
+stretch sideways; 16:9 and 4:3 are unaffected.
+
+### Menus on hardware
+
+Real captures from a Switch, with the FPS counter off. The Classic Options
+shot is from the v0.5.5 release binary. The Notebook, controls panel and
+radial shots are from the December 15, 2026 controls test build whose menu
+work then merged into v0.5.5; they are not mockups.
+
+| Classic Options | Notebook Options |
+|---|---|
+| ![Classic Options, Game page](screenshots/switch-options-classic.jpg) | ![Notebook Options, Game page](screenshots/switch-options-notebook.jpg) |
+| ![Notebook Controls with Kenney icons and the ZL cell](screenshots/switch-controls-notebook.jpg) | ![Controls panel built from live bindings](screenshots/switch-controls-panel.jpg) |
+| ![Hero radial](screenshots/switch-radial-heroes.jpg) | ![Pixl radial](screenshots/switch-radial-pixls.jpg) |
+
+The radial icons and names are read from your own disc files at runtime, so
+no game art ships in the port. Screenshots here are shown for documentation,
+as the legal notice below says.
+
 ## Upstream PC version
 
 The folded sections below are the upstream PC project's own documentation (New Super Paper Bros by JosiahG), kept on this page for reference. The Switch port itself is covered above and in [`switch/README.md`](switch/README.md).
@@ -186,7 +228,7 @@ the result for Horizon instead of Windows.
   [josiahg2502-glitch/NewSuperPaperBros](https://github.com/josiahg2502-glitch/NewSuperPaperBros);
   this repository is the Switch port of it. The in-game Options menu is his as well, design and
   implementation: it came in with the upstream v1.0.6 merge and is the menu this port uses.
-- **Switch port (spm-nx):** Elad (Eladerino)
+- **Switch port (spm-nx):** the maintainer of this repository
 - **[WiiCompiled](https://github.com/patchzyy/Wiicompiled)** (the recompiler and runtime) by patchzyy and
   contributors, GPLv3
 - **[Aurora](https://github.com/encounter/aurora)** by Luke Street and the Aurora contributors, MIT; Dawn, SDL3 and the other components listed in
