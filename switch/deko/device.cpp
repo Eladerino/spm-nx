@@ -59,6 +59,9 @@ extern "C" void spm_reverboff_set(bool enabled);  // ax_effects.cpp, the same pa
 extern "C" void spm_godmode_set(bool enabled);    // spm_map_sweep.cpp, the same pattern
 extern "C" void spm_clock_floor_set(bool enabled);    // spm_map_sweep.cpp, the same pattern
 extern "C" void spm_axfx_native_set(bool enabled);
+// The 2D exact map cull (runtime/src/map_cull_2d.cpp), declared here the same way:
+// diag_init and diag_set forward the "mapcull2d" switch to it.
+extern "C" void spm_mapcull2d_set(bool enabled);
 // The runtime's GX setter dedup experiment (gx_vertex.cpp), declared here the same way:
 // diag_init and diag_set forward the "gxdedup" switch to it.
 extern "C" void spm_gxdedup_set(bool enabled);
@@ -166,6 +169,7 @@ constexpr DiagKey kDiagKeys[] = {
     {"zfreezelazy", &Diag::zfreezeLazy},
     {"bboxcache", &Diag::bboxCache},   {"bboxshadow", &Diag::bboxShadow},
     {"hitindex", &Diag::hitIndex},   {"hitindexshadow", &Diag::hitIndexShadow},
+    {"mapcull2d", &Diag::mapCull2d},
 };
 
 const DiagKey* find_diag_key(const char* name) {
@@ -374,7 +378,7 @@ void diag_init() {
     if (g_diag.cpThread) aurora::gx::fifo::set_decode_thread_requested(true);
     // The GX record ring takes its mode at the first frame boundary, before any guest frame ends.
     apply_gx_worker_mode();
-    char active[384] = "";
+    char active[768] = ""; // 55+ switches at name=0 each: 384 silently dropped the tail of the table
     size_t used = 0;
     for (const DiagKey& key : kDiagKeys) {
         const int n = std::snprintf(active + used, sizeof(active) - used, "%s%s=%d", used ? " " : "", key.name,
@@ -431,6 +435,9 @@ void diag_init() {
     // the start. The wrapper reads the switch on every callback, so this only sets the
     // initial state; the menu and the command channel flip it live.
     if (g_diag.axfxNative) spm_axfx_native_set(true);
+    // The 2D exact map cull, default off: hand the boot value over unconditionally,
+    // so an explicit mapcull2d=0 and an absent key land in the same off state today.
+    spm_mapcull2d_set(g_diag.mapCull2d);
     if (g_diag.reverbOff) spm_reverboff_set(true);
     if (g_diag.godMode) spm_godmode_set(true);
     // A gxdedup=1 in dk_diag.txt arms the runtime's GX setter dedup experiment from the start.
@@ -515,6 +522,7 @@ bool diag_set(const char* key, bool on) {
     else if (!std::strcmp(key, "hitindex")) spm_hitindex_set(on);
     else if (!std::strcmp(key, "hitindexshadow")) spm_hitindexshadow_set(on);
     else if (!std::strcmp(key, "axfxnative")) spm_axfx_native_set(on);
+    else if (!std::strcmp(key, "mapcull2d")) spm_mapcull2d_set(on);
     else if (!std::strcmp(key, "reverboff")) spm_reverboff_set(on);
     else if (!std::strcmp(key, "godmode")) spm_godmode_set(on);
     else if (!std::strcmp(key, "clockfloor")) spm_clock_floor_set(on);

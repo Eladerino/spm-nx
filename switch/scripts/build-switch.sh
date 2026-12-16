@@ -103,6 +103,12 @@ if [[ $audit == 0 ]]; then
     # so an unflagged boot serves from the index. See patch-hitindex.py for the
     # anchors and the design.
     python3 "$root/switch/scripts/patch-hitindex.py" "$work/wiicompiled/generated"
+    # Wrap the copied dispDraw indirect draw-callback call with the 2D exact
+    # map cull hook (SpmMapCull2dSkip in the runtime map_cull_2d.cpp). The
+    # mapcull2d diag switch defaults off, so an unflagged boot pays one
+    # relaxed atomic load per callback and runs every callback exactly as
+    # unpatched. See patch-mapcull2d.py for the anchors.
+    python3 "$root/switch/scripts/patch-mapcull2d.py" "$work/wiicompiled/generated"
 fi
 
 # Separate build folders: CMake caches SPM_SWITCH_AUDIT, so a full build in the audit's folder would
