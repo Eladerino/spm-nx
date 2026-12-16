@@ -529,7 +529,7 @@ RestoreResult RestoreSave(bool fromBoot) {
 }
 
 void Quiet(bool on) {
-    SpmMapSweep::SetInfiniteHp(on);  // enemies cannot end the sweep with a game over
+    SpmMapSweep::SetSweepInfiniteHp(on);  // enemies cannot end the sweep with a game over
 #if defined(__SWITCH__)
     spm_switch_keep_awake(on);       // nobody touches the console for the better part of an hour
 #endif

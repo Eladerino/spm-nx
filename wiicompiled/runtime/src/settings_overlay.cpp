@@ -29,6 +29,7 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "virtual_remote.h"
 #if defined(__SWITCH__)
 #include "sdl3_shim.h"  // the one declaration of the pad form query
+#include "pad_binding_migration.h"
 #endif
 
 #include <imgui.h>
@@ -919,6 +920,15 @@ void WriteGamepadBindingNames(int style, int action, std::vector<std::string> na
     const char* styleName = VirtualRemote::PadStyleName(style);
     const char* actionKey = VirtualRemote::PadActionKey(action);
     if (styleName == nullptr || actionKey == nullptr) return;
+#if defined(__SWITCH__)
+    // A fresh Switch Config.toml has no [gamepad] section, so the one-time
+    // pad binding migration finds nothing and leaves no stamp. Without one,
+    // the first binding written here would look like a pre-fix capture on
+    // the next launch and be rotated (A/B and X/Y swapped). This build only
+    // ever writes positional names, so mark the file before the first write.
+    if (RuntimeConfigFile::GamepadBinding(PadBindingMigration::kStampKey).empty())
+        RuntimeConfigFile::SetGamepadBinding(PadBindingMigration::kStampKey, PadBindingMigration::kStampPositional);
+#endif
     RuntimeConfigFile::SetGamepadBinding(std::string(styleName) + "_" + actionKey, joined);
 }
 
@@ -5086,7 +5096,14 @@ void ResetAllSettings() {
 #else
     SetResolutionScale(1.0f);
 #endif
+#if defined(__SWITCH__)
+    // 16:9 is what a fresh Switch install seeds, and Fill Window is the one
+    // value the Switch aspect row steps past, so resetting to it left a label
+    // the player could not cycle back to.
+    SetAspectMode(DisplaySettings::kAspect16x9);
+#else
     SetAspectMode(DisplaySettings::kAspectFill);
+#endif
     SetShowFps(false);
 #if defined(__SWITCH__)
     RuntimeConfigFile::Mutable().textureReplacements = true;
@@ -5123,7 +5140,11 @@ void ResetAllSettings() {
     // Controls: vibration, the keyboard table, and every gamepad style's bindings
     // (kPadStyleCount in virtual_remote.cpp: Xbox, PlayStation, Nintendo).
     g_rumbleEnabled = true;
+    PAD_HLE_SetRumbleEnabled(true);  // the live gate, as the Vibration row sets it
     RuntimeConfigFile::SetRumbleEnabled(true);
+#if defined(__SWITCH__)
+    RuntimeConfigFile::SetTouchTippi(false);  // off is the default (issue #13's row)
+#endif
     Keybinds::ResetDefaults();
     for (int style = 0; style < 3; ++style) ResetGamepadBindings(style);
 #if defined(__SWITCH__)

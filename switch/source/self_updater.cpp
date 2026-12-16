@@ -664,8 +664,17 @@ selfupd::FailReason extract_zip(const char* zipfile) {
             // match, so those zips extract instead of failing Layout.
             for (char& c : name) if (c == '\\') c = '/';
             bool is_dir = !name.empty() && name.back() == '/';
-            // (1) prefix strip
-            if (name.compare(0, prefix.size(), prefix) != 0) { fail = FailReason::Layout; break; }
+            // (1) prefix strip. A folder entry above the prefix ("switch/") is
+            // what zip -r, 7-Zip, Explorer and Python write for every folder;
+            // it carries nothing to stage, so it is passed over rather than
+            // failing the whole update. Any file outside the prefix still aborts.
+            if (name.compare(0, prefix.size(), prefix) != 0) {
+                if (is_dir && prefix.compare(0, name.size(), name) == 0) {
+                    if (unzGoToNextFile(uf) != UNZ_OK) break;
+                    continue;
+                }
+                fail = FailReason::Layout; break;
+            }
             std::string rel = name.substr(prefix.size());
             if (!rel.empty()) {
                 // (2) zip-slip defence
@@ -1023,6 +1032,16 @@ bool resume_staged() {
     size_t len = std::strlen(tag);
     while (len > 0 && (tag[len - 1] == '\n' || tag[len - 1] == '\r')) tag[--len] = '\0';
     if (len == 0) { remove_pending(); remove_tree(staging_root()); return false; }
+    // The staged build must still be newer than the one running: the player can
+    // decline an update and then install a newer (or the same) NRO by hand, and
+    // resuming the old stage would offer, and install, a downgrade. While
+    // ReadyToApply a fresh check is refused, so this is the only place to catch it.
+    if (!g_cfg.compare || g_cfg.compare(g_cfg.baked_version, tag, g_cfg.channel) != Verdict::Newer) {
+        std::fprintf(stderr, "[updater] dropped staged update %s: not newer than the running %s\n", tag,
+                     g_cfg.baked_version ? g_cfg.baked_version : "?");
+        remove_pending(); remove_tree(staging_root()); std::remove(zip_path().c_str());
+        return false;
+    }
     if (!validate_staged_nro()) { remove_pending(); remove_tree(staging_root()); return false; }
     std::vector<std::string> staged;
     collect_files(staging_root(), "", staged);

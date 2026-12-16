@@ -321,6 +321,11 @@ void MigratePreFixPadBindings() {
     for (const auto& [key, value] : result.rotatedValues) {
         RuntimeConfigFile::Mutable().gamepadBindings[key] = value;
     }
+    // Keep the stamp in memory too, so the menu's binding writer sees the file
+    // is already marked and doesn't write a second, different stamp.
+    RuntimeConfigFile::Mutable().gamepadBindings[PadBindingMigration::kStampKey] =
+        result.outcome == Outcome::kKeptNoProvenance ? PadBindingMigration::kStampUnknown
+                                                     : PadBindingMigration::kStampPositional;
     switch (result.outcome) {
     case Outcome::kRotated:
         RT_LOGF(RT_TAG_CONFIG,
@@ -683,6 +688,16 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     const uint64_t now = SDL_GetTicksNS();
     const float dt = lastNs ? std::min(0.1f, static_cast<float>(now - lastNs) / 1e9f) : 0.0f;
     lastNs = now;
+    // Touch state lives up here so the early returns below can drop it: a
+    // finger lifted while a menu owns the input must not come back as a
+    // release (and its A pulse) the moment the menu closes.
+    static bool touchDown = false;
+    static SDL_FingerID touchFinger = 0;
+    static int touchPulseFrames = 0;
+    const auto dropTouch = [] {
+        touchDown = false;
+        touchPulseFrames = 0;
+    };
     // An L3/R3 radial owns the sticks while it is up (settings_overlay.cpp):
     // the pointer neither moves nor lingers behind it, and the stick that
     // aimed the ring must centre once before it can summon Tippi again.
@@ -692,6 +707,7 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
         radialPointer.StickMayAim(true, false);
         visibleUntilNs = 0;
         mouseAiming = false;
+        dropTouch();
         return;
     }
     // Arcade minigames aim with the pointer the whole time: once the stick has brought it up it stays, where it was,
@@ -780,11 +796,14 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     // deliberate, so a release there owes no pulse (InArcade). Off unless the player turns
     // it on ([input] touch_tippi); with it off this block is skipped whole, and with no
     // finger down it changes nothing.
-    static bool touchDown = false;
-    static SDL_FingerID touchFinger = 0;
-    static int touchPulseFrames = 0;
     constexpr int kTouchPulseFrames = 3;  // ~50 ms at the game's read rate: a short tap of A
-    if (RuntimeConfigFile::TouchTippi(false)) {
+    // Options (or any other menu that blocks the game's input) reads this
+    // sample's A as its own confirm, so a release pulse there would act on
+    // the selected row, "Return to title screen" included. Touch only aims
+    // Tippi, so it sits out while the input is blocked.
+    if (!RuntimeConfigFile::TouchTippi(false) || InputBindings::InputBlocked()) {
+        dropTouch();
+    } else {
         bool fingerDown = false;
         float fingerX = 0.0f, fingerY = 0.0f;
         int deviceCount = 0;
