@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <random>
 #include <stdexcept>
@@ -28,6 +29,11 @@ extern "C" void spm_kpadnosync_set(bool enabled);
 extern "C" void spm_natnosync_set(bool enabled);
 
 extern "C" void spm_invtexq_set(bool enabled);
+// Neighbours gx_worker.cpp calls that the console build links for real.
+extern "C" uint64_t spm_vi_retrace_total() { return 12345; }
+extern "C" bool spm_gameplay_present() { return false; }
+extern "C" void spm_vi_retrace_stats(uint64_t* a, uint64_t* b, uint64_t* c) { *a = *b = *c = 0; }
+extern "C" void AuroraGxSetSink(bool) {}
 
 namespace {
 
@@ -526,11 +532,126 @@ void TestThreadedStress(uint32_t seed) {
     Check(same, "threaded stress: every record replayed once, in order, with the bytes it saw");
 }
 
+// ---- Issue 33: a texture bind must not record under the texture table lock -------------------
+//
+// gx_texture.cpp cannot link into this host test (Aurora, guest memory, the HLE
+// table), so this models its exact sequence against the real ring, the real
+// Threaded drain wait and the real wait service: a table under a non-recursive
+// mutex, a load that writes its entry back (needsUpload cleared), snapshots the
+// object bytes, drops the lock, and only then records the bind. The ring is
+// filled behind a blocked worker so the bind's own Reserve is the record that
+// drains in full, and the wait service the drain runs is the callback from the
+// freeze: guest code whose cache op marks the texture dirty under the same
+// mutex (and rebuilds the live object, the other thing a callback may do).
+// Recording under the lock hangs this test in the service's lock, exactly as
+// the console froze; copying the live object after Reserve replays the rebuilt
+// bytes; writing the entry back after the bind would clear the dirty mark.
+
+std::mutex g_texTableMutex;
+struct TexTableEntry {
+    uint8_t obj[64];
+    bool needsUpload = true;
+};
+TexTableEntry g_texEntry;
+std::atomic<bool> g_texBlockerEntered{false};
+std::atomic<bool> g_texBlockerRelease{false};
+std::atomic<int> g_texServiceCalls{0};
+
+void TexBlocker(uint32_t) {
+    g_texBlockerEntered = true;
+    while (!g_texBlockerRelease.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+void TexFiller(void*) {}
+
+// The guest timing service a drain wait runs: a cache op in an audio callback,
+// marking the texture dirty under the table lock, then a rebuild of the live
+// object. Releases the worker so the drain can finish once it has run.
+void TexDirtyService() {
+    if (g_texServiceCalls.fetch_add(1) == 0) {
+        std::lock_guard<std::mutex> guard(g_texTableMutex);
+        g_texEntry.needsUpload = true;
+        std::memset(g_texEntry.obj, 0xB2, sizeof(g_texEntry.obj));
+    }
+    g_texBlockerRelease = true;
+}
+
+void TexBindFrom(const uint8_t* bytes, uint32_t tid) {
+    bool snapshot = true;
+    for (size_t i = 0; i < sizeof(g_texEntry.obj); ++i) {
+        snapshot = snapshot && bytes[i] == 0xA1;
+    }
+    g_log.push_back("bind " + std::to_string(tid) + (snapshot ? " snapshot" : " rebuilt"));
+}
+
+void TestThreadedTexBindReentrantDirty() {
+    SetMode(GxWorker::Mode::Threaded);
+    GxWorker::Drain();
+    g_log.clear();
+    {
+        std::lock_guard<std::mutex> guard(g_texTableMutex);
+        std::memset(g_texEntry.obj, 0xA1, sizeof(g_texEntry.obj));
+        g_texEntry.needsUpload = true;
+    }
+    g_texBlockerEntered = false;
+    g_texBlockerRelease = false;
+    g_texServiceCalls = 0;
+    GxWorker::RecordCall<&TexBlocker>(1u);
+    GxWorker::PublishNow();
+    while (!g_texBlockerEntered.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    // About 2 MiB of ring behind the blocked worker: 500 records of 4 KiB
+    // leave less room than the bind record below needs, whichever offset the
+    // ring was at (a wrap pad is under one filler), and no filler drains.
+    for (int i = 0; i < 500; ++i) {
+        void* payload = GxWorker::Reserve(&TexFiller, 4080, 16);
+        Check(payload != nullptr, "tex bind: a filler record was refused");
+        if (payload == nullptr) {
+            break;
+        }
+        GxWorker::Commit();
+    }
+    GxWorker::SetWaitService(&TexDirtyService);
+    // The load, as gx_texture.cpp has it: writeback and snapshot under the
+    // lock, record after dropping it. The snapshot buffer is the object bytes
+    // plus padding the real record does not need, only so this bind is
+    // certainly the record that finds the ring full.
+    static uint8_t snapshot[64 * 1024];
+    {
+        std::lock_guard<std::mutex> guard(g_texTableMutex);
+        g_texEntry.needsUpload = false;
+        std::memcpy(snapshot, g_texEntry.obj, sizeof(g_texEntry.obj));
+    }
+    {
+        GxWorker::SelfDeferScope armed;
+        GxWorker::DeferOrRun<&TexBindFrom>(snapshot, sizeof(snapshot), 3u);
+    }
+    GxWorker::Drain();
+    GxWorker::SetWaitService(nullptr);
+    Check(g_texServiceCalls.load() > 0, "tex bind: the ring-full drain serviced the callback");
+    Check(Same({"bind 3 snapshot"}), "tex bind: the bind replayed the loaded object, not the rebuilt one");
+    std::lock_guard<std::mutex> guard(g_texTableMutex);
+    Check(g_texEntry.needsUpload, "tex bind: the dirty mark from the drain callback stands");
+}
+
 } // namespace
 
 bool GxWorkerRecordingBlocked() noexcept { return g_blocked; }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "texbind") {
+        TestThreadedTexBindReentrantDirty();
+        SetMode(GxWorker::Mode::Off);
+        if (g_failures != 0) {
+            std::fprintf(stderr, "%d failures\n", g_failures);
+            return 1;
+        }
+        std::printf("gx_worker_tests texbind: all passed\n");
+        return 0;
+    }
     TestOffRecordsNothing();
     TestDeferredOrder();
     TestImmediateRunsAtOnce();
@@ -551,6 +672,7 @@ int main() {
     TestThreadedRingFull();
     TestThreadedExtendLast();
     TestThreadedWaitServices();
+    TestThreadedTexBindReentrantDirty();
     TestThreadedRunsOnWorker();
     for (uint32_t seed = 1; seed <= 8; ++seed) {
         TestThreadedStress(seed);
