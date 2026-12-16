@@ -27,6 +27,15 @@ struct Row {
     std::string help;
     bool heading = false;
     bool cells = false;
+    std::string value3;  // only where a third input exists
+    int cellCount = 2;
+    // A binding cell's live input token and the note that must survive its
+    // icon (a conflict, hand-edited extras), plus the pad style. The value
+    // strings stay the whole text for a token with no art, not set and a
+    // capture. An empty token is never an icon.
+    std::string cellTokens[3];
+    std::string cellNotes[3];
+    int cellStyle = 2;
 };
 
 struct Pen {
@@ -41,6 +50,13 @@ struct Pen {
                        uint32_t outlineRgba)>
         text;
     std::function<float(const std::string& s, float size)> measure;  // width in layout units
+    // The caller's button icons, as callbacks so no texture type or icon
+    // cache lives in this header. iconWidth is the ink chip's width in
+    // layout units at a chip height, or 0 when the token has no art (the
+    // cell keeps its text); icon draws the chip with its left edge at x,
+    // vertically centred on y. Either may be empty: text everywhere.
+    std::function<float(const std::string& token, int style, float height)> iconWidth;
+    std::function<bool(const std::string& token, int style, float x, float y, float height)> icon;
 };
 
 struct State {

@@ -285,8 +285,18 @@ else
             for f in controller.png panel.txt buttons.txt tex1_464x288_36a6f13147d63352_14.png \
                      tex1_96x40_61b1a30a17d36df5_5.png \
                      ui/move.png ui/flip.png ui/jump.png ui/pixl.png ui/tippi.png ui/stylish.png \
-                     ui/buttons/a.png ui/buttons/b.png ui/buttons/x.png ui/buttons/y.png ui/buttons/rightshoulder.png \
-                     ui/buttons/righttrigger.png ui/buttons/leftstick.png ui/buttons/rightstick.png \
+                     ui/buttons/a.png ui/buttons/b.png ui/buttons/x.png ui/buttons/y.png \
+                     ui/buttons/leftshoulder.png ui/buttons/rightshoulder.png \
+                     ui/buttons/lefttrigger.png ui/buttons/righttrigger.png \
+                     ui/buttons/back.png ui/buttons/start.png ui/buttons/guide.png \
+                     ui/buttons/dpad.png ui/buttons/dpup.png ui/buttons/dpdown.png \
+                     ui/buttons/dpleft.png ui/buttons/dpright.png \
+                     ui/buttons/leftstick.png ui/buttons/rightstick.png \
+                     ui/buttons/leftstick_press.png ui/buttons/rightstick_press.png \
+                     ui/buttons/leftstick_up.png ui/buttons/leftstick_down.png \
+                     ui/buttons/leftstick_left.png ui/buttons/leftstick_right.png \
+                     ui/buttons/rightstick_up.png ui/buttons/rightstick_down.png \
+                     ui/buttons/rightstick_left.png ui/buttons/rightstick_right.png \
                      marker1/tex1_256x64_ddc0097f76e8016b_14.png \
                      marker1/tex1_256x64_a2fd9566973811d6_14.png \
                      marker1/tex1_64x32_3b9919c664469aa9_14.png \

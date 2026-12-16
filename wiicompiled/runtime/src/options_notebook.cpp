@@ -192,14 +192,43 @@ void Draw(const Pen& pen, const State& st, const std::vector<Row>& rows) {
         if (row.cells) {
             // The gamepad binding table: the action's name and one paper tag per slot, the
             // focused slot ringed in red like the Classic card's.
-            p.Text(row.label, -hw + 66, y, p.Fit(row.label, 16.0f, 180.0f), kInk, 0);
-            const float centres[2] = {-5.0f, 169.0f};
-            const std::string* cells[2] = {&row.value, &row.value2};
-            for (int c = 0; c < 2; ++c) {
+            // A third tag only where a third input exists (ZL at the
+            // defaults); not set is a dashed, unfilled tag. A live input
+            // is its Kenney icon on an ink chip where the caller has art
+            // for it, its text label where it does not. Same content and
+            // columns as the Classic card.
+            const bool three = row.cellCount > 2;
+            p.Text(row.label, -hw + 66, y, p.Fit(row.label, 16.0f, three ? 150.0f : 180.0f), kInk, 0);
+            const float centres[3] = {three ? -40.0f : -5.0f, three ? 90.0f : 169.0f, 220.0f};
+            const float cellW = three ? 124.0f : 160.0f;
+            const std::string* cells[3] = {&row.value, &row.value2, &row.value3};
+            for (int c = 0; c < row.cellCount; ++c) {
                 const bool focus = sel && c == st.gamepadCol;
-                p.Box(centres[c] - 80, y + 12, centres[c] + 80, y - 12, focus ? 0xFFFAE4FFu : 0xFAF0D2FFu, 6.0f,
-                      focus ? 3.0f : 2.5f, focus ? kRed : kInk);
-                p.Text(*cells[c], centres[c], y, p.Fit(*cells[c], 15.0f, 148.0f), kInk, 1);
+                const bool unset = *cells[c] == "not set";
+                if (!unset || focus)
+                    p.Box(centres[c] - cellW / 2, y + 12, centres[c] + cellW / 2, y - 12,
+                          focus ? 0xFFFAE4FFu : 0xFAF0D2FFu, 6.0f, focus ? 3.0f : 2.5f, focus ? kRed : kInk);
+                else
+                    for (float dx = -cellW / 2; dx < cellW / 2; dx += 12.0f) {
+                        p.Line(centres[c] + dx, y + 12, centres[c] + std::min(dx + 7.0f, cellW / 2), y + 12, 0x6E6152FFu, 1.5f);
+                        p.Line(centres[c] + dx, y - 12, centres[c] + std::min(dx + 7.0f, cellW / 2), y - 12, 0x6E6152FFu, 1.5f);
+                    }
+                const float iconW = unset || !pen.iconWidth || !pen.icon
+                                        ? 0.0f
+                                        : pen.iconWidth(row.cellTokens[c], row.cellStyle, 22.0f);
+                if (iconW > 0.0f) {
+                    // The icon and its note as one centred group: a conflict
+                    // or hand-edited extras are never dropped with the label.
+                    const std::string& note = row.cellNotes[c];
+                    const float noteSize = note.empty() ? 12.0f : p.Fit(note, 12.0f, cellW - 10.0f - iconW - 6.0f);
+                    const float noteW = note.empty() ? 0.0f : pen.measure(note, noteSize);
+                    const float groupW = iconW + (note.empty() ? 0.0f : 6.0f + noteW);
+                    const float x = centres[c] - groupW / 2;
+                    pen.icon(row.cellTokens[c], row.cellStyle, x, y, 22.0f);
+                    if (!note.empty()) p.Text(note, x + iconW + 6.0f, y, noteSize, kInk, 0);
+                } else {
+                    p.Text(*cells[c], centres[c], y, p.Fit(*cells[c], 15.0f, cellW - 10.0f), unset ? 0x6E6152FFu : kInk, 1);
+                }
             }
             continue;
         }
