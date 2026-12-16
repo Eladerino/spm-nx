@@ -59,7 +59,7 @@ struct Tex : Object {
     WGPUTextureFormat wformat = WGPUTextureFormat_Undefined;
     FormatInfo fmt;
     uint32_t width = 1, height = 1, layers = 1, mips = 1;
-    bool is3d = false, valid = false;
+    bool is3d = false, valid = false, hwCompressed = false;  // gpu_fresh.h v1 EFB only
     DkImage image{};
     ImageAlloc mem;
     std::string label;
@@ -214,6 +214,11 @@ struct MapWaitStats {
     uint64_t count = 0, totalNs = 0, maxNs = 0;
 };
 MapWaitStats map_wait_stats_take();
+// The same waits on the perftimer window's clock (the [g60stage] line): the
+// pacing line above takes its own counters every 600 presents, and the
+// staging map that can actually block is end_batch's next-slot MapAsync,
+// which Aurora's [frametime] mapwait does not time.
+MapWaitStats map_wait_window_take();
 
 std::string to_string(WGPUStringView s);
 // log a message the first `limit` times its call site is reached

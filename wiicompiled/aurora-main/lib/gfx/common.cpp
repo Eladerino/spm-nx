@@ -36,6 +36,12 @@
 
 #include "tracy/Tracy.hpp"
 
+#if defined(__SWITCH__)
+#include "gpu60_stage.h"
+extern "C" bool aurora_nosnapcopy_enabled();
+extern "C" void aurora_nosnapcopy_note(int decision, uint64_t pixels);
+#endif
+
 namespace aurora::gfx {
 static Module Log("aurora::gfx");
 
@@ -453,7 +459,9 @@ uint64_t s_printedPipelineCreates = 0;
 // functions, called in registration order. Registering the same function twice is a
 // no-op; registering null clears them all (the documented meaning of "Null removes it"
 // in GXAurora.h, from when there was only ever one).
-constexpr size_t kMaxStageWindowHooks = 4;
+// 8, not 4: native-override + abtoggle + gpu60 + gpupass can fill four, and a
+// fifth consumer would be dropped silently (proven gpupass tree did the same).
+constexpr size_t kMaxStageWindowHooks = 8;
 std::array<std::atomic<void (*)(uint64_t, uint64_t)>, kMaxStageWindowHooks> g_stageWindowHooks{};
 std::atomic<size_t> g_stageWindowHookCount{0};
 
@@ -1038,6 +1046,36 @@ void resolve_pass(TextureHandle texture, ClipRect rect, bool clearColor, bool cl
   if (prevPass.snapshotColorResolveSource) {
     prevPass.resolveSnapshotRect = calculate_resolve_snapshot_rect(
         prevPass.targetSize, sourceRect, samplingPlan, prevPass.resolveCopyFilterActive);
+#if defined(__SWITCH__)
+    // nosnapcopy (default off; gpu60_stage.h): the snapshot exists so a
+    // clearing resolve can sample a copy of the EFB, but in one encoder
+    // nothing writes the EFB between the pass End barrier and the
+    // conversion/blit -- the clear is the next pass's -- and the no-clear
+    // path already samples the EFB directly. v1 takes that path only for
+    // the measured shape (full-target rectangle, single-sampled, onscreen,
+    // distinct target); the uniform below then keeps its non-snapshot
+    // rect and dims, and every other shape keeps the snapshot, counted.
+    {
+      const auto& snapRect = prevPass.resolveSnapshotRect;
+      const swdk::gpu60stage::Nosnap decision = swdk::gpu60stage::nosnap_decide(
+          {aurora_nosnapcopy_enabled(), g_inOffscreen.load(std::memory_order_relaxed),
+           prevPass.resolveTarget && prevPass.copySourceTexture &&
+               prevPass.resolveTarget->texture.Get() == prevPass.copySourceTexture.Get(),
+           snapRect.x == 0 && snapRect.y == 0 &&
+               snapRect.width == static_cast<int32_t>(prevPass.targetSize.width) &&
+               snapRect.height == static_cast<int32_t>(prevPass.targetSize.height),
+           prevPass.resolveTarget != nullptr, prevPass.copySourceTexture.Get() != nullptr,
+           prevPass.msaaSamples});
+      aurora_nosnapcopy_note(static_cast<int>(decision),
+                             uint64_t(snapRect.width > 0 ? snapRect.width : 0) *
+                                 uint64_t(snapRect.height > 0 ? snapRect.height : 0));
+      if (decision == swdk::gpu60stage::Nosnap::kSkip) {
+        prevPass.snapshotColorResolveSource = false;
+      }
+    }
+#endif
+  }
+  if (prevPass.snapshotColorResolveSource) {
     prevPass.resolveSourceSnapshot = acquire_resolve_source_snapshot(
         static_cast<uint32_t>(prevPass.resolveSnapshotRect.width),
         static_cast<uint32_t>(prevPass.resolveSnapshotRect.height));
@@ -1869,6 +1907,7 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
                               ? tex_copy_conv::SampleFilter::Linear
                               : tex_copy_conv::SampleFilter::Nearest,
           .forceOpaqueAlpha = passInfo.resolveForceOpaqueAlpha,
+          .copyFilterActive = passInfo.resolveCopyFilterActive,
           .viewportWidth = passInfo.resolveViewportWidth,
           .viewportHeight = passInfo.resolveViewportHeight,
       };

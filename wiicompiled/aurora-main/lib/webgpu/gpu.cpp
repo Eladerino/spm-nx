@@ -288,7 +288,7 @@ wgpu::TextureFormat best_surface_format() {
 
 } // namespace
 
-TextureWithSampler create_render_texture(uint32_t width, uint32_t height, bool multisampled) {
+TextureWithSampler create_render_texture(uint32_t width, uint32_t height, bool multisampled, const char* label) {
   const auto renderTargetSize = clamp_render_target_size(width, height);
   const wgpu::Extent3D size{
       .width = renderTargetSize.width,
@@ -304,7 +304,7 @@ TextureWithSampler create_render_texture(uint32_t width, uint32_t height, bool m
     Log.fatal("Invalid render texture size! {}x{}, multisampled {}, format {}", width, height, static_cast<uint32_t>(format), multisampled);
   }
   const wgpu::TextureDescriptor textureDescriptor{
-      .label = "Render texture",
+      .label = label,
       .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopySrc |
                wgpu::TextureUsage::CopyDst,
       .dimension = wgpu::TextureDimension::e2D,
@@ -1219,7 +1219,7 @@ void resize_swapchain(uint32_t width, uint32_t height, uint32_t native_width, ui
     // offscreen targets are not swapchain images, so reallocating them would only stall the frame.
     return;
   }
-  g_frameBuffer = create_render_texture(render_width, render_height, true);
+  g_frameBuffer = create_render_texture(render_width, render_height, true, "EFB color");
   g_frameBufferResolved = create_render_texture(render_width, render_height, false);
   g_depthBuffer = create_depth_texture(render_width, render_height);
   g_CopyBindGroup = create_copy_bind_group(present_source());

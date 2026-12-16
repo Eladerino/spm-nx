@@ -68,6 +68,75 @@ bool wait_serial(uint64_t serial);
 // Under queue_mutex(): keeps `obj` alive until the GPU has finished the recording serial.
 void keep_until_done(std::shared_ptr<void> obj);
 void keep_until_done(std::vector<std::shared_ptr<void>>&& objs);
+// wgpu_encode.cpp: the gpu60 exact-state engagement and [g60stage] lines,
+// printed and reset at each perftimer window.
+void gpu60_window_hook(uint64_t firstFrame, uint64_t lastFrame);
+// Fresh GPU batch counters (gpu_fresh.h), printed on the [gf15] window line.
+// Creation counts are cumulative witnesses, the rest reset per window.
+struct Gf15Counts {
+    std::atomic<uint64_t> rtColorCreated{0}, rtDepthCreated{0}, rtColorPx{0}, rtDepthPx{0};
+    std::atomic<uint64_t> copyColorSrc{0}, copyColorDst{0}, copyDepthRefused{0}, blitColorSrc{0};
+    std::atomic<uint64_t> dynVpOps{0}, dynVpSkipped{0}, dynScOps{0}, dynScSkipped{0};
+    std::atomic<uint64_t> dynBlendOps{0}, dynBlendSkipped{0}, dynStencilOps{0}, dynStencilSkipped{0};
+};
+extern Gf15Counts g_gf15;
+
+// ---- gpupass (memory.cpp core, wgpu_encode.cpp sites): per-list / per-pass GPU stamps and the
+// barrier census. Measurement only, dk_diag key "gpupass" (Diag::gpuPass). While on, every list
+// R.cmd records gets a record: a ListStart stamp as its first command (flush() records it for the
+// next serial), a ListEnd stamp just before its fence, and in between the stamps the encoder plants
+// (pass begin/end, copy-run begin/end, the present's image wait and blit). Each stamp is a
+// dkCmdBufReportCounter(DkCounter_Timestamp) into a 16-byte report whose GPU timestamp sits at +8
+// (the payload word at +0 is never read: the gpusplit readback lesson). Records drain on the queue
+// thread in flush() once their serial completes; each perftimer window prints [gpupass] lines
+// (memory.cpp gpupass_window_hook). The barrier census (wgpu_encode.cpp) tracks the resources each
+// segment between two drains reads and writes and classifies every drain barrier by whether the
+// work after it touches what the work before it wrote. Barriers are never changed.
+namespace gp {
+enum Kind : uint8_t {
+    ListStart, ListEnd, PassBegin, PassEnd, CopyBegin, CopyEnd,
+    PresentWait0, PresentWait1, PresentBlit0, PresentBlit1,
+};
+enum Bar : uint8_t {
+    BarPassEnd,      // render pass end: Fragments + image invalidate
+    BarCopyIn,       // first copy of a run: Full + image invalidate
+    BarCopyOut,      // first work after a copy run: Full + image|shader invalidate
+    BarPresentTail,  // the same Full, but the open run is the present's blit (+ any uploads after it)
+    BarPresent,      // the present's own Full before the blit
+    BarPresentClear, // the present's magenta / letterbox clear: Fragments
+    BarCompute,      // compute pass end: Full
+    BarCount
+};
+enum Cop : uint8_t { CopWriteBuf, CopWriteTex, CopB2B, CopB2T, CopT2B, CopT2T, CopResolve, CopCount };
+constexpr uint32_t kMaxStamps = 128, kMaxPasses = 24;
+struct PassInfo {
+    uint32_t draws = 0, pipes = 0, binds = 0, w = 0, h = 0, colors = 0, depth = 0;
+    uint32_t sampled = 0, edgesAny = 0, edgesAdj = 0;  // distinct sampled textures; pass-written ones
+};
+struct Rec {
+    uint64_t serial = 0, cpuSubmitNs = 0, fenceWaitNs = 0;
+    bool scissorNull = false, magenta = false, overflow = false, hasStart = false, present = false;
+    uint32_t n = 0;
+    uint8_t kind[kMaxStamps] = {}, ord[kMaxStamps] = {};
+    uint32_t nPasses = 0;
+    PassInfo pass[kMaxPasses];
+    uint32_t bars[BarCount] = {}, copies[CopCount] = {}, copyRuns = 0, qwFast = 0, qwUpload = 0;
+    // census per barrier kind: needed (read-after-write), needed (write-after-write / write-after-read
+    // only), unneeded, back-to-back (no work since the previous drain), list edge (next or previous
+    // work outside this list)
+    uint32_t cenRaw[BarCount] = {}, cenOther[BarCount] = {}, cenNone[BarCount] = {}, cenB2B[BarCount] = {},
+             cenEdge[BarCount] = {};
+    uint32_t edgesAny = 0, edgesAdj = 0;  // pass-to-pass sampling edges (any distance / adjacent segment)
+};
+bool on();  // one relaxed load of g_diag.gpuPass
+// Under queue_mutex(): the record of the list being recorded; nullptr while off or when the ring
+// is full (counted as a drop).
+Rec* rec();
+void stamp(Kind k, uint8_t ord = 0);  // under queue_mutex(), no-op while off
+}  // namespace gp
+// wgpu_encode.cpp: the census state follows the list (flush() calls these while gpupass is on)
+void gp_census_list_start();
+void gp_census_list_end(gp::Rec* r);
 
 // ---- memory (memory.cpp) -----------------------------------------------------------------------------
 constexpr uint32_t kCodeSize = 32u << 20;  // shader code (DKSH), bump allocated, never freed
@@ -229,6 +298,29 @@ struct Diag {
     std::atomic<bool> bboxCache = false;  // the hitGetMapEntryBbox aggregate-result cache (bbox design v2): while on, the runtime's helper (bbox_cache.cpp, forwarded through spm_bboxcache_set) may answer the game's map-entry bbox reductions (guest 0x80070298, patched into its translated body at build time by patch-bboxcache.py) from a memoised six-float result keyed by a global writer-bumped generation instead of running the walk; every uncertainty declines to the original walk. With perftimer on, a [bboxcache] line each window counts calls, hits, recomputes, declines, writer bumps and shadow results. Takes effect at once. No menu row
     std::atomic<bool> hitIndex = true;   // the hitNameToPtr persistent index (spm-hit-index design (b)), on by default since v0.4.0 (adopted after the Nov 10 proof: 471,878 shadow comparisons with no wrong answers and an enforcing A/B with no regression; hitindex=0 in dk_diag.txt turns it off): while on, the runtime's helper (hit_index.cpp, forwarded through spm_hitindex_set) may answer the game's name lookups (guest 0x8006F808, patched into its translated body at build time by patch-hitindex.py) from a content-keyed index stamped with a global writer-bumped generation instead of running the scan; a miss is answered 0 with no fallback scan, and every uncertainty declines to the original scan. With perftimer on, a [hitindex] line each window counts calls, hits, misses, declines, rebuilds, writer bumps and shadow results. Takes effect at once. No menu row
     std::atomic<bool> hitIndexShadow = false; // the hit index's shadow proof mode: while on, the helper computes each lookup's would-be answer, the scan always runs, and the body's return block compares the two exactly, counting comparisons and mismatches on the [hitindex] line. Answers nothing. Wins over hitindex when both are on. Forwarded through spm_hitindexshadow_set. Takes effect at once. No menu row
+    // gpu60 clean candidate (2026-12-12 audit; flown 2026-12-13, instruments
+    // and the decode-side item left behind): the six exact deko state items
+    // plus the two copy-pool toggles, all default off, no menu rows. Effective
+    // state item = the gpu60state group OR its individual key (gpu60_state.h);
+    // bisect is group=0 plus one individual. Deko items are snapshotted per
+    // render pass. No default changes without an anchor flight of this binary.
+    std::atomic<bool> gpu60State = false;   // group: all six items below (mask 0x5f)
+    std::atomic<bool> dkBindDedup = false;  // 24 per-slot UBO/SSBO/texture bind dedup
+    std::atomic<bool> dkIbKeep = false;     // 26 keep the index buffer on a pipeline change
+    std::atomic<bool> dkEmptyVb = false;    // 27 skip proven-empty vertex state / restart-off
+    std::atomic<bool> gxBlendOff = false;   // 28 Add One/Zero blend actually off (unorm only)
+    std::atomic<bool> gxDepthOff = false;   // 29 Always + no-write + no-stencil depth test off
+    std::atomic<bool> dkPipeDedup = false;  // 25 pipeline component dedup
+    std::atomic<bool> dkDirectStage = false;  // dkdirectstage: the four staging-to-shared buffer copies (0.180-0.862 GPU ms/f measured) become a deko-side address remap in Replay::copy (wgpu_encode.cpp); barriers kept, the staging slot is serial-stamped on every submit that binds it (bind groups do not stamp buffer serials), anything but the exact end_batch copy shape falls back to the real copy, and it stands down entirely while frame interpolation is active. [g60stage] window line
+    std::atomic<bool> noSnapCopy = false;  // nosnapcopy: a full-target, single-sampled, onscreen clearing resolve samples the EFB directly instead of copying it to the snapshot texture first (~0.70 GPU ms/f; the direct path is the existing no-clear path), forwarded to Aurora through aurora_nosnapcopy_set. Cropped/MSAA/offscreen/same-texture resolves keep the snapshot. [g60stage] window line
+    // Fresh GPU batch (gpu_fresh.h), all default off, boot-time dk_diag keys
+    // except dkdynstate (snapshotted per render pass). No menu rows.
+    std::atomic<bool> dkRtComp = false;     // EFB colour hardware compression
+    std::atomic<bool> dkDepthComp = false;  // EFB depth hardware compression, copy engine refused
+    std::atomic<bool> dkDynState = false;   // residual viewport/scissor/blend-const/stencil dedup
+    std::atomic<bool> copyConvSpec = false; // no-filter copy-conversion blit variant
+    std::atomic<bool> gpuPass = false;   // the per-pass GPU stamp instrument and barrier census (gpupass, dk.h namespace gp): while on, every command list gets GPU timestamps at its start and end, at each render pass begin and end, around each copy run and at the present's image wait and blit, plus a CPU timestamp of its submit; the encoder classifies every drain barrier by whether the work after it touches what the work before it wrote, and counts pass-to-pass sampling edges. Each perftimer window prints [gpupass] lines (memory.cpp). Measurement only: barriers and submits are unchanged; while off, each pass, copy and flush pays one relaxed load. Takes effect at once. No menu row
+    std::atomic<bool> scissorNull = false; // the fragment-work null arm (pairs with gpupass): while on, every render pass the encoder replays for Aurora (not the present's blit or CRT pass) runs with a 1x1 scissor, clears included, so rasterized pixels drop to almost none while draws, state, vertex work and barriers stay identical. The picture is garbage while it is on. Measurement only, never a setting: abtoggle=scissornull alternates it per perftimer window. Takes effect at the next pass. No menu row
     std::atomic<bool> bboxShadow = false; // the bbox cache's shadow proof mode: while on, the helper stashes each servable call's would-be served bits, the walk always runs, and the body's return block compares the two bit-exact, counting comparisons and mismatches on the [bboxcache] line. Answers nothing. Wins over bboxcache when both are on. Forwarded through spm_bboxshadow_set. Takes effect at once. No menu row
     std::atomic<bool> sealDefer = true; // the deferred present seal (adopted for v0.5.0 after the Nov 14-15, 2026 hardware windows: priced +4.82/+3.68 ms per frame of period in he1_05/he2_03 3D on the instrument build, reproduced +5.16/+3.94 in the sealtrace window, hands-on feel and audio passed): while on, an eligible XFB present stores its seal (the copy-latch wait, AuroraGxSync and the draw-dump counters, the present schedule, aurora_end_frame, the next frame's pre-warm) as pending instead of waiting at the present, and the game thread runs it later at a fire point, ready-in-idle once replay has passed the frame's copy or on need before the next frame's GX work (gx_worker.h, vi.cpp); sealdefer=0 in dk_diag.txt seals at the present, exactly as before. Forwarded through spm_sealdefer_set. Takes effect at the next present. No menu row
     std::atomic<bool> zfreezeLazy = true; // the zfreeze lazy materialization (adopted for v0.5.0 after the Nov 15, 2026 windows: the counter build read the coplanar reference plane zero times in the priced 3D scenes, a 100% dead share against the 70% build bar; the host differential and the hardware witness passed with 0 mismatches across 13,675,440 checks, and with sealdefer on the decode saving cashed as frame period): while on, update_zfreeze_reference records each zfreeze-off draw's resolved plane inputs on a pending ring instead of transforming them, and the plane is computed only where it is read (the frozen-draw pipeline config and uniform bake, the vcache digest and end capture); zfreezelazy=0 in dk_diag.txt restores the eager per-draw transform. Forwarded through aurora_zfl_set_lazy. Takes effect at once. No menu row

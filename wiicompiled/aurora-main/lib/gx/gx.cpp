@@ -55,6 +55,35 @@ static GXState make_default_gx_state() {
 }
 
 GXState g_gxState = make_default_gx_state();
+// nosnapcopy (gpu60_stage.h gate in gfx/common.cpp resolve_pass): the toggle
+// and its per-window counters. Decisions are gpu60stage::Nosnap values;
+// 0 (toggle off) is never noted.
+namespace {
+std::atomic<bool> g_noSnapCopy{false};
+std::atomic<uint64_t> g_noSnapCounts[7]{};
+std::atomic<uint64_t> g_noSnapPixels{0};
+} // namespace
+extern "C" void aurora_nosnapcopy_set(bool on) { g_noSnapCopy.store(on, std::memory_order_relaxed); }
+extern "C" bool aurora_nosnapcopy_enabled() { return g_noSnapCopy.load(std::memory_order_relaxed); }
+extern "C" void aurora_nosnapcopy_note(int decision, uint64_t pixels) {
+  if (decision <= 0 || decision >= 7) return;
+  g_noSnapCounts[decision].fetch_add(1, std::memory_order_relaxed);
+  if (decision == 1) g_noSnapPixels.fetch_add(pixels, std::memory_order_relaxed);
+}
+extern "C" void aurora_nosnapcopy_print_and_reset(uint64_t firstFrame, uint64_t lastFrame) {
+  uint64_t ns[7];
+  uint64_t nsTotal = 0;
+  for (int i = 0; i < 7; i++) { ns[i] = g_noSnapCounts[i].exchange(0, std::memory_order_relaxed); nsTotal += ns[i]; }
+  const uint64_t nsPx = g_noSnapPixels.exchange(0, std::memory_order_relaxed);
+  if (!nsTotal) return;
+  std::fprintf(stderr,
+               "[g60stage]   nosnapcopy frames %llu-%llu: snapshots skipped %llu (%llu px) kept "
+               "msaa %llu offscreen %llu same-texture %llu cropped %llu missing %llu\n",
+               (unsigned long long)firstFrame, (unsigned long long)lastFrame,
+               (unsigned long long)ns[1], (unsigned long long)nsPx, (unsigned long long)ns[2],
+               (unsigned long long)ns[3], (unsigned long long)ns[4], (unsigned long long)ns[5],
+               (unsigned long long)ns[6]);
+}
 
 static wgpu::Sampler sEmptySampler;
 static wgpu::Texture sEmptyTexture;

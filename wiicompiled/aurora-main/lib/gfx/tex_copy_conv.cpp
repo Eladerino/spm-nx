@@ -1,4 +1,9 @@
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
+#if defined(__SWITCH__)
+#include "gpu_fresh.h"
+#endif
 #include "tex_copy_conv.hpp"
 #include "tex_copy_format_contract.hpp"
 
@@ -375,6 +380,9 @@ static wgpu::Sampler g_nearestSampler;
 static wgpu::Sampler g_linearSampler;
 static absl::flat_hash_map<GXTexFmt, wgpu::RenderPipeline> g_pipelines;
 static absl::flat_hash_map<wgpu::TextureFormat, wgpu::RenderPipeline> g_blitPipelines;
+static absl::flat_hash_map<wgpu::TextureFormat, wgpu::RenderPipeline> g_blitNoFilterPipelines;
+static std::atomic<bool> g_copyConvSpec{false};
+static std::atomic<uint64_t> g_blitSpec{0}, g_blitGeneric{0}, g_blitFilterActive{0};
 
 static wgpu::RenderPipeline create_pipeline(const ConvPipeline& conv, const std::string_view shaderPreamble,
                                             const wgpu::BindGroupLayout& bindGroupLayout) {
@@ -498,6 +506,30 @@ void initialize() {
     g_blitPipelines[format] = create_pipeline(
         {GX_TF_RGBA8, FragPassthrough, format, "TexCopyConv Blit"}, ShaderPreamble, g_bindGroupLayout);
   }
+#if defined(__SWITCH__)
+  // copyconvspec (gpu_fresh.h), boot-time only: the generic preamble cut at
+  // sample_copy, plus the exact branch the generic shader takes when the
+  // uniform copy-filter flag is zero. Same sample, clamp and opaque-alpha
+  // arithmetic in the same order; no variant is built while the toggle is
+  // off, so a control boot compiles and caches nothing extra.
+  if (g_copyConvSpec.load(std::memory_order_relaxed)) {
+    const auto at = ShaderPreamble.find("fn sample_copy");
+    if (at != std::string_view::npos) {
+      std::string noFilter(ShaderPreamble.substr(0, at));
+      noFilter += R"(
+fn sample_copy(uv: vec2f) -> vec4f {
+    let current = textureSample(src, src_samp, clamp_copy_uv(uv));
+    return apply_opaque_alpha(current);
+}
+)";
+      for (const auto format : {wgpu::TextureFormat::RGBA8Unorm, wgpu::TextureFormat::BGRA8Unorm}) {
+        g_blitNoFilterPipelines[format] = create_pipeline(
+            {GX_TF_RGBA8, FragPassthrough, format, "TexCopyConv Blit NoFilter"}, noFilter,
+            g_bindGroupLayout);
+      }
+    }
+  }
+#endif
   for (const auto& conv : ConvPipelines) {
     g_pipelines[conv.fmt] = create_pipeline(conv, ShaderPreamble, g_bindGroupLayout);
     if (conv.outputFormat != to_wgpu(conv.fmt)) {
@@ -529,6 +561,7 @@ void initialize() {
 void shutdown() {
   g_pipelines.clear();
   g_blitPipelines.clear();
+  g_blitNoFilterPipelines.clear();
   g_bindGroupLayout = {};
   g_depthBindGroupLayout = {};
   g_nearestSampler = {};
@@ -618,6 +651,19 @@ void run(const wgpu::CommandEncoder& cmd, const ConvRequest& req) {
 }
 
 void blit(const wgpu::CommandEncoder& cmd, const ConvRequest& req) {
+#if defined(__SWITCH__)
+  const auto spec = g_blitNoFilterPipelines.find(req.dst->format);
+  if (swdk::gf15::copyconv_spec(g_copyConvSpec.load(std::memory_order_relaxed), req.copyFilterActive,
+                                spec != g_blitNoFilterPipelines.end())) {
+    g_blitSpec.fetch_add(1, std::memory_order_relaxed);
+    execute(cmd, req, spec->second);
+    return;
+  }
+  if (g_copyConvSpec.load(std::memory_order_relaxed)) {
+    g_blitGeneric.fetch_add(1, std::memory_order_relaxed);
+    if (req.copyFilterActive) g_blitFilterActive.fetch_add(1, std::memory_order_relaxed);
+  }
+#endif
   const auto it = g_blitPipelines.find(req.dst->format);
   if (it == g_blitPipelines.end()) {
     Log.fatal("Unsupported blit destination format {}", static_cast<int>(req.dst->format));
@@ -626,3 +672,18 @@ void blit(const wgpu::CommandEncoder& cmd, const ConvRequest& req) {
 }
 
 } // namespace aurora::gfx::tex_copy_conv
+
+extern "C" void aurora_copyconvspec_set(bool on) {
+  aurora::gfx::tex_copy_conv::g_copyConvSpec.store(on, std::memory_order_relaxed);
+}
+extern "C" void aurora_copyconvspec_print_and_reset(uint64_t firstFrame, uint64_t lastFrame) {
+  using namespace aurora::gfx::tex_copy_conv;
+  const uint64_t spec = g_blitSpec.exchange(0, std::memory_order_relaxed);
+  const uint64_t generic = g_blitGeneric.exchange(0, std::memory_order_relaxed);
+  const uint64_t filtered = g_blitFilterActive.exchange(0, std::memory_order_relaxed);
+  if (!spec && !generic) return;
+  std::fprintf(stderr, "[gf15]   copyconvspec frames %llu-%llu: no-filter blits %llu generic %llu "
+                       "(filter-active %llu)\n",
+               (unsigned long long)firstFrame, (unsigned long long)lastFrame, (unsigned long long)spec,
+               (unsigned long long)generic, (unsigned long long)filtered);
+}

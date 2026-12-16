@@ -27,6 +27,11 @@
 #include "wgpu_objects.hpp"
 
 #include "dk_aurora.h"
+#include "gpu60_stage.h"
+#include "gpu60_state.h"
+#include "gpu_fresh.h"
+
+#include <unordered_set>
 
 #include <algorithm>
 #include <cstdio>
@@ -106,6 +111,7 @@ struct CopyDesc {
     enum Kind : uint8_t { BufferToBuffer, BufferToTexture, TextureToBuffer, TextureToTexture } kind;
     Buf* srcBuf = nullptr;
     Buf* dstBuf = nullptr;
+    std::shared_ptr<Buf> srcKeep;  // buffer-to-buffer only: dkdirectstage keeps the staging slot
     uint64_t srcOffset = 0, dstOffset = 0, size = 0;
     uint32_t bytesPerRow = 0, rowsPerImage = 0;  // the buffer side's layout
     Tex* srcTex = nullptr;
@@ -195,14 +201,208 @@ void pass_release(const void* pass) {
 // ---- GPU ordering (under queue_mutex()) -------------------------------------------------------------
 bool g_copyRun = false;  // the last GPU work recorded was a copy
 
+// ---- gpupass census (dk.h namespace gp; measurement only, under queue_mutex()) ------------------------
+// A segment is the work between two drain barriers. Each one collects the resources it reads and
+// writes: textures whole, buffers as byte ranges. At every drain barrier the pending one (the
+// previous drain) is classified against the segments on its two sides: needed when the later
+// segment reads what the earlier wrote (RAW) or writes what the earlier read or wrote (WAW/WAR),
+// unneeded otherwise. A drain with no work since the previous one is back-to-back (the previous
+// one already covers it), and a drain whose earlier or later side runs into another list is a
+// list edge. Pass-to-pass sampling edges count, per pass, the distinct textures it samples whose
+// last writer in this list was a render pass (adjacent: that pass is the segment right before).
+struct GpRanges {
+    std::vector<std::pair<uint64_t, uint64_t>> v;
+    void add(uint64_t lo, uint64_t hi) {
+        if (!v.empty() && lo <= v.back().second && hi >= v.back().first) {
+            v.back().first = std::min(v.back().first, lo);
+            v.back().second = std::max(v.back().second, hi);
+        } else if (v.size() < 32) {
+            v.emplace_back(lo, hi);
+        } else {
+            v.back().first = std::min(v.back().first, lo);
+            v.back().second = std::max(v.back().second, hi);
+        }
+    }
+    bool overlaps(const GpRanges& o) const {
+        for (const auto& a : v)
+            for (const auto& b : o.v)
+                if (a.first < b.second && b.first < a.second) return true;
+        return false;
+    }
+};
+struct GpSeg {
+    std::unordered_set<const void*> texR, texW;
+    std::unordered_map<const void*, GpRanges> bufR, bufW;
+    bool isPass = false, work = false;
+    uint32_t ord = 0xFF;
+    void clear() {
+        texR.clear();
+        texW.clear();
+        bufR.clear();
+        bufW.clear();
+        isPass = work = false;
+        ord = 0xFF;
+    }
+};
+bool gp_tex_overlap(const std::unordered_set<const void*>& a, const std::unordered_set<const void*>& b) {
+    const auto& s = a.size() < b.size() ? a : b;
+    const auto& l = a.size() < b.size() ? b : a;
+    for (const void* t : s)
+        if (l.count(t)) return true;
+    return false;
+}
+bool gp_buf_overlap(const std::unordered_map<const void*, GpRanges>& a,
+                    const std::unordered_map<const void*, GpRanges>& b) {
+    const auto& s = a.size() < b.size() ? a : b;
+    const auto& l = a.size() < b.size() ? b : a;
+    for (const auto& kv : s) {
+        auto it = l.find(kv.first);
+        if (it != l.end() && kv.second.overlaps(it->second)) return true;
+    }
+    return false;
+}
+struct GpCensus {
+    GpSeg prev, cur;
+    bool pending = false, pendingEdge = false, seenBarrier = false;
+    uint8_t pendingKind = 0;
+    uint32_t segIndex = 0;
+    std::unordered_map<const void*, std::pair<uint32_t, bool>> lastWriter;  // texture: segment, by a pass
+    bool copyStamped = false;     // this list's open copy run has its CopyBegin stamp
+    bool runFromPresent = false;  // the open copy run was opened by the present's blit
+};
+GpCensus g_gp;
+
+void gp_tex_read(const void* t) {
+    if (t) {
+        g_gp.cur.texR.insert(t);
+        g_gp.cur.work = true;
+    }
+}
+void gp_tex_write(const void* t) {
+    if (t) {
+        g_gp.cur.texW.insert(t);
+        g_gp.cur.work = true;
+    }
+}
+void gp_buf_read(const void* b, uint64_t lo, uint64_t hi) {
+    if (b && hi > lo) {
+        g_gp.cur.bufR[b].add(lo, hi);
+        g_gp.cur.work = true;
+    }
+}
+void gp_buf_write(const void* b, uint64_t lo, uint64_t hi) {
+    if (b && hi > lo) {
+        g_gp.cur.bufW[b].add(lo, hi);
+        g_gp.cur.work = true;
+    }
+}
+
+// closes the current segment: its sampling edges, then its writes become the last writers
+void gp_close_segment(gp::Rec* r) {
+    GpSeg& s = g_gp.cur;
+    if (s.isPass) {
+        uint32_t any = 0, adj = 0;
+        for (const void* t : s.texR) {
+            auto it = g_gp.lastWriter.find(t);
+            if (it == g_gp.lastWriter.end() || !it->second.second) continue;
+            any++;
+            if (it->second.first + 1 == g_gp.segIndex) adj++;
+        }
+        r->edgesAny += any;
+        r->edgesAdj += adj;
+        if (s.ord < gp::kMaxPasses) {
+            r->pass[s.ord].sampled = uint32_t(s.texR.size());
+            r->pass[s.ord].edgesAny = any;
+            r->pass[s.ord].edgesAdj = adj;
+        }
+    }
+    for (const void* t : s.texW) g_gp.lastWriter[t] = {g_gp.segIndex, s.isPass};
+}
+
+void gp_classify(gp::Rec* r, uint8_t kind, bool edge, const GpSeg& before, const GpSeg& after) {
+    if (edge) {
+        r->cenEdge[kind]++;
+        return;
+    }
+    if (gp_tex_overlap(before.texW, after.texR) || gp_buf_overlap(before.bufW, after.bufR)) {
+        r->cenRaw[kind]++;
+    } else if (gp_tex_overlap(before.texW, after.texW) || gp_buf_overlap(before.bufW, after.bufW) ||
+               gp_tex_overlap(before.texR, after.texW) || gp_buf_overlap(before.bufR, after.bufW)) {
+        r->cenOther[kind]++;
+    } else {
+        r->cenNone[kind]++;
+    }
+}
+
+// a drain barrier was just recorded
+void gp_barrier(gp::Bar kind) {
+    gp::Rec* r = gp::rec();
+    if (!r) return;
+    r->bars[kind]++;
+    if (g_gp.pending && !g_gp.cur.work) {
+        r->cenB2B[kind]++;  // nothing ran since the pending drain: this one adds no ordering
+        return;
+    }
+    gp_close_segment(r);
+    if (g_gp.pending) gp_classify(r, g_gp.pendingKind, g_gp.pendingEdge, g_gp.prev, g_gp.cur);
+    std::swap(g_gp.prev, g_gp.cur);
+    g_gp.cur.clear();
+    g_gp.segIndex++;
+    g_gp.pending = true;
+    g_gp.pendingKind = kind;
+    g_gp.pendingEdge = !g_gp.seenBarrier;  // its earlier side began in the previous list
+    g_gp.seenBarrier = true;
+}
+
+}  // namespace
+}  // namespace swdk::wg
+
+namespace swdk {
+void gp_census_list_start() {
+    using namespace wg;
+    g_gp.prev.clear();
+    g_gp.cur.clear();
+    g_gp.pending = g_gp.pendingEdge = g_gp.seenBarrier = false;
+    g_gp.segIndex = 0;
+    g_gp.lastWriter.clear();
+    g_gp.copyStamped = false;
+}
+void gp_census_list_end(gp::Rec* r) {
+    using namespace wg;
+    if (!r) return;
+    if (g_gp.cur.work) gp_close_segment(r);
+    if (g_gp.pending) r->cenEdge[g_gp.pendingKind]++;  // its later side runs on into the next list
+    g_gp.pending = false;
+}
+}  // namespace swdk
+
+namespace swdk::wg {
+namespace {
+
 void copy_begin() {
-    if (!g_copyRun) dkCmdBufBarrier(R.cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+    const bool gpOn = gp::on();
+    if (!g_copyRun) {
+        dkCmdBufBarrier(R.cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        if (gpOn) gp_barrier(gp::BarCopyIn);
+    }
+    if (gpOn && !g_gp.copyStamped) {
+        gp::stamp(gp::CopyBegin);
+        if (gp::Rec* r = gp::rec()) r->copyRuns++;
+        g_gp.copyStamped = true;
+    }
     g_copyRun = true;
 }
 
 void work_begin() {
-    if (g_copyRun) dkCmdBufBarrier(R.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+    if (g_copyRun) {
+        const bool gpOn = gp::on();
+        if (gpOn && g_gp.copyStamped) gp::stamp(gp::CopyEnd);
+        dkCmdBufBarrier(R.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+        if (gpOn) gp_barrier(g_gp.runFromPresent ? gp::BarPresentTail : gp::BarCopyOut);
+    }
     g_copyRun = false;
+    g_gp.runFromPresent = false;
+    g_gp.copyStamped = false;
 }
 
 struct Stats {
@@ -216,6 +416,208 @@ std::unique_lock<std::mutex> lock_queue_timed() {
 }
 
 Stats g_stats;  // under queue_mutex()
+// ---- gpu60 exact state bundle + copy pool (gpu60_state.h, gpu60_stage.h) ------------------------
+// Clean candidate: the six deko state items and dkdirectstage/nosnapcopy as
+// flown 2026-12-13, without the measurement suite that priced them (no GPU
+// stamps, no per-draw census, no spins, no decode-side item). All default
+// off. The toggle mask is snapshotted once per render pass, so the deko off
+// path is those relaxed loads per pass plus plain bool checks. Engagement
+// counters are plain words in the Replay (queue_mutex) merged into relaxed
+// atomics at pass end; the window hook prints and resets them. Removing the
+// suite re-rolls code layout, so this binary needs its own anchor flight
+// before any default is discussed.
+static_assert(gpu60::kBlendOpAdd == DkBlendOp_Add && gpu60::kBlendFactorZero == DkBlendFactor_Zero &&
+              gpu60::kBlendFactorOne == DkBlendFactor_One && gpu60::kCompareAlways == DkCompareOp_Always &&
+              gpu60::kLogicOpCopy == DkLogicOp_Copy);
+enum G60C : uint32_t {
+    G60Passes, G60PipeSwitches, G60BindSkipped, G60IbBinds, G60IbKept,
+    G60EmptyVbSkips, G60RestartSkips, G60BlendOff, G60DepthOff, G60PipeCompSkipped,
+    G60PipeCompTotal, G60Count
+};
+struct G60Counts { uint64_t v[G60Count] = {}; };
+struct G60Global {
+    std::atomic<uint64_t> v[G60Count]{};
+    std::atomic<uint32_t> lastMask{0};
+};
+G60Global g_g60;
+void g60_merge(const G60Counts& c) {
+    for (size_t i = 0; i < G60Count; i++)
+        if (c.v[i]) g_g60.v[i].fetch_add(c.v[i], std::memory_order_relaxed);
+}
+uint32_t g60_mask_now() {
+    const auto b = [](const std::atomic<bool>& x, uint32_t bit) {
+        return x.load(std::memory_order_relaxed) ? bit : 0u;
+    };
+    return gpu60::effective_mask(
+        g_diag.gpu60State.load(std::memory_order_relaxed),
+        b(g_diag.dkBindDedup, gpu60::kBindDedup) | b(g_diag.dkIbKeep, gpu60::kIbKeep) |
+            b(g_diag.dkEmptyVb, gpu60::kEmptyVb) | b(g_diag.gxBlendOff, gpu60::kBlendOff) |
+            b(g_diag.gxDepthOff, gpu60::kDepthOff) | b(g_diag.dkPipeDedup, gpu60::kPipeDedup));
+}
+// ---- dkdirectstage (gpu60_stage.h; under queue_mutex()) --------------------------------------
+// Aurora's end_batch copies the four staging arenas into the four shared
+// buffers, then every consumer binds the shared buffers (static V+S SSBOs,
+// dynamic-offset uniforms, the index buffer, tex-copy uniforms). Staging
+// and destinations are the same CpuUncached|GpuCached memory, so while the
+// toggle is on the copy replay records a remap instead of the copy and the
+// bind sites resolve a shared buffer to its staging arena: identical bytes
+// at identical relative offsets, same barriers (copy_begin still runs, so
+// work_begin still emits Full + Image|Shader invalidate before the draws --
+// the CPU wrote uncached and GPU lines from three frames ago are stale;
+// that barrier is correctness, not overhead). The copies exist only in a
+// batch's first encoder; native slots submitted after inherit the table, a
+// split batch submits its own copies and render in one encoder, and a new
+// slot's first copy clears the old table (an empty arena binds the shared
+// destination, the original semantics). Frame interpolation stands the
+// whole thing down to the real copies (gpu60_stage.h fail-safe): its slot
+// inheritance was never proven and cannot engage on a 60 Hz display.
+// The trap: bind groups do not stamp their buffers' serials, and today the
+// staging slot's lastSerial comes from the copy op alone. So every submit
+// whose replay resolved a remapped bind stamps the staging slot with that
+// submit's serial and keeps it alive until done (stage_stamp_submit);
+// without it MapAsync would stop waiting and the CPU could overwrite a
+// slot the GPU is still reading. Reads past the used bytes see stale
+// staging instead of stale destination; the uniform zero pad covers the
+// designed over-read, and the gate requires the whole destination to fit
+// the arena. Off path: one plain bool per buffer bind, one relaxed load
+// per buffer-to-buffer copy.
+static_assert(gpu60stage::kUsageMapWrite == WGPUBufferUsage_MapWrite &&
+              gpu60stage::kUsageCopySrc == WGPUBufferUsage_CopySrc &&
+              gpu60stage::kUsageCopyDst == WGPUBufferUsage_CopyDst);
+gpu60stage::RemapTable g_stageTable;
+bool g_stageActive = false;
+std::shared_ptr<Buf> g_stageSrcKeep;  // the table's staging slot
+std::vector<std::shared_ptr<Buf>> g_stageTouched;  // slots this submit bound
+const void* g_stageTouchedLast = nullptr;
+uint64_t g_stageBindsPlain = 0;  // merged into the atomics at submit end
+struct StageCounts {
+    std::atomic<uint64_t> skipped{0}, skippedBytes{0}, batches{0}, binds{0}, submits{0},
+        otherCopies{0}, queueWrites{0}, fallbacks{0}, interpStanddowns{0};
+};
+StageCounts g_stageCounts;
+void stage_note_touched() {
+    if (g_stageTouchedLast == g_stageTable.source) return;
+    g_stageTouchedLast = g_stageTable.source;
+    for (const auto& k : g_stageTouched)
+        if (k.get() == g_stageTable.source) return;
+    if (g_stageSrcKeep) g_stageTouched.push_back(g_stageSrcKeep);
+}
+// A shared buffer's GPU address under the live remap, or its own. Callers
+// gate on g_stageActive so the off path is that one bool.
+uint64_t stage_addr(Buf* b, uint64_t offset, bool countBind = true) {
+    const gpu60stage::RemapTable::Entry* e = g_stageTable.find(b);
+    if (!e || !g_stageSrcKeep) return b->block.gpu + offset;
+    stage_note_touched();
+    if (countBind) g_stageBindsPlain++;
+    return g_stageSrcKeep->block.gpu + e->srcOffset + offset;
+}
+bool stage_remapped(Buf* b) { return g_stageActive && g_stageTable.find(b) != nullptr; }
+// After a submit's encoders replayed, before its flush: stamp and keep
+// every staging slot the submit bound (see the trap above).
+void stage_stamp_submit(uint64_t serial) {
+    if (g_stageBindsPlain) {
+        g_stageCounts.binds.fetch_add(g_stageBindsPlain, std::memory_order_relaxed);
+        g_stageBindsPlain = 0;
+    }
+    if (g_stageTouched.empty()) return;
+    for (auto& k : g_stageTouched) {
+        k->used_by(serial);
+        keep_until_done(std::static_pointer_cast<void>(k));
+    }
+    g_stageCounts.submits.fetch_add(1, std::memory_order_relaxed);
+    g_stageTouched.clear();
+    g_stageTouchedLast = nullptr;
+}
+extern "C" void aurora_nosnapcopy_print_and_reset(uint64_t firstFrame, uint64_t lastFrame);
+extern "C" void aurora_copyconvspec_print_and_reset(uint64_t firstFrame, uint64_t lastFrame);
+// dkrtcomp/dkdepthcomp reader accounting (gpu_fresh.h): every copy/2D-engine
+// access to a compressed image is counted; compressed depth is refused.
+// Shader reads never come here. Off path is one bool on the texture.
+bool gf15_copy_refused(const Tex* t, bool src) {
+    if (!t || !t->hwCompressed) return false;
+    if (gf15::copy_refused(true, t->fmt.depth)) {
+        g_gf15.copyDepthRefused.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    (src ? g_gf15.copyColorSrc : g_gf15.copyColorDst).fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+extern "C" uint32_t aurora_get_frame_interpolation_fps();
+void gpu60_hook_impl(uint64_t firstFrame, uint64_t lastFrame) {
+    uint64_t v[G60Count];
+    for (size_t i = 0; i < G60Count; i++) v[i] = g_g60.v[i].exchange(0, std::memory_order_relaxed);
+    if (v[G60Passes]) {
+        std::fprintf(stderr,
+                     "[gpu60] frames %llu-%llu mask 0x%02x: passes %llu pipe switches %llu ib binds %llu\n",
+                     (unsigned long long)firstFrame, (unsigned long long)lastFrame,
+                     g_g60.lastMask.load(std::memory_order_relaxed), (unsigned long long)v[G60Passes],
+                     (unsigned long long)v[G60PipeSwitches], (unsigned long long)v[G60IbBinds]);
+        std::fprintf(stderr,
+                     "[gpu60]   engagement: bind slots skipped %llu ib kept %llu empty-vb skips %llu restart skips "
+                     "%llu blend-off targets %llu depth-off pipes %llu pipe components skipped %llu of %llu\n",
+                     (unsigned long long)v[G60BindSkipped], (unsigned long long)v[G60IbKept],
+                     (unsigned long long)v[G60EmptyVbSkips], (unsigned long long)v[G60RestartSkips],
+                     (unsigned long long)v[G60BlendOff], (unsigned long long)v[G60DepthOff],
+                     (unsigned long long)v[G60PipeCompSkipped], (unsigned long long)v[G60PipeCompTotal]);
+    }
+    {
+        // [g60stage] every window, toggles on or not: the control arm's
+        // map-wait witness is half the dkdirectstage grade (a slot is now
+        // held through the draws, so map-wait growth is the main risk).
+        const MapWaitStats mw = map_wait_window_take();
+        auto take1 = [](std::atomic<uint64_t>& a) { return a.exchange(0, std::memory_order_relaxed); };
+        std::fprintf(stderr,
+                     "[g60stage] frames %llu-%llu dkdirectstage %d nosnapcopy %d: copies skipped %llu "
+                     "(%llu B) batches %llu remapped binds %llu submits stamped %llu other copies "
+                     "resolved %llu queue writes redirected %llu fallbacks %llu; map waits %llu "
+                     "%.3f ms total %.3f max; interp standdowns %llu\n",
+                     (unsigned long long)firstFrame, (unsigned long long)lastFrame,
+                     g_diag.dkDirectStage.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_diag.noSnapCopy.load(std::memory_order_relaxed) ? 1 : 0,
+                     (unsigned long long)take1(g_stageCounts.skipped),
+                     (unsigned long long)take1(g_stageCounts.skippedBytes),
+                     (unsigned long long)take1(g_stageCounts.batches),
+                     (unsigned long long)take1(g_stageCounts.binds),
+                     (unsigned long long)take1(g_stageCounts.submits),
+                     (unsigned long long)take1(g_stageCounts.otherCopies),
+                     (unsigned long long)take1(g_stageCounts.queueWrites),
+                     (unsigned long long)take1(g_stageCounts.fallbacks), (unsigned long long)mw.count,
+                     double(mw.totalNs) / 1e6, double(mw.maxNs) / 1e6,
+                     (unsigned long long)take1(g_stageCounts.interpStanddowns));
+    }
+    aurora_nosnapcopy_print_and_reset(firstFrame, lastFrame);
+    {
+        auto take1 = [](std::atomic<uint64_t>& a) { return a.exchange(0, std::memory_order_relaxed); };
+        std::fprintf(stderr,
+                     "[gf15] frames %llu-%llu dkrtcomp %d dkdepthcomp %d dkdynstate %d copyconvspec %d "
+                     "gpupass %d scissornull %d: rt created colour %llu (%llu px) depth %llu (%llu px); "
+                     "copy-engine colour src %llu dst %llu blit src %llu depth refused %llu; dyn "
+                     "viewport %llu/%llu scissor %llu/%llu blendconst %llu/%llu stencil %llu/%llu "
+                     "(skipped/ops)\n",
+                     (unsigned long long)firstFrame, (unsigned long long)lastFrame,
+                     g_diag.dkRtComp.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_diag.dkDepthComp.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_diag.dkDynState.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_diag.copyConvSpec.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_diag.gpuPass.load(std::memory_order_relaxed) ? 1 : 0,
+                     g_diag.scissorNull.load(std::memory_order_relaxed) ? 1 : 0,
+                     (unsigned long long)g_gf15.rtColorCreated.load(std::memory_order_relaxed),
+                     (unsigned long long)g_gf15.rtColorPx.load(std::memory_order_relaxed),
+                     (unsigned long long)g_gf15.rtDepthCreated.load(std::memory_order_relaxed),
+                     (unsigned long long)g_gf15.rtDepthPx.load(std::memory_order_relaxed),
+                     (unsigned long long)take1(g_gf15.copyColorSrc),
+                     (unsigned long long)take1(g_gf15.copyColorDst),
+                     (unsigned long long)take1(g_gf15.blitColorSrc),
+                     (unsigned long long)take1(g_gf15.copyDepthRefused),
+                     (unsigned long long)take1(g_gf15.dynVpSkipped), (unsigned long long)take1(g_gf15.dynVpOps),
+                     (unsigned long long)take1(g_gf15.dynScSkipped), (unsigned long long)take1(g_gf15.dynScOps),
+                     (unsigned long long)take1(g_gf15.dynBlendSkipped),
+                     (unsigned long long)take1(g_gf15.dynBlendOps),
+                     (unsigned long long)take1(g_gf15.dynStencilSkipped),
+                     (unsigned long long)take1(g_gf15.dynStencilOps));
+    }
+    aurora_copyconvspec_print_and_reset(firstFrame, lastFrame);
+}
 // Whether the last pipeline bind on this queue carried a depth bias: the zcull invalidate at
 // the bind fires on the rising edge into a run of biased binds only (wgpu_encode draw path).
 bool g_lastBiasOn = false;
@@ -254,6 +656,46 @@ private:
     DkIdxFormat m_ibFormat = DkIdxFormat_Uint16;
     uint8_t m_stencilRef = 0;
     uint32_t m_width = 0, m_height = 0;
+    // gpupass / scissornull, read once per pass (begin_render)
+    bool m_gp = false, m_sn = false;
+    uint8_t m_ord = 0xFF;  // this pass's ordinal in the list's record (0xFF past gp::kMaxPasses)
+    gp::Rec* m_rec = nullptr;
+    gp::PassInfo* pass_info() { return m_gp && m_ord < gp::kMaxPasses ? &m_rec->pass[m_ord] : nullptr; }
+
+    // gpu60, snapshotted per render pass (begin_render); caches reset per pass
+    uint32_t m_g60mask = 0;
+    bool m_g60on = false;
+    G60Counts m_g60;
+    bool m_unormTarget[8] = {};
+    gpu60::SlotCache<16> m_uboCache[2], m_ssboCache[2];
+    gpu60::SlotCache<32> m_texCache[2];
+    bool m_ibBound = false;
+    Buf* m_ibBoundBuf = nullptr;
+    uint64_t m_ibBoundOffset = 0;
+    DkIdxFormat m_ibBoundFormat = DkIdxFormat_Uint16;
+    int m_restartState = -1;  // -1 unknown, 0 off, 1 on
+    uint32_t m_restartIndex = 0;
+    bool m_vtxEmptyBound = false;
+    bool m_bValid = false;
+    const CompiledStage* m_bVs = nullptr;
+    const CompiledStage* m_bFs = nullptr;
+    DkRasterizerState m_bRs{};
+    DkColorState m_bColor{};
+    DkColorWriteState m_bCw{};
+    DkBlendState m_bBlend[8]{};
+    uint32_t m_bBlendCount = 0;
+    DkDepthStencilState m_bDs{};
+    DkVtxAttribState m_bAttribs[32]{};
+    DkVtxBufferState m_bBuffers[16]{};
+    uint32_t m_bAttribCount = 0, m_bBufferCount = 0;
+    // dkdynstate (gpu_fresh.h): pass-scoped exact caches, seeded by the
+    // begin_render emits; plain counters merged at pass end.
+    bool m_dyn = false;
+    gf15::DynCache<float, 6> m_dynVp;
+    gf15::DynCache<uint32_t, 4> m_dynSc;
+    gf15::DynCache<float, 4> m_dynBlend;
+    gf15::DynCache<uint32_t, 3> m_dynStencil;
+    uint64_t m_dynCounts[8] = {};
 
     void reset_pass_state() {
         m_pipe = nullptr;
@@ -262,6 +704,14 @@ private:
         for (auto& v : m_vb) v = {};
         m_ib = nullptr;
         m_stencilRef = 0;
+        // gpu60: every dedup cache is pass-scoped (the exactness proof in
+        // gpu60_state.h); a new pass rebinds everything once.
+        for (int i = 0; i < 2; i++) { m_uboCache[i].reset(); m_ssboCache[i].reset(); m_texCache[i].reset(); }
+        m_ibBound = false; m_ibBoundBuf = nullptr; m_restartState = -1;
+        m_vtxEmptyBound = false; m_bValid = false;
+        for (bool& u : m_unormTarget) u = false;
+        m_dyn = false;
+        m_dynVp.reset(); m_dynSc.reset(); m_dynBlend.reset(); m_dynStencil.reset();
     }
 
     void step(const Op& op) {
@@ -276,6 +726,7 @@ private:
         case OpType::EndCompute:
             m_computePass = false;
             dkCmdBufBarrier(R.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+            if (gp::on()) gp_barrier(gp::BarCompute);
             break;
         case OpType::SetRenderPipeline:
         case OpType::SetComputePipeline:
@@ -303,18 +754,34 @@ private:
             break;
         case OpType::SetViewport: {
             if (!m_render || m_skipPass) break;
+            if (m_dyn) {
+                m_dynCounts[0]++;
+                if (m_dynVp.already(op.f)) { m_dynCounts[1]++; break; }
+            }
             const DkViewport v = {op.f[0], op.f[1], op.f[2], op.f[3], op.f[4], op.f[5]};
             dkCmdBufSetViewports(R.cmd, 0, &v, 1);
             break;
         }
         case OpType::SetScissor: {
             if (!m_render || m_skipPass) break;
-            const DkScissor s = {op.u[0], op.u[1], op.u[2], op.u[3]};
+            // diag scissornull: every scissor the game sets becomes 1x1
+            const DkScissor s = m_sn ? DkScissor{0, 0, 1, 1} : DkScissor{op.u[0], op.u[1], op.u[2], op.u[3]};
+            if (m_dyn) {
+                m_dynCounts[2]++;
+                const uint32_t x[4] = {s.x, s.y, s.width, s.height};
+                if (m_dynSc.already(x)) { m_dynCounts[3]++; break; }
+            }
             dkCmdBufSetScissors(R.cmd, 0, &s, 1);
             break;
         }
         case OpType::SetBlendConstant:
-            if (m_render && !m_skipPass) dkCmdBufSetBlendConst(R.cmd, op.f[0], op.f[1], op.f[2], op.f[3]);
+            if (m_render && !m_skipPass) {
+                if (m_dyn) {
+                    m_dynCounts[4]++;
+                    if (m_dynBlend.already(op.f)) { m_dynCounts[5]++; break; }
+                }
+                dkCmdBufSetBlendConst(R.cmd, op.f[0], op.f[1], op.f[2], op.f[3]);
+            }
             break;
         case OpType::SetStencilReference:
             m_stencilRef = uint8_t(op.u[0]);
@@ -325,6 +792,7 @@ private:
             dkCmdBufDraw(R.cmd, m_pipe->prim, op.u[0], op.u[1], op.u[2], op.u[3]);
             note_sampled_textures();
             g_stats.draws++;
+            if (gp::PassInfo* pi = pass_info()) pi->draws++;
             break;
         case OpType::DrawIndexed:
             if (!draw_ready()) break;
@@ -333,14 +801,31 @@ private:
                 break;
             }
             if (m_ibDirty) {
-                dkCmdBufBindIdxBuffer(R.cmd, m_ibFormat, m_ib->block.gpu + m_ibOffset);
-                if (m_pipe->strip)
-                    dkCmdBufSetPrimitiveRestart(R.cmd, true, m_ibFormat == DkIdxFormat_Uint32 ? 0xFFFFFFFFu : 0xFFFFu);
+                if (m_gp) gp_buf_read(m_ib, m_ibOffset, m_ib->size);
+                dkCmdBufBindIdxBuffer(R.cmd, m_ibFormat,
+                                      g_stageActive ? stage_addr(m_ib, m_ibOffset)
+                                                    : m_ib->block.gpu + m_ibOffset);
+                m_ibBound = true; m_ibBoundBuf = m_ib; m_ibBoundOffset = m_ibOffset; m_ibBoundFormat = m_ibFormat;
+                if (m_g60on) m_g60.v[G60IbBinds]++;
+                if (m_pipe->strip) {
+                    m_restartIndex = m_ibFormat == DkIdxFormat_Uint32 ? 0xFFFFFFFFu : 0xFFFFu;
+                    dkCmdBufSetPrimitiveRestart(R.cmd, true, m_restartIndex);
+                    m_restartState = 1;
+                }
                 m_ibDirty = false;
+            } else if (m_pipe->strip && m_g60on) {
+                // dkibkeep kept the buffer, so the restart a strip needs is
+                // ensured here instead of riding the index bind.
+                const uint32_t want = m_ibFormat == DkIdxFormat_Uint32 ? 0xFFFFFFFFu : 0xFFFFu;
+                if (m_restartState != 1 || m_restartIndex != want) {
+                    dkCmdBufSetPrimitiveRestart(R.cmd, true, want);
+                    m_restartState = 1; m_restartIndex = want;
+                }
             }
             dkCmdBufDrawIndexed(R.cmd, m_pipe->prim, op.u[0], op.u[1], op.u[2], int32_t(op.u[3]), op.u[4]);
             note_sampled_textures();
             g_stats.draws++;
+            if (gp::PassInfo* pi = pass_info()) pi->draws++;
             break;
         case OpType::Dispatch:
             dispatch(op.u[0], op.u[1], op.u[2]);
@@ -353,6 +838,12 @@ private:
     void begin_render(const PassDesc& p) {
         work_begin();
         reset_pass_state();
+        m_g60mask = g60_mask_now();
+        m_g60on = m_g60mask != 0;
+        if (m_g60on) g_g60.lastMask.store(m_g60mask, std::memory_order_relaxed);
+        m_gp = false;
+        m_sn = g_diag.scissorNull.load(std::memory_order_relaxed);
+        m_dyn = g_diag.dkDynState.load(std::memory_order_relaxed);
         m_render = true;
         m_skipPass = false;
         g_stats.passes++;
@@ -371,6 +862,8 @@ private:
                 continue;
             }
             colors[i] = v->view;
+            m_unormTarget[i] = v->tex->wformat == WGPUTextureFormat_RGBA8Unorm ||
+                               v->tex->wformat == WGPUTextureFormat_BGRA8Unorm;
             colors[i].mipLevelCount = 1;
             colorPtrs[i] = &colors[i];
             note_size(v);
@@ -391,14 +884,38 @@ private:
             SWDK_LOG_LIMITED(16, "replay: a render pass has a target without a deko3d image: its draws are skipped");
             return;
         }
+        if (m_g60on) m_g60.v[G60Passes]++;
+        if (gp::on() && (m_rec = gp::rec()) != nullptr) {
+            m_gp = true;
+            m_ord = m_rec->nPasses < gp::kMaxPasses ? uint8_t(m_rec->nPasses) : 0xFF;
+            m_rec->nPasses++;
+            if (gp::PassInfo* pi = pass_info()) {
+                pi->w = w;
+                pi->h = h;
+                pi->colors = p.colorCount;
+                pi->depth = hasDepth ? 1 : 0;
+            }
+            gp::stamp(gp::PassBegin, m_ord);
+            g_gp.cur.isPass = true;
+            g_gp.cur.ord = m_ord;
+            for (uint32_t i = 0; i < p.colorCount; i++) gp_tex_write(p.color[i]->tex.get());
+            if (hasDepth) gp_tex_write(p.depth->tex.get());
+        }
         dkCmdBufBindRenderTargets(R.cmd, colorPtrs, p.colorCount, hasDepth ? &depth : nullptr);
         m_width = w;
         m_height = h;
         const DkViewport v = {0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f};
         dkCmdBufSetViewports(R.cmd, 0, &v, 1);
-        const DkScissor s = {0, 0, w, h};
+        // diag scissornull: a 1x1 scissor (clears included) for the whole pass
+        const DkScissor s = m_sn ? DkScissor{0, 0, 1, 1} : DkScissor{0, 0, w, h};
         dkCmdBufSetScissors(R.cmd, 0, &s, 1);  // (clears are scissored)
         dkCmdBufSetBlendConst(R.cmd, 0.0f, 0.0f, 0.0f, 0.0f);
+        if (m_dyn) {
+            const float vpf[6] = {v.x, v.y, v.width, v.height, v.near, v.far};
+            const uint32_t scu[4] = {s.x, s.y, s.width, s.height};
+            const float blf[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            m_dynVp.seed(vpf); m_dynSc.seed(scu); m_dynBlend.seed(blf);
+        }
         for (uint32_t i = 0; i < p.colorCount; i++) {
             if (!p.clear[i]) continue;
             const float* c = p.clearValue[i];
@@ -420,27 +937,53 @@ private:
 
     void end_render(const PassDesc& p) {
         m_render = false;
-        if (m_skipPass) return;
+        if (m_skipPass) { m_g60 = G60Counts{}; return; }
+        if (m_gp) gp::stamp(gp::PassEnd, m_ord);
         bool resolves = false;
         for (uint32_t i = 0; i < p.colorCount; i++) resolves |= p.resolve[i] && p.resolve[i]->valid();
         if (resolves) {
             // every texture is single-sampled here (wgpu_objects.cpp), so a resolve is a copy
             dkCmdBufBarrier(R.cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+            if (m_gp) {
+                gp_barrier(gp::BarPassEnd);
+                gp::stamp(gp::CopyBegin);
+                m_rec->copyRuns++;
+                g_gp.copyStamped = true;
+            }
             for (uint32_t i = 0; i < p.colorCount; i++) {
                 View* src = p.color[i];
                 View* dst = p.resolve[i];
                 if (!dst || !dst->valid()) continue;
+                if (m_gp) {
+                    m_rec->copies[gp::CopResolve]++;
+                    gp_tex_read(src->tex.get());
+                    gp_tex_write(dst->tex.get());
+                }
                 const uint32_t w = std::min(src->tex->level_width(src->baseMip), dst->tex->level_width(dst->baseMip));
                 const uint32_t h =
                     std::min(src->tex->level_height(src->baseMip), dst->tex->level_height(dst->baseMip));
                 const DkImageView sv = level_view(*src->tex, src->baseMip), dv = level_view(*dst->tex, dst->baseMip);
                 const DkImageRect r = {0, 0, 0, w, h, 1};
-                dkCmdBufCopyImage(R.cmd, &sv, &r, &dv, &r, 0);
+                if (!gf15_copy_refused(src->tex.get(), true) && !gf15_copy_refused(dst->tex.get(), false))
+                    dkCmdBufCopyImage(R.cmd, &sv, &r, &dv, &r, 0);
             }
             g_copyRun = true;
         } else {
             dkCmdBufBarrier(R.cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+            if (m_gp) gp_barrier(gp::BarPassEnd);
         }
+        if (m_g60on) g60_merge(m_g60);
+        m_g60 = G60Counts{};
+        if (m_dyn) {
+            std::atomic<uint64_t>* dst[8] = {&g_gf15.dynVpOps, &g_gf15.dynVpSkipped, &g_gf15.dynScOps,
+                                             &g_gf15.dynScSkipped, &g_gf15.dynBlendOps,
+                                             &g_gf15.dynBlendSkipped, &g_gf15.dynStencilOps,
+                                             &g_gf15.dynStencilSkipped};
+            for (int i = 0; i < 8; i++)
+                if (m_dynCounts[i]) dst[i]->fetch_add(m_dynCounts[i], std::memory_order_relaxed);
+            for (auto& c : m_dynCounts) c = 0;
+        }
+        m_gp = false;
     }
 
     bool draw_ready() {
@@ -449,31 +992,69 @@ private:
             return false;
         }
         if (m_pipeDirty) {
-            const DkShader* shaders[2];
-            uint32_t n = 0;
-            shaders[n++] = &m_pipe->vs->shader;
-            if (m_pipe->fs) shaders[n++] = &m_pipe->fs->shader;
-            // stages of the mask without a shader are unbound
-            dkCmdBufBindShaders(R.cmd, DkStageFlag_GraphicsMask, shaders, n);
-            if (g_diag.cullOff) {
-                DkRasterizerState rs = m_pipe->rs;
-                rs.cullMode = DkFace_None;
-                dkCmdBufBindRasterizerState(R.cmd, &rs);
-            } else {
-                dkCmdBufBindRasterizerState(R.cmd, &m_pipe->rs);
-            }
-            dkCmdBufBindColorState(R.cmd, &m_pipe->color);
-            dkCmdBufBindColorWriteState(R.cmd, &m_pipe->colorWrite);
-            if (m_pipe->blendCount) dkCmdBufBindBlendStates(R.cmd, 0, m_pipe->blend, m_pipe->blendCount);
+            // gpu60 effective state: the diag overrides plus, when their toggles
+            // are on, gxblendoff / gxdepthoff (gates in gpu60_state.h). With the
+            // bundle off this records exactly the original binds.
+            DkRasterizerState rs = m_pipe->rs;
+            if (g_diag.cullOff) rs.cullMode = DkFace_None;
+            DkColorState color = m_pipe->color;
+            DkDepthStencilState ds = m_pipe->ds;
             if (g_diag.depthOff) {
-                DkDepthStencilState ds = m_pipe->ds;
                 ds.depthTestEnable = 0;
                 ds.depthWriteEnable = 0;
                 ds.stencilTestEnable = 0;
-                dkCmdBufBindDepthStencilState(R.cmd, &ds);
-            } else {
-                dkCmdBufBindDepthStencilState(R.cmd, &m_pipe->ds);
             }
+            if (m_g60on) {
+                m_g60.v[G60PipeSwitches]++;
+                if (m_g60mask & gpu60::kBlendOff)
+                for (uint32_t i = 0; i < m_pipe->blendCount && i < 8; i++) {
+                    const DkBlendState& b = m_pipe->blend[i];
+                    const gpu60::BlendFacts f{bool(color.blendEnableMask & (1u << i)), m_unormTarget[i],
+                                              uint32_t(color.logicOp), uint32_t(color.alphaCompareOp),
+                                              uint32_t(b.colorBlendOp), uint32_t(b.srcColorBlendFactor),
+                                              uint32_t(b.dstColorBlendFactor), uint32_t(b.alphaBlendOp),
+                                              uint32_t(b.srcAlphaBlendFactor), uint32_t(b.dstAlphaBlendFactor)};
+                    if (!gpu60::blend_is_identity(f)) continue;
+                    dkColorStateSetBlendEnable(&color, i, false);
+                    m_g60.v[G60BlendOff]++;
+                }
+                if ((m_g60mask & gpu60::kDepthOff) &&
+                    gpu60::depth_is_noop(ds.depthTestEnable, ds.depthWriteEnable, ds.stencilTestEnable,
+                                         uint32_t(ds.depthCompareOp))) {
+                    ds.depthTestEnable = 0;
+                    m_g60.v[G60DepthOff]++;
+                }
+            }
+            const bool dedup = (m_g60mask & gpu60::kPipeDedup) && m_bValid;
+            // Lazy: the memcmps run only when dedup can actually skip a bind.
+            // Eager bool arguments taxed every pipeline bind even with the
+            // bundle off (gpu60 reanchor); counters are unchanged.
+            auto comp = [&](auto&& sameFn) {
+                if (m_g60mask & gpu60::kPipeDedup) m_g60.v[G60PipeCompTotal]++;
+                if (!dedup) return false;
+                const bool same = sameFn();
+                if (same) m_g60.v[G60PipeCompSkipped]++;
+                return same;
+            };
+            if (!comp([&] { return m_bVs == m_pipe->vs && m_bFs == m_pipe->fs; })) {
+                const DkShader* shaders[2];
+                uint32_t n = 0;
+                shaders[n++] = &m_pipe->vs->shader;
+                if (m_pipe->fs) shaders[n++] = &m_pipe->fs->shader;
+                // stages of the mask without a shader are unbound
+                dkCmdBufBindShaders(R.cmd, DkStageFlag_GraphicsMask, shaders, n);
+            }
+            if (!comp([&] { return std::memcmp(&m_bRs, &rs, sizeof rs) == 0; })) dkCmdBufBindRasterizerState(R.cmd, &rs);
+            if (!comp([&] { return std::memcmp(&m_bColor, &color, sizeof color) == 0; })) dkCmdBufBindColorState(R.cmd, &color);
+            if (!comp([&] { return std::memcmp(&m_bCw, &m_pipe->colorWrite, sizeof m_bCw) == 0; }))
+                dkCmdBufBindColorWriteState(R.cmd, &m_pipe->colorWrite);
+            if (m_pipe->blendCount &&
+                !comp([&] {
+                    return m_bBlendCount == m_pipe->blendCount &&
+                           std::memcmp(m_bBlend, m_pipe->blend, m_pipe->blendCount * sizeof(DkBlendState)) == 0;
+                }))
+                dkCmdBufBindBlendStates(R.cmd, 0, m_pipe->blend, m_pipe->blendCount);
+            if (!comp([&] { return std::memcmp(&m_bDs, &ds, sizeof ds) == 0; })) dkCmdBufBindDepthStencilState(R.cmd, &ds);
             {
                 // Zcull's per-tile depth range comes from draws without the bias, so a
                 // depth-biased decal can lose whole tiles with zcull on: drop the zcull data
@@ -481,6 +1062,7 @@ private:
                 // draw.cpp). The counter proves whether SPM ever binds a biased pipeline at
                 // all: no Aurora pipeline creator fills a depth bias today, so this may be
                 // inert insurance; the present summary prints the count (test build spec B1).
+                // gpu60 dedup never skips this block: the rising edge is not state.
                 const bool biasOn = m_pipe->rs.depthBiasEnableMask != 0;
                 if (biasOn) {
                     ++g_stats.biasedBinds;
@@ -491,11 +1073,60 @@ private:
                 if (biasOn)
                     dkCmdBufSetDepthBias(R.cmd, m_pipe->depthBias[0], m_pipe->depthBias[1], m_pipe->depthBias[2]);
             }
-            dkCmdBufBindVtxAttribState(R.cmd, m_pipe->attribs, m_pipe->attribCount);
-            dkCmdBufBindVtxBufferState(R.cmd, m_pipe->buffers, m_pipe->bufferCount);
-            if (!m_pipe->strip) dkCmdBufSetPrimitiveRestart(R.cmd, false, 0);
+            {
+                // dkemptyvb: deko3d source (gpu_3d_vbo.cpp) proves a zero count
+                // writes every attrib fixed 1x32 float and every buffer config
+                // 0, so empty-after-empty in one pass is the same hardware state.
+                const bool empty = !m_pipe->attribCount && !m_pipe->bufferCount;
+                if ((m_g60mask & gpu60::kEmptyVb) && empty && m_vtxEmptyBound) {
+                    m_g60.v[G60EmptyVbSkips]++;
+                } else if (!comp([&] {
+                               return m_bAttribCount == m_pipe->attribCount &&
+                                      m_bBufferCount == m_pipe->bufferCount &&
+                                      std::memcmp(m_bAttribs, m_pipe->attribs,
+                                                  m_pipe->attribCount * sizeof(DkVtxAttribState)) == 0 &&
+                                      std::memcmp(m_bBuffers, m_pipe->buffers,
+                                                  m_pipe->bufferCount * sizeof(DkVtxBufferState)) == 0;
+                           })) {
+                    dkCmdBufBindVtxAttribState(R.cmd, m_pipe->attribs, m_pipe->attribCount);
+                    dkCmdBufBindVtxBufferState(R.cmd, m_pipe->buffers, m_pipe->bufferCount);
+                }
+                m_vtxEmptyBound = empty;
+            }
+            if (!m_pipe->strip) {
+                if ((m_g60mask & gpu60::kEmptyVb) && m_restartState == 0) {
+                    m_g60.v[G60RestartSkips]++;
+                } else {
+                    dkCmdBufSetPrimitiveRestart(R.cmd, false, 0);
+                    m_restartState = 0;
+                }
+            }
+            // Only dkpipededup reads this snapshot, and its memcmps are
+            // count-gated, so copy the used entries only (not the full
+            // fixed arrays on every pipeline bind for any bundle item).
+            if (m_g60mask & gpu60::kPipeDedup) {
+                m_bValid = true; m_bVs = m_pipe->vs; m_bFs = m_pipe->fs;
+                m_bRs = rs; m_bColor = color; m_bCw = m_pipe->colorWrite; m_bDs = ds;
+                m_bBlendCount = m_pipe->blendCount;
+                std::memcpy(m_bBlend, m_pipe->blend, m_pipe->blendCount * sizeof(DkBlendState));
+                m_bAttribCount = m_pipe->attribCount; m_bBufferCount = m_pipe->bufferCount;
+                std::memcpy(m_bAttribs, m_pipe->attribs, m_pipe->attribCount * sizeof(DkVtxAttribState));
+                std::memcpy(m_bBuffers, m_pipe->buffers, m_pipe->bufferCount * sizeof(DkVtxBufferState));
+            }
             m_pipeDirty = false;
-            m_bindDirty = m_vbDirty = m_ibDirty = m_stencilDirty = true;
+            if (m_dyn) m_dynStencil.reset();  // a depth-stencil bind is not proven to keep masks/ref
+            if (gp::PassInfo* pi = pass_info()) pi->pipes++;
+            m_bindDirty = m_vbDirty = m_stencilDirty = true;
+            // dkibkeep: Aurora binds the index buffer once per pass; a pipeline
+            // change does not unbind it in deko3d. Keep only the exact buffer,
+            // offset and format already bound in this pass.
+            if ((m_g60mask & gpu60::kIbKeep) && m_ibBound && m_ib && m_ib == m_ibBoundBuf &&
+                m_ibOffset == m_ibBoundOffset && m_ibFormat == m_ibBoundFormat) {
+                m_ibDirty = false;
+                m_g60.v[G60IbKept]++;
+            } else {
+                m_ibDirty = true;
+            }
         }
         if (m_bindDirty) {
             bind_stage(m_pipe->vs, DkStage_Vertex);
@@ -508,7 +1139,9 @@ private:
                 const VertexBinding& b = m_vb[i];
                 if (b.buf) {
                     const uint64_t rest = b.buf->size > b.offset ? b.buf->size - b.offset : 0;
-                    ext[i] = {b.buf->block.gpu + b.offset, uint32_t(std::min(b.size, rest))};
+                    ext[i] = {g_stageActive ? stage_addr(b.buf, b.offset) : b.buf->block.gpu + b.offset,
+                              uint32_t(std::min(b.size, rest))};
+                    if (m_gp) gp_buf_read(b.buf, b.offset, b.offset + std::min(b.size, rest));
                 } else {
                     ext[i] = {null_buffer(), kNullBufferSize};
                 }
@@ -517,8 +1150,16 @@ private:
             m_vbDirty = false;
         }
         if (m_stencilDirty && m_pipe->stencil) {
-            dkCmdBufSetStencil(R.cmd, DkFace_FrontAndBack, m_pipe->stencilWriteMask, m_stencilRef,
-                               m_pipe->stencilReadMask);
+            bool skip = false;
+            if (m_dyn) {
+                m_dynCounts[6]++;
+                const uint32_t x[3] = {m_pipe->stencilWriteMask, m_stencilRef, m_pipe->stencilReadMask};
+                skip = m_dynStencil.already(x);
+                if (skip) m_dynCounts[7]++;
+            }
+            if (!skip)
+                dkCmdBufSetStencil(R.cmd, DkFace_FrontAndBack, m_pipe->stencilWriteMask, m_stencilRef,
+                                   m_pipe->stencilReadMask);
             m_stencilDirty = false;
         }
         return true;
@@ -535,6 +1176,7 @@ private:
         DkBufExtents ubo[16], ssbo[16];
         DkResHandle tex[32];
         uint32_t nUbo = 0, nSsbo = 0, nTex = 0;
+        if (gp::PassInfo* pi = pass_info()) pi->binds++;
         for (const SlotBinding& b : cs->bindings) {
             const BindGroup::Entry* e = entry(b.group, b.binding);
             switch (b.kind) {
@@ -543,8 +1185,14 @@ private:
                 DkBufExtents x = {null_buffer(), kNullBufferSize};
                 if (e && e->buf) {
                     const uint64_t dyn = e->dynIndex >= 0 && e->dynIndex < 8 ? m_offsets[b.group][e->dynIndex] : 0;
-                    x.addr = e->buf->block.gpu + e->offset + dyn;
+                    x.addr = g_stageActive ? stage_addr(e->buf.get(), e->offset + dyn)
+                                           : e->buf->block.gpu + e->offset + dyn;
                     x.size = uint32_t(e->size);
+                    if (m_gp) {
+                        gp_buf_read(e->buf.get(), e->offset + dyn, e->offset + dyn + e->size);
+                        if (b.kind == SlotBinding::Kind::Storage)
+                            gp_buf_write(e->buf.get(), e->offset + dyn, e->offset + dyn + e->size);
+                    }
                 }
                 if (b.kind == SlotBinding::Kind::Uniform) {
                     x.size = std::min<uint32_t>(x.size, DK_UNIFORM_BUF_MAX_SIZE);
@@ -564,12 +1212,31 @@ private:
                     s = se ? se->samp.get() : nullptr;
                 }
                 tex[b.slot] = texture_handle(v, s);
+                if (m_gp && v) gp_tex_read(v->tex.get());
                 nTex = std::max<uint32_t>(nTex, b.slot + 1);
                 break;
             }
             }
         }
         // (slots are dense per kind: every slot below the count has a binding)
+        if ((m_g60mask & gpu60::kBindDedup) && m_render &&
+            (stage == DkStage_Vertex || stage == DkStage_Fragment)) {
+            // dkbinddedup: emit only slots whose exact bound words changed in
+            // this pass (usually the one uniform offset). A slot the new
+            // shader does not use is left bound, exactly as a dense rebind of
+            // a shorter array leaves it.
+            const int si = stage == DkStage_Vertex ? 0 : 1;
+            for (uint32_t i = 0; i < nUbo; i++)
+                if (m_uboCache[si].already(i, ubo[i].addr, ubo[i].size)) m_g60.v[G60BindSkipped]++;
+                else dkCmdBufBindUniformBuffers(R.cmd, stage, i, &ubo[i], 1);
+            for (uint32_t i = 0; i < nSsbo; i++)
+                if (m_ssboCache[si].already(i, ssbo[i].addr, ssbo[i].size)) m_g60.v[G60BindSkipped]++;
+                else dkCmdBufBindStorageBuffers(R.cmd, stage, i, &ssbo[i], 1);
+            for (uint32_t i = 0; i < nTex; i++)
+                if (m_texCache[si].already(i, uint64_t(tex[i]), 0)) m_g60.v[G60BindSkipped]++;
+                else dkCmdBufBindTextures(R.cmd, stage, i, &tex[i], 1);
+            return;
+        }
         if (nUbo) dkCmdBufBindUniformBuffers(R.cmd, stage, 0, ubo, nUbo);
         if (nSsbo) dkCmdBufBindStorageBuffers(R.cmd, stage, 0, ssbo, nSsbo);
         if (nTex) dkCmdBufBindTextures(R.cmd, stage, 0, tex, nTex);
@@ -613,12 +1280,58 @@ private:
     void copy(const CopyDesc& c) {
         copy_begin();
         g_stats.copies++;
+        gp::Rec* const cr = gp::on() ? gp::rec() : nullptr;
         switch (c.kind) {
-        case CopyDesc::BufferToBuffer:
+        case CopyDesc::BufferToBuffer: {
             if (!c.srcBuf || !c.dstBuf || c.size == 0) return;
-            dkCmdBufCopyBuffer(R.cmd, c.srcBuf->block.gpu + c.srcOffset, c.dstBuf->block.gpu + c.dstOffset,
+            // dkdirectstage: copy_begin above already emitted the run's
+            // barrier, so a skipped copy keeps both barriers. The [g60stage]
+            // line is the engagement proof. While frame interpolation is
+            // active the toggle stands down (fail-safe, gpu60_stage.h): the
+            // real copy below runs and any live remap for the arena is erased.
+            const bool stageToggle = g_diag.dkDirectStage.load(std::memory_order_relaxed);
+            const bool stageOn =
+                gpu60stage::direct_stage_enabled(stageToggle,
+                                                 stageToggle ? aurora_get_frame_interpolation_fps() : 0);
+            if (stageToggle && !stageOn) { g_stageTable.clear(); g_stageActive = false; }
+            if (stageToggle || g_stageActive) {
+                const int arena = gpu60stage::stage_copy_arena(
+                    {c.srcBuf->label.c_str(), c.dstBuf->label.c_str(), c.srcBuf->size, c.dstBuf->size,
+                     c.srcOffset, c.dstOffset, c.size, c.srcBuf->usage, c.dstBuf->usage});
+                if (arena >= 0) {
+                    if (stageToggle && !stageOn)
+                        g_stageCounts.interpStanddowns.fetch_add(1, std::memory_order_relaxed);
+                    if (g_stageTable.note_source(c.srcBuf)) {
+                        g_stageSrcKeep = c.srcKeep;
+                        if (stageOn) g_stageCounts.batches.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    if (stageOn && g_stageSrcKeep && g_stageSrcKeep.get() == c.srcBuf) {
+                        g_stageTable.set(arena, c.srcBuf, c.dstBuf, c.srcOffset);
+                        g_stageActive = true;
+                        g_stageCounts.skipped.fetch_add(1, std::memory_order_relaxed);
+                        g_stageCounts.skippedBytes.fetch_add(c.size, std::memory_order_relaxed);
+                        break;
+                    }
+                    if (stageOn) g_stageCounts.fallbacks.fetch_add(1, std::memory_order_relaxed);
+                    g_stageTable.erase(arena);  // the real copy below is the truth
+                    g_stageActive = g_stageTable.active();
+                }
+            }
+            if (cr) {
+                cr->copies[gp::CopB2B]++;
+                gp_buf_read(c.srcBuf, c.srcOffset, c.srcOffset + c.size);
+                gp_buf_write(c.dstBuf, c.dstOffset, c.dstOffset + c.size);
+            }
+            if (g_stageActive && (stage_remapped(c.srcBuf) || stage_remapped(c.dstBuf)))
+                g_stageCounts.otherCopies.fetch_add(1, std::memory_order_relaxed);
+            dkCmdBufCopyBuffer(R.cmd,
+                               g_stageActive ? stage_addr(c.srcBuf, c.srcOffset, false)
+                                             : c.srcBuf->block.gpu + c.srcOffset,
+                               g_stageActive ? stage_addr(c.dstBuf, c.dstOffset, false)
+                                             : c.dstBuf->block.gpu + c.dstOffset,
                                uint32_t(c.size));
             break;
+        }
         case CopyDesc::BufferToTexture:
         case CopyDesc::TextureToBuffer: {
             const bool up = c.kind == CopyDesc::BufferToTexture;
@@ -632,14 +1345,30 @@ private:
                 std::min(c.extent.height, tex->level_height(mip) - std::min(o.y, tex->level_height(mip)));
             if (w == 0 || h == 0) return;
             const uint32_t rows = c.rowsPerImage ? c.rowsPerImage : (h + tex->fmt.blockH - 1) / tex->fmt.blockH;
-            const DkCopyBuf b = {buf->block.gpu + (up ? c.srcOffset : c.dstOffset), c.bytesPerRow,
-                                 c.bytesPerRow * rows};
+            if (stage_remapped(buf)) g_stageCounts.otherCopies.fetch_add(1, std::memory_order_relaxed);
+            const DkCopyBuf b = {g_stageActive ? stage_addr(buf, up ? c.srcOffset : c.dstOffset, false)
+                                               : buf->block.gpu + (up ? c.srcOffset : c.dstOffset),
+                                 c.bytesPerRow, c.bytesPerRow * rows};
             const DkImageView v = level_view(*tex, mip);
             const DkImageRect r = {o.x, o.y, o.z, w, h, std::max<uint32_t>(c.extent.depthOrArrayLayers, 1)};
-            if (up) {
-                dkCmdBufCopyBufferToImage(R.cmd, &b, &v, &r, 0);
-            } else {
-                dkCmdBufCopyImageToBuffer(R.cmd, &v, &r, &b, 0);
+            if (cr) {
+                const uint64_t lo = up ? c.srcOffset : c.dstOffset;
+                const uint64_t hi = lo + uint64_t(c.bytesPerRow) * rows * std::max<uint32_t>(c.extent.depthOrArrayLayers, 1);
+                cr->copies[up ? gp::CopB2T : gp::CopT2B]++;
+                if (up) {
+                    gp_buf_read(buf, lo, hi);
+                    gp_tex_write(tex);
+                } else {
+                    gp_tex_read(tex);
+                    gp_buf_write(buf, lo, hi);
+                }
+            }
+            if (!gf15_copy_refused(tex, !up)) {
+                if (up) {
+                    dkCmdBufCopyBufferToImage(R.cmd, &b, &v, &r, 0);
+                } else {
+                    dkCmdBufCopyImageToBuffer(R.cmd, &v, &r, &b, 0);
+                }
             }
             break;
         }
@@ -665,7 +1394,13 @@ private:
             const DkImageView sv = level_view(*s, c.srcMip), dv = level_view(*d, c.dstMip);
             const uint32_t layers = std::max<uint32_t>(c.extent.depthOrArrayLayers, 1);
             const DkImageRect sr = {sx, sy, c.srcOrigin.z, w, h, layers}, dr = {dx, dy, c.dstOrigin.z, w, h, layers};
-            dkCmdBufCopyImage(R.cmd, &sv, &sr, &dv, &dr, 0);
+            if (cr) {
+                cr->copies[gp::CopT2T]++;
+                gp_tex_read(s);
+                gp_tex_write(d);
+            }
+            if (!gf15_copy_refused(s, true) && !gf15_copy_refused(d, false))
+                dkCmdBufCopyImage(R.cmd, &sv, &sr, &dv, &dr, 0);
             break;
         }
         }
@@ -692,6 +1427,7 @@ void record_bind_group(Encoder* e, OpType type, uint32_t index, WGPUBindGroup gr
 
 using namespace swdk;
 using namespace swdk::wg;
+namespace swdk { void gpu60_window_hook(uint64_t a, uint64_t b) { wg::gpu60_hook_impl(a, b); } }
 
 namespace {
 
@@ -967,7 +1703,8 @@ void __wrap_wgpuCommandEncoderCopyBufferToBuffer(WGPUCommandEncoder encoder, WGP
     if (!e) return;
     CopyDesc c;
     c.kind = CopyDesc::BufferToBuffer;
-    c.srcBuf = e->use(g_buffers.get(source));
+    c.srcKeep = g_buffers.get(source);
+    c.srcBuf = e->use(c.srcKeep);
     c.dstBuf = e->use(g_buffers.get(destination));
     c.srcOffset = sourceOffset;
     c.dstOffset = destinationOffset;
@@ -1240,6 +1977,7 @@ void __wrap_wgpuQueueSubmit(WGPUQueue queue, size_t commandCount, WGPUCommandBuf
             std::vector<PassDesc>().swap(e->passes);
             std::vector<uint32_t>().swap(e->words);
         }
+        stage_stamp_submit(serial);  // dkdirectstage: the staging slot this submit bound
         g_stats.submits++;
         flush();
         g_cpu.replayNs.fetch_add(now_ns() - r0, std::memory_order_relaxed);
@@ -1268,11 +2006,29 @@ void __wrap_wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer buffer, uint64_t bu
     std::unique_lock<std::mutex> lock = lock_queue_timed();
     g_stats.writes++;
     g_stats.writeBytes += size;
+    // dkdirectstage: no Aurora caller queue-writes a shared buffer today
+    // (depth peek and the prepare screen own theirs), but a write must land
+    // where the binds read, so a remapped destination redirects to its
+    // staging arena and waits on that slot's serial, counted on [g60stage].
+    if (const gpu60stage::RemapTable::Entry* se = g_stageActive ? g_stageTable.find(b.get()) : nullptr;
+        se && g_stageSrcKeep) {
+        bufferOffset += se->srcOffset;
+        b = g_stageSrcKeep;
+        g_stageCounts.queueWrites.fetch_add(1, std::memory_order_relaxed);
+    }
     if (b->lastSerial.load(std::memory_order_acquire) <= completed_serial()) {
         memcpy(b->block.cpu + bufferOffset, data, size);
+        if (gp::on())
+            if (gp::Rec* r = gp::rec()) r->qwFast++;
         return;
     }
     copy_begin();
+    if (gp::on())
+        if (gp::Rec* r = gp::rec()) {
+            r->qwUpload++;
+            r->copies[gp::CopWriteBuf]++;
+            gp_buf_write(b.get(), bufferOffset, bufferOffset + size);
+        }
     const auto* src = static_cast<const uint8_t*>(data);
     constexpr size_t kPiece = 4u << 20;
     for (size_t at = 0; at < size; at += kPiece) {
@@ -1329,10 +2085,16 @@ void __wrap_wgpuQueueWriteTexture(WGPUQueue queue, WGPUTexelCopyTextureInfo cons
         }
     }
     copy_begin();
+    if (gp::on())
+        if (gp::Rec* r = gp::rec()) {
+            r->qwUpload++;
+            r->copies[gp::CopWriteTex]++;
+            gp_tex_write(t.get());
+        }
     const DkCopyBuf b = {u.gpu, pitch, pitch * blocksH};
     const DkImageView v = level_view(*t, mip);
     const DkImageRect r = {o.x, o.y, o.z, w, h, layers};
-    dkCmdBufCopyBufferToImage(R.cmd, &b, &v, &r, 0);
+    if (!gf15_copy_refused(t.get(), false)) dkCmdBufCopyBufferToImage(R.cmd, &b, &v, &r, 0);
     keep_until_done(std::static_pointer_cast<void>(t));
 }
 
@@ -1628,7 +2390,14 @@ bool aurora_switch_dk_present(void* texture) {
     const int slot = swapchain_acquire(&imageFence);
     const uint64_t acquireNs = now_ns() - a0;
     std::unique_lock<std::mutex> lock(queue_mutex());
+    // gpupass: the present list's stamps bracket the GPU-side image wait, the Full barrier and the blit
+    const bool gpOn = gp::on();
+    if (gpOn) {
+        gp::stamp(gp::PresentWait0);
+        if (gp::Rec* r = gp::rec()) r->present = true;
+    }
     swapchain_wait(&imageFence);
+    if (gpOn) gp::stamp(gp::PresentWait1);
     const DkImage& target = swapchain_image(slot);
     DkImageView dst;
     dkImageViewDefaults(&dst, &target);
@@ -1644,6 +2413,10 @@ bool aurora_switch_dk_present(void* texture) {
     const uint32_t fx = (dw - fw) / 2, fy = (dh - fh) / 2;
     // the picture's draws done (whatever ran last)
     dkCmdBufBarrier(R.cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+    if (gpOn) {
+        gp_barrier(gp::BarPresent);
+        gp::stamp(gp::PresentBlit0);
+    }
     static uint64_t s_presentCalls = 0;
     const uint64_t presentCall = ++s_presentCalls;
     if (g_diag.picDump) pic_dump_maybe(*t, presentCall);
@@ -1657,15 +2430,22 @@ bool aurora_switch_dk_present(void* texture) {
         dkCmdBufClearColorFloat(R.cmd, 0, DkColorMask_RGBA, g_diag.magenta ? 1.0f : 0.0f, 0.0f,
                                 g_diag.magenta ? 1.0f : 0.0f, 1.0f);
         dkCmdBufBarrier(R.cmd, DkBarrier_Fragments, 0);
+        if (gpOn) gp_barrier(gp::BarPresentClear);
     }
     const DkImageView src = level_view(*t, 0);
     const DkImageRect sr = {0, 0, 0, sw, sh, 1};
     const DkImageRect dr = {fx, fy, 0, fw, fh, 1};
     // The CRT post filter replaces the blit while a step is on (crt_present
     // above); off, or if the pass could not be built, the blit stands.
-    if (!crt_present(*t, dst, fx, fy, fw, fh, dw, dh))
+    if (!crt_present(*t, dst, fx, fy, fw, fh, dw, dh)) {
+        // 2D-engine reader witness: v1 compresses the EFB alone, so this
+        // should read 0 unless the picture ever becomes the EFB itself.
+        if (t->hwCompressed) g_gf15.blitColorSrc.fetch_add(1, std::memory_order_relaxed);
         dkCmdBufBlitImage(R.cmd, &src, &sr, &dst, &dr, DkBlitFlag_FilterLinear, 0);
+    }
+    if (gpOn) gp::stamp(gp::PresentBlit1);
     g_copyRun = true;  // the next draw into Aurora's picture waits for the blit
+    g_gp.runFromPresent = true;
     keep_until_done(std::static_pointer_cast<void>(t));
     flush();
     if (g_diag.bufDump) buf_dump_maybe(presentCall);
