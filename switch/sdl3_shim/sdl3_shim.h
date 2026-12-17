@@ -3,6 +3,8 @@
 
 #include <SDL3/SDL.h>
 
+#include "sdl3_shim_gamepad_form.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -20,25 +22,8 @@ void sdl3_shim_gamepad_pump(void);
 bool sdl3_shim_gamepad_connected(void);
 SDL_Gamepad* sdl3_shim_gamepad_if_open(void);
 
-// The physical form feeding the one gamepad, sampled from libnx HID on every
-// pump (the Npad style set of the handheld and player 1 sources the pad
-// merges, each checked against that style's connected state; never inferred
-// from touch, docking or the SDL identity, which stays the generic Switch
-// controller). UNKNOWN before the first pump, when no standard controller is
-// connected (debug-server input alone, or a non-standard style only), and
-// when the handheld controls and a player 1 controller are connected at
-// once, because the merged pad then has no single form. JOY_LEFT and
-// JOY_RIGHT only report what HID says: the shim has no single-Joy-Con map,
-// rumble or sensor path, so they are not a support claim.
-typedef enum Sdl3ShimGamepadForm {
-    SDL3_SHIM_GAMEPAD_FORM_UNKNOWN = 0,
-    SDL3_SHIM_GAMEPAD_FORM_HANDHELD,  // attached or built-in controls
-    SDL3_SHIM_GAMEPAD_FORM_FULL_KEY,  // HID FullKey style (Pro Controller)
-    SDL3_SHIM_GAMEPAD_FORM_JOY_DUAL,  // paired Joy-Cons as player 1
-    SDL3_SHIM_GAMEPAD_FORM_JOY_LEFT,  // single left Joy-Con as player 1
-    SDL3_SHIM_GAMEPAD_FORM_JOY_RIGHT, // single right Joy-Con as player 1
-} Sdl3ShimGamepadForm;
-
+// The physical form feeding the one gamepad (Sdl3ShimGamepadForm, in
+// sdl3_shim_gamepad_form.h with the decision and its logging tracker).
 // Any thread may call these; they read the last pump's sample.
 Sdl3ShimGamepadForm sdl3_shim_gamepad_form(void);
 // Starts at 0 and rises by one each time the sampled form changes, so a

@@ -14,7 +14,11 @@ calls Aurora makes; WiiCompiled's runtime makes more, so this copy adds them. Ch
   Npad style sets, each checked against that style's connected state) and publishes it as
   `sdl3_shim_gamepad_form()` and friends in `sdl3_shim.h`, with UNKNOWN for no standard
   controller or both sources at once. The SDL name, type and product stay the generic Switch
-  controller, and a reported single Joy-Con is not a support claim.
+  controller, and a reported single Joy-Con is not a support claim. The form decision and
+  its logging tracker are pure (`sdl3_shim_gamepad_form.h`, host-tested): the first sample
+  always logs, UNKNOWN included, then a line only when the raw diagnostic tuple (form,
+  merged pad, both style sets, which checked styles returned a state and which said
+  connected) changes.
 - `sdl3_shim_audio.c`: a per-stream gain (starts at 1.0, applied when samples are queued) and
   `SDL_SetAudioStreamGain`, which the runtime's volume setting calls.
 - `sdl3_shim_events.c`: `SDL_PumpEvents`, a public wrapper over the shim's existing pump.
