@@ -35,6 +35,8 @@ static PadState g_pad;
 static Mutex g_lock;
 static u64 g_buttons;
 static HidAnalogStickState g_sticks[2];
+static Sdl3ShimGamepadForm g_form;  // last pump's sample; UNKNOWN until then
+static unsigned g_form_generation;
 
 // Six-axis motion: player 1's devices in the pump's priority order (the handheld
 // sensor, a Pro Controller, paired Joy-Cons left then right). The pump stashes the
@@ -249,6 +251,73 @@ static void queue_button_events(u64 published, bool connected) {
     }
 }
 
+// The physical form behind the merged pad (sdl3_shim.h). padUpdate merges the
+// handheld and player 1 sources into one sample, so each source is asked on
+// its own: hidGetNpadStyleSet names the styles HID has assigned to it, and a
+// style counts only when its newest state also says connected, so a style
+// set left behind by a controller that has gone cannot publish a form. The
+// SDL name, type and product below stay the generic Switch controller on
+// purpose: consumers pick their button table from those, and the form is
+// published only through this API.
+typedef size_t (*NpadStates)(HidNpadIdType id, HidNpadCommonState* states, size_t count);
+
+static bool npad_style_connected(HidNpadIdType id, u32 style_set, HidNpadStyleTag style,
+                                 NpadStates get_states) {
+    if ((style_set & (u32)style) == 0)
+        return false;
+    HidNpadCommonState state;
+    return get_states(id, &state, 1) > 0 &&
+           (state.attributes & HidNpadAttribute_IsConnected) != 0;
+}
+
+static Sdl3ShimGamepadForm sample_gamepad_form(void) {
+    // Player 1 in assignment order: a full or dual assignment is checked
+    // before the single-Joy-Con styles, so extra style bits on the same Npad
+    // cannot turn a paired controller into a single one. Styles outside the
+    // standard set this shim configures (GameCube, generic System and the
+    // rest) match nothing here and stay UNKNOWN rather than being renamed.
+    static const struct {
+        HidNpadStyleTag style;
+        Sdl3ShimGamepadForm form;
+        NpadStates get_states;
+    } kPlayer1Forms[] = {
+        {HidNpadStyleTag_NpadFullKey, SDL3_SHIM_GAMEPAD_FORM_FULL_KEY, hidGetNpadStatesFullKey},
+        {HidNpadStyleTag_NpadJoyDual, SDL3_SHIM_GAMEPAD_FORM_JOY_DUAL, hidGetNpadStatesJoyDual},
+        {HidNpadStyleTag_NpadJoyLeft, SDL3_SHIM_GAMEPAD_FORM_JOY_LEFT, hidGetNpadStatesJoyLeft},
+        {HidNpadStyleTag_NpadJoyRight, SDL3_SHIM_GAMEPAD_FORM_JOY_RIGHT,
+         hidGetNpadStatesJoyRight},
+    };
+    const bool handheld = npad_style_connected(
+        HidNpadIdType_Handheld, hidGetNpadStyleSet(HidNpadIdType_Handheld),
+        HidNpadStyleTag_NpadHandheld, hidGetNpadStatesHandheld);
+    Sdl3ShimGamepadForm player1 = SDL3_SHIM_GAMEPAD_FORM_UNKNOWN;
+    const u32 player1_styles = hidGetNpadStyleSet(HidNpadIdType_No1);
+    for (size_t i = 0; i < sizeof kPlayer1Forms / sizeof kPlayer1Forms[0]; ++i) {
+        if (npad_style_connected(HidNpadIdType_No1, player1_styles, kPlayer1Forms[i].style,
+                                 kPlayer1Forms[i].get_states)) {
+            player1 = kPlayer1Forms[i].form;
+            break;
+        }
+    }
+    // Both sources live (attached controls plus a player 1 controller): the
+    // pad merges their input, so naming either one would be a guess.
+    if (handheld && player1 != SDL3_SHIM_GAMEPAD_FORM_UNKNOWN)
+        return SDL3_SHIM_GAMEPAD_FORM_UNKNOWN;
+    return handheld ? SDL3_SHIM_GAMEPAD_FORM_HANDHELD : player1;
+}
+
+const char* sdl3_shim_gamepad_form_name(Sdl3ShimGamepadForm form) {
+    switch (form) {
+    case SDL3_SHIM_GAMEPAD_FORM_HANDHELD: return "handheld";
+    case SDL3_SHIM_GAMEPAD_FORM_FULL_KEY: return "full-key";
+    case SDL3_SHIM_GAMEPAD_FORM_JOY_DUAL: return "joy-dual";
+    case SDL3_SHIM_GAMEPAD_FORM_JOY_LEFT: return "joy-left";
+    case SDL3_SHIM_GAMEPAD_FORM_JOY_RIGHT: return "joy-right";
+    case SDL3_SHIM_GAMEPAD_FORM_UNKNOWN:
+    default: return "unknown";
+    }
+}
+
 void sdl3_shim_gamepad_pump(void) {
     if (!g_initialized)
         return;
@@ -260,8 +329,14 @@ void sdl3_shim_gamepad_pump(void) {
     mutexUnlock(&g_lock);
     padUpdate(&g_pad);
     const bool attached = padIsConnected(&g_pad);
+    const Sdl3ShimGamepadForm form = sample_gamepad_form();
     bool connected = attached;
     mutexLock(&g_lock);
+    const bool form_changed = form != g_form;
+    if (form_changed) {
+        g_form = form;
+        ++g_form_generation;
+    }
     u64 buttons = attached ? padGetButtons(&g_pad) : 0;
     g_sticks[0] = padGetStickPos(&g_pad, 0);
     g_sticks[1] = padGetStickPos(&g_pad, 1);
@@ -302,6 +377,8 @@ void sdl3_shim_gamepad_pump(void) {
         s_attached = attached;
         fprintf(stderr, "[switch] controller %s (handheld or player 1)\n", attached ? "connected" : "not connected");
     }
+    if (form_changed)
+        fprintf(stderr, "[switch] controller form %s\n", sdl3_shim_gamepad_form_name(form));
     // Added before any button event, removed after the disconnect's ups.
     const bool was_connected = g_connected;
     if (connected && !was_connected) {
@@ -332,6 +409,20 @@ void SDL_CloseGamepad(SDL_Gamepad* gamepad) {
 bool sdl3_shim_gamepad_connected(void) { return g_connected; }
 
 SDL_Gamepad* sdl3_shim_gamepad_if_open(void) { return g_open > 0 ? &g_gamepad : NULL; }
+
+Sdl3ShimGamepadForm sdl3_shim_gamepad_form(void) {
+    mutexLock(&g_lock);
+    const Sdl3ShimGamepadForm form = g_form;
+    mutexUnlock(&g_lock);
+    return form;
+}
+
+unsigned sdl3_shim_gamepad_form_generation(void) {
+    mutexLock(&g_lock);
+    const unsigned generation = g_form_generation;
+    mutexUnlock(&g_lock);
+    return generation;
+}
 
 bool SDL_GetGamepadButton(SDL_Gamepad* gamepad, SDL_GamepadButton button) {
     if (gamepad != &g_gamepad)

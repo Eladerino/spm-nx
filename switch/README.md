@@ -16,7 +16,7 @@ own PC against your own disc image, and only its generated C++ is compiled here.
 | **Runs on** | A modded Nintendo Switch (Atmosphère), handheld or docked, launched by title takeover |
 | **You supply** | Your own USA disc of Super Paper Mario (R8PE01, revision 0), extracted to `game/` |
 | **Output** | 1280x720 in both modes, for now |
-| **Settings** | The game's own Options menu: hold `-` for half a second, or press HOME |
+| **Settings** | The game's own Options menu: hold `-` for half a second |
 | **Saves, settings, caches** | `sdmc:/switch/spm-nx/UserData/`, created at runtime, yours to keep |
 | **First session tip** | Run **Options > Game > Prepare graphics** once to build the shader caches ahead of play (see "Prepare graphics" below) |
 | **Known open problem** | Performance in heavy 3D areas (see "Known issues and performance") |
@@ -139,14 +139,15 @@ Three of those deserve a line each:
 
 Holding `-` for about half a second opens the game's Options menu (upstream's, since
 v1.0.6); a short press is still the game's `-`, and opens the game's Controls screen.
-The HOME button opens the same menu, which is why the game's own on-screen hints point
-you at "HOME > Options". It
+No Switch button maps to HOME in this port, so held `-` is the route. It
 has eight pages: Game, Display, Sound, Controls, Cheats, Mods, and this port's own
 Developer and Diagnostics pages. Move with the D-pad or the left stick, switch pages with
-L and R, select or adjust with A, B or X, and close the menu with Y or HOME. Those
-buttons follow the Controls page bindings (select sits on the buttons bound to Jump and
-to A, back sits on the button bound to 1), so remapping those actions remaps the menu
-with them. While the menu is open the game pauses and does
+L and R, select with B, A or Y, and back out with X (holding `-` also closes it).
+Those buttons follow the Controls page bindings: select sits on Jump plus Flip, back
+on Use a Pixl, and a button shared between them only backs out. The last confirm,
+cancel or pause button cannot be cleared, and the Controls screen row shows all three
+of its default buttons (`-`, L and ZL). The stick-click ring is the exception: A
+chooses and B backs out there, fixed, whatever the remaps say. While the menu is open the game pauses and does
 not receive pad input, so nothing moves behind it. Rows that do not apply on the Switch are not shown: there are no keyboard
 bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
 
@@ -169,14 +170,25 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   left stick puts that slot's built-in binding back. Changes apply immediately,
   no restart. The PC build's separate Controller rows for players 2 to 4 are not shown
   on Switch: this game is single-player, and player 1 is this list.
-- **Display** holds Resolution, Aspect ratio, the FPS counter, the CRT filter and Vignette (post effects on the finished picture, both off by default) and Texture replacements
-  (the master switch for the replacement button icons and prompt pictures; takes effect
-  after a restart). **Sound** holds the Master, Music, Sound effects, Voices and UI
+- **Display** groups its rows under three headings. Picture holds Resolution, Aspect ratio and
+  Texture replacements (the master switch for the replacement button icons and prompt
+  pictures; takes effect after a restart). Effects holds Bloom, Spinning coins (Aurora's
+  animated tile patches, including spinning coins and ? blocks), and the CRT filter and
+  Vignette (post effects on the finished picture, both off by default). On screen holds the
+  FPS counter and Menu look. Bloom and Spinning coins were on the Developer page until
+  December 2026; they save to the same keys as before, so a setting made there carries over.
+- **Menu look** picks how this menu is drawn: Classic, upstream's card and the default, or
+  Notebook, the port's own look, which draws the same pages as a notebook page with bookmark
+  tabs, a highlighter on the chosen row and the help text on a taped note. It changes at once
+  and is saved as `menu_look` (`classic` or `notebook`) under `[video]`; Reset all settings
+  puts it back to Classic. Both looks name the pad buttons that select and close the menu as
+  they are bound on the Controls page, so the footer stays right after a remap.
+- **Sound** holds the Master, Music, Sound effects, Voices and UI
   volumes, and Mute.
 - **Developer** and **Diagnostics** are this port's own two pages, added after upstream's
   six (they replaced a separate Developer shell, which has been retired). Developer holds
-  Bloom, Disable copy filter, Skip draws while shaders compile, Frame graph, the Audio
-  mix worker toggle, Spinning coins, a Texture dumps switch (writes every unmatched
+  Disable copy filter, Skip draws while shaders compile, Frame graph, the Audio
+  mix worker toggle, a Texture dumps switch (writes every unmatched
   texture to `Cache/texture_dumps` under the name a replacement would use, for making
   new replacement pictures; takes effect after a restart),
   and a Clear shader cache row (deletes the compiled shader cache on the next launch; the
@@ -221,7 +233,8 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   indirect-call override (`REGISTER_INDIRECT_CALL_OVERRIDE`, abi_bridge.h),
   which routes function-pointer calls to a wrapper without registering a
   native, so no fresh translation is needed.
-  God mode (`godmode`, default off) is for test runs: HP stays full from boot,
+  God mode (`godmode`, default off), under its own Test helpers heading, is for
+  test runs: HP stays full from boot,
   like the Infinite HP cheat, but it lives in dk_diag.txt (`godmode=1`), so it
   is already on after every boot and scripted runs never drive the Cheats page.
   It is separate from the cheat, so turning either off leaves the other on.
@@ -382,7 +395,7 @@ compiles the first time it appears, and that first appearance can stutter. **Pre
 graphics** does that compiling ahead of play, on your own console, from your own copy of
 the game:
 
-1. Load a save and open **Options > Game > Prepare graphics** (hold `-`, or press HOME).
+1. Load a save and open **Options > Game > Prepare graphics** (hold `-`).
    The title screen also points at the row, once, on an install that has never run it.
 2. The port copies your save folder to `UserData/PrepareGraphics/save` first. The sweep
    itself never saves, and the copy is put back when it ends.
@@ -528,9 +541,10 @@ player's own console; see its section above.
   takeover (hold R while starting a game), not from the album, and check that the extracted disc
   is in `sdmc:/switch/spm-nx/game/` (that folder itself contains `files` and `sys`).
 - **Reporting a bug.** Attach `UserData/Logs/stderr.log` from the SD card; it is written fresh
-  every run, and the run before it is kept as `UserData/Logs/stderr.prev.log`, so if you launched
-  the game again after the problem, attach that one too. If the game crashed, also attach
-  `UserData/Logs/crash.txt`, which holds the crash handler's register dump and backtrace.
+  every run, and the run before it is kept as `UserData/Logs/stderr.prev.log` (capped at 16 MiB,
+  head and tail kept), so if you launched the game again after the problem, attach that one too.
+  If the game crashed, also attach `UserData/Logs/crash.txt`, which holds the crash handler's
+  register dump and backtrace.
 - **Graphics glitches after an update.** Delete `UserData/dksh_cache.bin` to force every shader
   to recompile on the next run. Shaders that fail to compile are dumped to
   `UserData/Logs/shaderfail_*`; attach those to a graphics bug report.

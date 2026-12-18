@@ -343,10 +343,12 @@ COMPOSITE_KINDS = ("disc", "face", "glyph", "plaindisc")
 # letter sits at that seat on a Nintendo pad. letters/ holds the letter fitted the discs' way
 # (letter_image); faces/ holds the whole icon's holes, the face prompts' symbol. A binding whose
 # primary token has no entry here (a stick direction, L, ZL, a stick click) keeps the baked
-# overlay, which is the default binding's letter.
+# overlay, which is the default binding's letter. ZR reads ZR from its own Kenney file, never
+# R: its two-letter mask is wider than a face letter, and at LETTER_FRACTION it still fits
+# inside a disc's inner face (checked when the file joined the vendored set).
 COMPOSITE_TOKENS = {"a": "switch_button_b", "b": "switch_button_a", "x": "switch_button_y",
                     "y": "switch_button_x", "rightshoulder": "switch_button_r",
-                    "righttrigger": "switch_button_r"}
+                    "righttrigger": "switch_button_zr"}
 
 
 def render_overlay(kind, buttons, style, w, h):
@@ -480,23 +482,55 @@ def panel_and_ui(out, style, icon_names=None, spots=None):
         name = (icon_names or {}).get(action, STYLES[style][button])
         render_svg(style, name, 128).save(os.path.join(out, "ui", action + ".png"))
     if style == "nintendo":
-        # Per-button art for the panel's dynamic callouts (DrawControlsPanel in
-        # settings_overlay.cpp): one icon per SDL button name, plus buttons.txt saying where
-        # each named button sits on controller.png, so a callout can follow the player's own
+        # Per-button art for the panel's dynamic callouts and the Options binding table
+        # (DrawControlsPanel and DrawOptionsMenu in settings_overlay.cpp, through the one
+        # token map in controls_model.h): one icon per input the vendored Kenney set can
+        # draw truthfully, plus buttons.txt saying where a button sits on controller.png
+        # where the picture actually shows it, so a callout can follow the player's own
         # bindings instead of the defaults. The names are SDL's positional ones (a = south,
         # b = east, x = west, y = north) and each picture is the Switch letter printed at that
         # seat, each rendered from its Kenney file (the A file joined the vendored set from
-        # the same pack, 1.5; its B/X/Y files are byte-identical to the ones already here).
+        # the same pack, 1.5; its B/X/Y files are byte-identical to the ones already here, and
+        # the shoulder, trigger, system, D-pad and stick files joined it the same way,
+        # byte-identical copies of the pack's Vector set). leftstick/rightstick stay the plain
+        # sticks (the panel's seats and Move); the clicks a binding token means are the
+        # separate _press files, and the stick directions carry Kenney's own arrows. The art
+        # is white with see-through details (a D-pad direction's arm is red), so the runtime
+        # draws it on an ink chip and never tints it past a fade's alpha. No file here means
+        # no truthful art (misc1, paddles, touchpad): those inputs keep their text label.
         button_icons = {"a": "switch_button_b", "b": "switch_button_a", "x": "switch_button_y",
                         "y": "switch_button_x",
-                        "rightshoulder": "switch_button_r", "righttrigger": "switch_button_r",
-                        "leftstick": "switch_stick_l", "rightstick": "switch_stick_r"}
+                        "leftshoulder": "switch_button_l", "rightshoulder": "switch_button_r",
+                        "lefttrigger": "switch_button_zl", "righttrigger": "switch_button_zr",
+                        "back": "switch_button_minus", "start": "switch_button_plus",
+                        "guide": "switch_button_home",
+                        "dpad": "switch_dpad", "dpup": "switch_dpad_up",
+                        "dpdown": "switch_dpad_down", "dpleft": "switch_dpad_left",
+                        "dpright": "switch_dpad_right",
+                        "leftstick": "switch_stick_l", "rightstick": "switch_stick_r",
+                        "leftstick_press": "switch_stick_l_press",
+                        "rightstick_press": "switch_stick_r_press",
+                        "leftstick_up": "switch_stick_l_up", "leftstick_down": "switch_stick_l_down",
+                        "leftstick_left": "switch_stick_l_left",
+                        "leftstick_right": "switch_stick_l_right",
+                        "rightstick_up": "switch_stick_r_up",
+                        "rightstick_down": "switch_stick_r_down",
+                        "rightstick_left": "switch_stick_r_left",
+                        "rightstick_right": "switch_stick_r_right"}
         os.makedirs(os.path.join(out, "ui", "buttons"), exist_ok=True)
         for token, name in button_icons.items():
             render_svg(style, name, 128).save(os.path.join(out, "ui", "buttons", token + ".png"))
+        # Seats the Pro picture actually shows. The D-pad centre is measured from the
+        # generated picture's own detail cut-outs (the cross component, x 0.298-0.416,
+        # y 0.427-0.600; the same measurement reproduces the stick and face spots above),
+        # and all four directions share it, as on the handheld slab. L, ZL, ZR, Plus, Minus
+        # and Home are not in this picture, so they get no spot and no leader line; ZR used
+        # to borrow R's spot and art, and does neither now.
         button_spots = {"a": (0.763, 0.397), "b": (0.843, 0.310), "x": (0.682, 0.310), "y": (0.763, 0.222),
-                        "rightshoulder": (0.78, stylish_y), "righttrigger": (0.78, stylish_y),
-                        "leftstick": spots["move"], "rightstick": spots["tippi"]}
+                        "rightshoulder": (0.78, stylish_y),
+                        "leftstick": spots["move"], "rightstick": spots["tippi"],
+                        "dpup": (0.357, 0.514), "dpdown": (0.357, 0.514),
+                        "dpleft": (0.357, 0.514), "dpright": (0.357, 0.514)}
         with open(os.path.join(out, "buttons.txt"), "w", encoding="ascii") as f:
             # <sdl button name> <x> <y>: where that button is, in fractions of controller.png
             for token, (fx, fy) in button_spots.items():

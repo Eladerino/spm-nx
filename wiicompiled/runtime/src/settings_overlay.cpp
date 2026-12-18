@@ -6,6 +6,8 @@
 #include <cstdlib>
 extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint32_t* height);
 #include "netplay/game_layout.h"
+#include "controls_model.h"
+#include "options_notebook.h"
 #include "netplay_lobby.h"
 #include "netplay_ui.h"
 #include "settings_overlay.h"
@@ -25,6 +27,9 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "memory.h"
 #include "wii_remote_input.h"
 #include "virtual_remote.h"
+#if defined(__SWITCH__)
+#include "sdl3_shim.h"  // the one declaration of the pad form query
+#endif
 
 #include <imgui.h>
 #include <SDL3/SDL_events.h>
@@ -844,8 +849,8 @@ struct RebindState {
 // through RuntimeConfigFile::SetGamepadBinding and live-applied through
 // VirtualRemote::ReloadPadLayouts. The binding helpers mirror the ones the
 // Switch settings menu's Controls tab used for the same table.
-int g_optGamepadCapture = -1;  // gamepad cell (action * 2 + slot) waiting for an input, or -1
-int g_optGamepadCol = 0;       // the gamepad table's focused cell: 0 the first slot, 1 the second
+int g_optGamepadCapture = -1;  // gamepad cell (action * 4 + slot) waiting for an input, or -1
+int g_optGamepadCol = 0;       // the gamepad table's focused cell (a third cell only where a third input exists)
 
 // Display names for the [gamepad] actions. The config grammar keeps the inherited keys
 // ("run", "a", "plus", "minus"), but the menu names what each input actually does in SPM:
@@ -889,7 +894,9 @@ std::vector<std::string> GamepadBindingNames(int style, int action) {
     // Drop the unbound word wherever it sits, so it is never drawn as a
     // button (the Controls panel and the prompt compositor read this list).
     names.erase(std::remove(names.begin(), names.end(), std::string(VirtualRemote::kPadUnboundValue)), names.end());
-    return names;
+    // Unknown hand-edited names are dropped by the pad parser, so no
+    // surface may draw them as live inputs (controls_model.h).
+    return controls_model::ValidOnly(names);
 }
 
 void WriteGamepadBindingNames(int style, int action, std::vector<std::string> names) {
@@ -916,6 +923,77 @@ void WriteGamepadBindingNames(int style, int action, std::vector<std::string> na
     RuntimeConfigFile::SetGamepadBinding(std::string(styleName) + "_" + actionKey, joined);
 }
 
+// The lockout guard (controls_model.h): a binding edit that would leave
+// menus without a distinct confirm, a cancel or a pause button is refused
+// whole, and the row's help says why. An empty Jump with a bound Flip is
+// not a lockout and is allowed; Back wins a shared Confirm/Back press
+// (FilterMenuInput), so partial overlap is allowed too.
+std::string g_controlsGuardNote;
+int g_controlsGuardAction = -1;
+std::string g_controlsRepairNote;
+
+controls_model::Bindings BindingsFor(int style) {
+    controls_model::Bindings b;
+    for (int action = 0; action < 12; ++action) b[size_t(action)] = GamepadBindingNames(style, action);
+    return b;
+}
+
+bool GuardedWriteGamepadNames(int style, int action, const std::vector<std::string>& names) {
+    controls_model::Bindings candidate = BindingsFor(style);
+    candidate[size_t(action)] = controls_model::ValidOnly(names);
+    const std::string reason = controls_model::LockoutReason(candidate);
+    if (!reason.empty()) {
+        g_controlsGuardNote = reason;
+        g_controlsGuardAction = action;
+        return false;
+    }
+    g_controlsGuardNote.clear();
+    g_controlsGuardAction = -1;
+    WriteGamepadBindingNames(style, action, candidate[size_t(action)]);
+    VirtualRemote::ReloadPadLayouts();
+    return true;
+}
+
+// Load-time repair of a hand-edited lockout, once per style: minimal
+// defaults back (checked against the live config), persisted, and named
+// on the Controls page. Deliberate unbinds that are not lockouts stay.
+void EnsureControlsUsable(int style) {
+    static bool done[3] = {};
+    if (style < 0 || style > 2 || done[style]) return;
+    done[style] = true;
+    controls_model::Bindings b = BindingsFor(style), defaults;
+    for (int action = 0; action < 12; ++action) {
+        const char* fallback = VirtualRemote::PadDefaultBinding(style, action);
+        defaults[size_t(action)] = SplitBindingNames(fallback != nullptr ? fallback : "");
+    }
+    const controls_model::Bindings before = b;
+    const std::string note = controls_model::Repair(b, defaults);
+    if (note.empty()) return;
+    for (int action = 0; action < 12; ++action)
+        if (b[size_t(action)] != before[size_t(action)]) WriteGamepadBindingNames(style, action, b[size_t(action)]);
+    VirtualRemote::ReloadPadLayouts();
+    g_controlsRepairNote = note;
+    std::fprintf(stderr, "[controls] load-time repair, style %d: %s\n", style, note.c_str());
+}
+
+// The one hook for the pad's physical form: the shim's HID sample
+// (sdl3_shim_gamepad_form), never touch or docking. Unknown and a single
+// Joy-Con get the generic picture with no support claim.
+enum class ControlsPadForm { Generic, Handheld, Gamepad, JoyDual, SingleJoyCon };
+ControlsPadForm ControlsPadFormNow() {
+#if defined(__SWITCH__)
+    switch (sdl3_shim_gamepad_form()) {
+    case SDL3_SHIM_GAMEPAD_FORM_HANDHELD: return ControlsPadForm::Handheld;
+    case SDL3_SHIM_GAMEPAD_FORM_FULL_KEY: return ControlsPadForm::Gamepad;
+    case SDL3_SHIM_GAMEPAD_FORM_JOY_DUAL: return ControlsPadForm::JoyDual;
+    case SDL3_SHIM_GAMEPAD_FORM_JOY_LEFT:
+    case SDL3_SHIM_GAMEPAD_FORM_JOY_RIGHT: return ControlsPadForm::SingleJoyCon;
+    case SDL3_SHIM_GAMEPAD_FORM_UNKNOWN: break;
+    }
+#endif
+    return ControlsPadForm::Generic;
+}
+
 void BindGamepadSlot(int style, int action, int slot, const std::string& name) {
     std::vector<std::string> names = GamepadBindingNames(style, action);
     if (slot < static_cast<int>(names.size()) && names[static_cast<size_t>(slot)] == name) {
@@ -931,8 +1009,7 @@ void BindGamepadSlot(int style, int action, int slot, const std::string& name) {
     } else {
         names.push_back(name);  // slot 1 with a shorter list appends as the only entry
     }
-    WriteGamepadBindingNames(style, action, names);
-    VirtualRemote::ReloadPadLayouts();
+    GuardedWriteGamepadNames(style, action, names);
 }
 
 // The left stick click during a gamepad capture: the slot goes back to the
@@ -951,8 +1028,7 @@ void RestoreGamepadSlotDefault(int style, int action, int slot) {
     } else if (slot < static_cast<int>(names.size())) {
         names.erase(names.begin() + slot);
     }
-    WriteGamepadBindingNames(style, action, names);
-    VirtualRemote::ReloadPadLayouts();
+    GuardedWriteGamepadNames(style, action, names);
 }
 
 void ResetGamepadBindings(int style) {
@@ -1002,6 +1078,65 @@ std::string GamepadBindingLabel(const std::string& name, int style) {
     return name;
 }
 
+// The Kenney button icons (UserData/button_icons/nintendo/ui/buttons,
+// tools/make-button-icons.py), loaded lazily once per style and file and
+// shared by the Controls panel and both Options looks. The token map is
+// controls_model::ButtonIconFile, the one place that decides which art an
+// input gets. Only the Nintendo set ships per-button art, so Xbox and
+// PlayStation, a token with no truthful art (misc1, paddles, touchpad) and
+// a missing icons folder all come back empty and the caller keeps its text
+// label: an icon never replaces a label with nothing, and a missing file is
+// only looked for once.
+struct ButtonIcon {
+    ImTextureID id{};
+    float aspect = 1.0f;
+};
+const ButtonIcon& ButtonIconFor(int style, const std::string& token) {
+    static const ButtonIcon kNone;
+    if (style != 2) return kNone;  // the generated Switch set alone
+    const std::string file = controls_model::ButtonIconFile(token);
+    if (file.empty()) return kNone;
+    static std::unordered_map<std::string, ButtonIcon> cache;
+    const std::string key = std::to_string(style) + "/" + file;
+    const auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    ButtonIcon icon;
+    const auto path = RuntimeConfigFile::ApplicationDataDirectory() / "button_icons" / "nintendo" / "ui" /
+                      "buttons" / (file + ".png");
+    uint32_t w = 0, h = 0;
+    if (uint8_t* rgba = aurora_load_png_rgba(RuntimeConfigFile::PathToUtf8(path).c_str(), &w, &h)) {
+        if (w > 0 && h > 0) {
+            icon.id = aurora_imgui_add_texture(w, h, rgba);
+            icon.aspect = static_cast<float>(w) / static_cast<float>(h);
+        }
+        std::free(rgba);
+    }
+    return cache.emplace(key, icon).first->second;
+}
+// The ink chip's width at a chip height, or 0 when the token has no art to
+// draw, so a caller can lay a group out before drawing any of it.
+float ButtonIconWidth(int style, const std::string& token, float height) {
+    const ButtonIcon& icon = ButtonIconFor(style, token);
+    return icon.id ? height * icon.aspect + 4.0f : 0.0f;
+}
+// One icon on its ink chip, left edge at x and vertically centred on y, in
+// the caller's layout units through its own coordinate map. The Kenney art
+// is white with see-through details (a D-pad direction's arm is red), so it
+// needs the dark chip behind it to read at all and is never tinted past the
+// fade's alpha: an ink tint would kill the red arm and the letter holes.
+template <typename At>
+bool DrawButtonIcon(ImDrawList* list, const At& at, float scale, int style, const std::string& token, float x,
+                    float y, float height, int alpha = 255) {
+    const ButtonIcon& icon = ButtonIconFor(style, token);
+    if (!icon.id) return false;
+    const float iconW = height * icon.aspect;
+    list->AddRectFilled(at(x, y + height / 2), at(x + iconW + 4.0f, y - height / 2), IM_COL32(24, 18, 12, alpha),
+                        5.0f * scale);
+    list->AddImage(icon.id, at(x + 2.0f, y + height / 2), at(x + 2.0f + iconW, y - height / 2), ImVec2(0, 0),
+                   ImVec2(1, 1), IM_COL32(255, 255, 255, alpha));
+    return true;
+}
+
 // One gamepad slot's cell text in the Controls page's binding table: the
 // slot's label, with "(also on <action>)" noted when another shown action
 // answers to the same input: the button does both jobs in game, and the
@@ -1009,19 +1144,21 @@ std::string GamepadBindingLabel(const std::string& name, int style) {
 // display order with their resolved names, so the note names the first
 // conflicting action in that order. An empty slot never reaches here (the
 // builder draws "-" for it).
-std::string GamepadSlotCellText(int style, int action, const std::string& name,
+// The note alone, so a cell drawn as a Kenney icon can keep the conflict
+// beside the icon instead of dropping it with the label.
+std::string GamepadSlotCellNote(int action, const std::string& name,
                                 const std::vector<std::pair<int, std::vector<std::string>>>& shown) {
-    std::string text = GamepadBindingLabel(name, style);
     for (const auto& [other, otherNames] : shown) {
         if (other == action) continue;
-        if (std::find(otherNames.begin(), otherNames.end(), name) != otherNames.end()) {
-            text += " (also on ";
-            text += kGamepadActionLabels[other];
-            text += ")";
-            break;
-        }
+        if (std::find(otherNames.begin(), otherNames.end(), name) != otherNames.end())
+            return std::string("(also on ") + kGamepadActionLabels[other] + ")";
     }
-    return text;
+    return "";
+}
+std::string GamepadSlotCellText(int style, int action, const std::string& name,
+                                const std::vector<std::pair<int, std::vector<std::string>>>& shown) {
+    const std::string note = GamepadSlotCellNote(action, name, shown);
+    return GamepadBindingLabel(name, style) + (note.empty() ? "" : " " + note);
 }
 
 // The [gamepad] grammar name for a captured input (a gamepad button index,
@@ -1076,7 +1213,7 @@ void CompleteRebind(uint32_t value) {
         // The pad that was captured from sets the style table being edited.
         if (auto* pad = SDL_GetGamepadFromID(capture.instance)) {
             const int style = VirtualRemote::PadStyleOf(pad);
-            const int action = capture.target / 2, slot = capture.target % 2;
+            const int action = capture.target / 4, slot = capture.target % 4;
             if (value == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
                 // The right stick click cancels: the binding stays as it was.
             } else if (value == SDL_GAMEPAD_BUTTON_LEFT_STICK) {
@@ -3194,6 +3331,10 @@ void UpdateRadial() {
 // which while it is open is every press: Guide and the other click included.
 // A and B are the printed buttons: on the Switch shim A is EAST and B SOUTH;
 // elsewhere SDL's positional A/B are SOUTH and EAST.
+// Radial confirm/back stay the fixed Nintendo convention (A chooses, B
+// backs out, said in the ring, the row help and the README): following the
+// bound actions here would re-route a flown guard stack for a prompt that
+// is already truthful, so it is deliberately not done in this rebuild.
 bool RadialButton(int button, SDL_JoystickID which) {
 #if defined(__SWITCH__)
     constexpr int kConfirm = SDL_GAMEPAD_BUTTON_EAST, kBack = SDL_GAMEPAD_BUTTON_SOUTH;
@@ -3682,16 +3823,16 @@ void DrawControlsPanel() {
     struct Style {
         bool loaded = false;
         Sprite pad, icons[8];
-        // Per-button art: ui/buttons/<SDL name>.png and buttons.txt (where each named button
-        // sits on the picture). The badges pinned on the picture and the dynamic callouts
-        // both read these. Only the generated Switch set ships them; other styles keep the
-        // per-action icons for every callout.
-        Sprite buttonIcons[8];
-        ImVec2 buttonSpots[8];
-        bool buttonSpotLoaded[8] = {};
+        // buttons.txt: where each named button sits on the picture, for the seats the
+        // picture actually shows. The per-button art itself is the shared Kenney cache
+        // (ButtonIconFor), so the badges, the callouts and Options can never disagree.
+        // Only the generated Switch set ships either; other styles keep text.
+        ImVec2 buttonSpots[12];
+        bool buttonSpotLoaded[12] = {};
     };
-    static const char* const kButtonNames[8] = {"a", "b", "x", "y", "rightshoulder",
-                                                "righttrigger", "leftstick", "rightstick"};
+    static const char* const kButtonNames[12] = {"a", "b", "x", "y", "rightshoulder", "righttrigger",
+                                                 "leftstick", "rightstick", "dpup", "dpdown",
+                                                 "dpleft", "dpright"};
     static Style styles[3];
     static const char* const kActions[8] = {"", "", "move", "flip", "jump", "pixl", "tippi", "stylish"};
     Style& st = styles[style];
@@ -3711,63 +3852,36 @@ void DrawControlsPanel() {
         };
         st.pad = load(dir / "controller.png");
         for (int m = 2; m <= 7; ++m) st.icons[m] = load(dir / "ui" / (std::string(kActions[m]) + ".png"));
-        for (int b = 0; b < 8; ++b)
-            st.buttonIcons[b] = load(dir / "ui" / "buttons" / (std::string(kButtonNames[b]) + ".png"));
         std::string name;
         float fx = 0.0f, fy = 0.0f;
         std::ifstream buttons(dir / "buttons.txt");
         while (buttons >> name >> fx >> fy)
-            for (int b = 0; b < 8; ++b)
+            for (int b = 0; b < 12; ++b)
                 if (name == kButtonNames[b]) {
                     st.buttonSpots[b] = ImVec2(fx, fy);
                     st.buttonSpotLoaded[b] = true;
                 }
     }
-    if (!st.pad.id) return;
-
-    // Dynamic callouts: Flip, Jump, Use a Pixl and Shake follow the player's own bindings for
-    // this style, resolved from GamepadBindingNames at draw time. The primary binding's
-    // button supplies the callout's icon, the spot its label sits level with, and a smaller
-    // second icon when a second, different binding exists (that binding is also named in the
-    // sub-line). No association here reads the default table: a callout whose binding has no
-    // per-button art keeps the per-action icon, and one with no per-button spot stacks in its
-    // column instead of sitting level with the button the defaults would have used. Move and
-    // Use Tippi have no gamepad action to resolve (kMarkerAction < 0): per-action art, stacked.
-    static const int kMarkerAction[8] = {-1, -1, -1, 6, 4, 5, -1, 7};  // gamepad action per marker
-    const Sprite* iconFor[8];
-    const Sprite* secondaryFor[8];
-    ImVec2 spotFor[8];
-    bool spotLive[8] = {};
-    std::string alsoFor[8];
-    for (int m = 0; m < 8; ++m) {
-        iconFor[m] = &st.icons[m];
-        secondaryFor[m] = nullptr;
-    }
-    for (int m = 2; m <= 7; ++m) {
-        const int action = kMarkerAction[m];
-        if (action < 0) continue;
-        const std::vector<std::string> names = GamepadBindingNames(style, action);
-        if (names.empty()) continue;
-        for (int b = 0; b < 8; ++b) {
-            if (names[0] != kButtonNames[b]) continue;
-            if (st.buttonIcons[b].id) iconFor[m] = &st.buttonIcons[b];
-            if (st.buttonSpotLoaded[b]) {
-                spotFor[m] = st.buttonSpots[b];
-                spotLive[m] = true;
-            }
-            break;
-        }
-        if (names.size() > 1 && names[1] != names[0]) {
-            alsoFor[m] = "also " + GamepadBindingLabel(names[1], style);
-            for (int b = 0; b < 8; ++b)
-                if (names[1] == kButtonNames[b] && st.buttonIcons[b].id) secondaryFor[m] = &st.buttonIcons[b];
-        }
-    }
-
+    // The rebuild (mockup layout, live truth): one resolved model
+    // (controls_model.h) in both looks, same bounds, content, fixed
+    // callout slots and fades; Notebook changes chrome only. Example
+    // bindings in any drawing are never read: every tag comes from the
+    // live bindings, as the Kenney icon where the set has truthful art
+    // (ZR is ZR, never R) and a text tag where it does not, only an
+    // empty action reads not set,
+    // and a leader line is drawn only to a seat that is actually known.
+    // Missing controller art keeps the whole text panel.
+    EnsureControlsUsable(style);
+    const controls_model::Bindings binds = BindingsFor(style);
+#if defined(__SWITCH__)
+    const bool notebook = style == 2 && RuntimeConfigFile::MenuNotebook();
+#else
+    const bool notebook = false;
+#endif
+    const ControlsPadForm form = ControlsPadFormNow();
     static const std::shared_ptr<GameLayout::Font> font = GameLayout::LoadFont("papermarioset_US.bfn");
     const bool gameFont = GameLayout::FontReady(font.get());
     const GameLayout::View view = GameLayout::GameView();
-    // Layout units: the game's 832 x 456 canvas, origin at the centre, y up.
     const auto at = [&](float x, float y) { return ImVec2(view.centerX + x * view.gameScaleX, view.centerY - y * view.scale); };
     const auto a = [&](int v) { return static_cast<int>(v * alpha); };
     ImDrawList* list = ImGui::GetBackgroundDrawList();
@@ -3782,198 +3896,304 @@ void DrawControlsPanel() {
                           IM_COL32(rgba >> 24, (rgba >> 16) & 0xFF, (rgba >> 8) & 0xFF, a(rgba & 0xFF)), s);
         }
     };
-    const auto textWidth = [&](const char* s, float size) {
-        return gameFont ? GameLayout::MeasureText(*font, GameLayout::Utf16(s), size) : ImGui::CalcTextSize(s).x / view.scale;
+    const auto textWidth = [&](const std::string& s, float size) {
+        return gameFont ? GameLayout::MeasureText(*font, GameLayout::Utf16(s), size)
+                        : ImGui::CalcTextSize(s.c_str()).x / view.scale;
     };
+    const auto fit = [&](const std::string& s, float size, float maxW) {
+        const float w = textWidth(s, size);
+        return w > maxW && w > 0.0f ? size * maxW / w : size;
+    };
+    const auto labels = [&](const std::vector<std::string>& names, const char* sep = "/") {
+        std::string out;
+        for (const std::string& n : names) {
+            if (!out.empty()) out += sep;
+            out += GamepadBindingLabel(n, style);
+        }
+        return out;
+    };
+    const ImU32 ink = IM_COL32(24, 18, 12, a(255));
 
-    // The card, over the whole of the game's screen (its bubbles and remote), with a header.
-    // The paper style of the port's own menus (DrawOptionsMenu): cream card, ink border and
-    // ink text. The first panel kept its dark card through the badge rebuild and only changed
-    // layout, so on the console it read as the old panel; the palette is part of the design.
-    const ImVec2 c0 = at(-392.0f, 205.0f), c1 = at(392.0f, -218.0f);
+    // Page: the current outer bounds and opaque coverage in both looks.
     list->AddRectFilled(at(-380.0f, 193.0f), at(404.0f, -230.0f), IM_COL32(0, 0, 0, a(90)), 22.0f * view.scale);
-    list->AddRectFilled(c0, c1, IM_COL32(255, 252, 240, a(255)), 22.0f * view.scale);
-    list->AddRect(c0, c1, IM_COL32(24, 18, 12, a(255)), 22.0f * view.scale, 0, 4.0f * view.scale);
+    list->AddRectFilled(at(-392.0f, 205.0f), at(392.0f, -218.0f), IM_COL32(255, 252, 240, a(255)), 22.0f * view.scale);
+    if (notebook) {
+        for (float ly = 142.0f; ly > -200.0f; ly -= 26.0f)
+            list->AddLine(at(-374.0f, ly), at(374.0f, ly), IM_COL32(170, 200, 230, a(90)), 1.5f * view.scale);
+        list->AddLine(at(-358.0f, 199.0f), at(-358.0f, -212.0f), IM_COL32(230, 120, 120, a(150)), 2.0f * view.scale);
+    }
+    list->AddRect(at(-392.0f, 205.0f), at(392.0f, -218.0f), ink, 22.0f * view.scale, 0, 4.0f * view.scale);
     static const char* const kPadNames[3] = {"Xbox controller", "PlayStation controller", "Nintendo Switch controller"};
-    text("Controls", -360.0f, 176.0f, 26.0f, 0x18120CFFu, 0);
-    text(kPadNames[style], 360.0f, 176.0f, 15.0f, 0x6A5A48FFu, 2);
-    list->AddLine(at(-360.0f, 152.0f), at(360.0f, 152.0f), IM_COL32(24, 18, 12, a(60)), 1.5f * view.scale);
-    // How to close it (the game's - or 1). On the Switch the hint names the Minus action's own
-    // bindings; the other styles keep their hand-written hints.
-    static const char* const kCloseHint[3] = {"View or LB: close", "Create or L1: close", "- or L: close"};
-    std::string closeHint = kCloseHint[style];
-    if (style == 2) {
-        const std::vector<std::string> names = GamepadBindingNames(style, 11);  // the Minus action
-        if (names.size() > 1) {
-            closeHint = GamepadBindingLabel(names[0], style);
-            for (size_t i = 1; i < names.size() && i < 3; ++i) closeHint += " or " + GamepadBindingLabel(names[i], style);
-            closeHint += ": close";
-        }
-    }
-    text(closeHint.c_str(), 360.0f, -196.0f, 15.0f, 0x8A7A68FFu, 2);
-
-    // The controller.
-    constexpr float kPadW = 300.0f, kPadCX = -28.0f, kPadCY = -18.0f;
-    const float padH = kPadW / st.pad.aspect;
-    const ImVec2 p0 = at(kPadCX - kPadW / 2, kPadCY + padH / 2), p1 = at(kPadCX + kPadW / 2, kPadCY - padH / 2);
-    list->AddImage(st.pad.id, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
-
-    // Badges pinned on the picture, one per seat: both sticks and the four face buttons, at
-    // the seats buttons.txt names. A badge is the button's own identity (the letter printed
-    // at that seat), never an action's, so the badges stay fixed while the callouts beside
-    // the picture follow the bindings. A seat whose set ships the spot but no picture (the
-    // Switch A seat: the vendored Kenney set has no A button) gets a drawn disc with the
-    // seat's letter until the picture exists, so no seat is ever blank.
-    static const int kSeatButtons[6] = {6, 7, 3, 2, 0, 1};  // left stick, right stick, y, x, a, b (SDL names, positional)
-    for (int s = 0; s < 6; ++s) {
-        const int b = kSeatButtons[s];
-        if (!st.buttonSpotLoaded[b]) continue;
-        const float size = b >= 6 ? 40.0f : 34.0f;  // the sticks are the wider seats
-        const float lx = kPadCX - kPadW / 2 + st.buttonSpots[b].x * kPadW;
-        const float ly = kPadCY + padH / 2 - st.buttonSpots[b].y * padH;
-        if (st.buttonIcons[b].id) {
-            // The icons are white discs with the letter knocked out, drawn for a dark card:
-            // on paper they vanish, so an ink disc sits behind each one, a touch wider. The
-            // letter hole then shows ink, and the disc gets the ink rim the paper menus use.
-            list->AddCircleFilled(at(lx, ly), size * 0.54f * view.scale, IM_COL32(24, 18, 12, a(255)));
-            list->AddImage(st.buttonIcons[b].id, at(lx - size / 2, ly + size / 2), at(lx + size / 2, ly - size / 2),
-                           ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
-        } else {
-            const std::string label = GamepadBindingLabel(kButtonNames[b], style);
-            if (label.size() != 1) continue;  // only a single letter fits a badge (the sticks' labels, PlayStation's shapes, do not)
-            const ImVec2 c = at(lx, ly);
-            const float r = size / 2 * view.scale;
-            list->AddCircleFilled(c, r, IM_COL32(255, 255, 255, a(255)));
-            list->AddCircle(c, r, IM_COL32(24, 18, 12, a(235)), 0, 2.0f * view.scale);
-            text(label.c_str(), lx, ly, 15.0f, 0x18120CFFu, 1);
-        }
+    const std::string padName = form == ControlsPadForm::Handheld ? "Handheld"
+                                : form == ControlsPadForm::Gamepad ? "Pro Controller style"
+                                : form == ControlsPadForm::JoyDual ? "Paired Joy-Cons" : kPadNames[style];
+    if (notebook) {
+        // Yellow tab drawn over the page, wholly inside it: fully legible.
+        list->AddRectFilled(at(-372.0f, 200.0f), at(-212.0f, 164.0f), IM_COL32(255, 214, 64, a(255)), 12.0f * view.scale);
+        list->AddRect(at(-372.0f, 200.0f), at(-212.0f, 164.0f), ink, 12.0f * view.scale, 0, 3.0f * view.scale);
+        text("Controls", -292.0f, 182.0f, 24.0f, 0x18120CFFu, 1);
+        text(padName.c_str(), -192.0f, 186.0f, fit(padName, 20.0f, 300.0f), 0x2A5AB0FFu, 0);
+        ImVec2 pts[64];
+        int n = 0;
+        const float sw = std::min(300.0f, textWidth(padName, 20.0f) + 10.0f);
+        for (float x = 0.0f; x <= sw && n < 64; x += 5.0f) pts[n++] = at(-192.0f + x, 170.0f + 3.0f * std::sin(x / 9.0f));
+        list->AddPolyline(pts, n, IM_COL32(42, 90, 176, a(255)), 0, 2.0f * view.scale);
+        text("Your buttons right now", 372.0f, 182.0f, 13.0f, 0x6E6152FFu, 2);
+    } else {
+        text("Controls", -360.0f, 182.0f, 26.0f, 0x18120CFFu, 0);
+        text(padName.c_str(), 360.0f, 182.0f, 15.0f, 0x6A5A48FFu, 2);
+        list->AddLine(at(-360.0f, 160.0f), at(360.0f, 160.0f), IM_COL32(24, 18, 12, a(60)), 1.5f * view.scale);
     }
 
-    // Callouts: Move on the left, the rest on the right, ordered by the height of the button
-    // each one follows and sitting level with it where its spot is known. No lines point at
-    // the picture: the pinned badges already say where every button is.
-    struct Callout { int m; const char* title; std::string sub; };
-    static const char* const kShakeButtons[3] = {"RB or RT: stylish moves, break free", "R1 or R2: stylish moves, break free",
-                                                 "Shake the controller, or hold R or ZR: stylish moves, break free"};
-    const auto sub = [&](int m, const char* base) {
-        std::string s = base;
-        if (!alsoFor[m].empty()) {
-            if (!s.empty()) s += ", ";
-            s += alsoFor[m];
-        }
-        return s;
+    // Picture and known seats. Generic: the shipped controller art and the
+    // seats buttons.txt actually names (face buttons, R's top edge, both
+    // sticks and the measured D-pad; L, ZL, ZR, Plus, Minus and Home are
+    // not in this picture, so no seat is invented for them), minus
+    // righttrigger even when a stale buttons.txt still names it at R's
+    // spot, so a ZR line there can never lie. Handheld, only when the
+    // form hook says so: a code-drawn slab whose seats this code defines.
+    constexpr float kPadW = 270.0f, kPadCX = 0.0f, kPadCY = 28.0f;
+    const float padH = st.pad.id && st.pad.aspect > 0.0f ? kPadW / st.pad.aspect : 150.0f;
+    std::vector<std::pair<std::string, ImVec2>> seats;  // layout units
+    const auto seatOf = [&](const std::string& name, ImVec2& out) {
+        for (const auto& [n, p] : seats)
+            if (n == name) { out = p; return true; }
+        return false;
     };
-    const std::vector<Callout> kLeft = {{2, "Move", sub(2, "Speak, interact")}};
-    // Shake's base line names both shoulder buttons itself, so it skips sub()'s "also" append:
-    // with it, the line double-named ZR and wrapped to a lone "ZR" crowding the next callout.
-    // On the Nintendo style the line is composed from the Shake action's live bindings, like
-    // the callout icons: at the defaults it comes out exactly the hand-written line.
-    std::string shakeText = kShakeButtons[style];
-    if (style == 2) {
-        const std::vector<std::string> shakeNames = GamepadBindingNames(style, 7); // the Shake action
-        if (!shakeNames.empty()) {
-            shakeText = "Shake the controller, or hold " + GamepadBindingLabel(shakeNames[0], style);
-            if (shakeNames.size() > 1 && shakeNames[1] != shakeNames[0])
-                shakeText += " or " + GamepadBindingLabel(shakeNames[1], style);
-            shakeText += ": stylish moves, break free";
+    if (form == ControlsPadForm::Handheld) {
+        list->AddRectFilled(at(-148.0f, 108.0f), at(148.0f, -42.0f), IM_COL32(255, 255, 255, a(255)), 40.0f * view.scale);
+        list->AddRect(at(-148.0f, 108.0f), at(148.0f, -42.0f), ink, 40.0f * view.scale, 0, 3.0f * view.scale);
+        list->AddRectFilled(at(-78.0f, 98.0f), at(78.0f, -32.0f), IM_COL32(43, 56, 67, a(255)), 8.0f * view.scale);
+        const auto disc = [&](float x, float y, float r, const char* s) {
+            list->AddCircleFilled(at(x, y), r * view.scale, IM_COL32(255, 255, 255, a(255)));
+            list->AddCircle(at(x, y), r * view.scale, ink, 0, 2.0f * view.scale);
+            if (*s) text(s, x, y, 11.0f, 0x18120CFFu, 1);
+        };
+        const auto pill = [&](float x, float y, const char* s) {
+            list->AddRectFilled(at(x - 24.0f, y + 8.0f), at(x + 24.0f, y - 8.0f), IM_COL32(239, 231, 214, a(255)), 7.0f * view.scale);
+            list->AddRect(at(x - 24.0f, y + 8.0f), at(x + 24.0f, y - 8.0f), ink, 7.0f * view.scale, 0, 2.0f * view.scale);
+            text(s, x, y, 10.0f, 0x18120CFFu, 1);
+        };
+        pill(-108.0f, 124.0f, "ZL"); pill(108.0f, 124.0f, "ZR");
+        pill(-108.0f, 108.0f, "L"); pill(108.0f, 108.0f, "R");
+        disc(-112.0f, 62.0f, 17.0f, ""); disc(112.0f, 8.0f, 15.0f, "");
+        disc(-112.0f, 8.0f, 15.0f, "+");  // D-pad seat
+        disc(-88.0f, 92.0f, 8.0f, "-"); disc(88.0f, 92.0f, 8.0f, "+");
+        disc(112.0f, 82.0f, 11.0f, "X"); disc(112.0f, 42.0f, 11.0f, "B");
+        disc(92.0f, 62.0f, 11.0f, "Y"); disc(132.0f, 62.0f, 11.0f, "A");
+        seats = {{"lefttrigger", {-108, 124}}, {"righttrigger", {108, 124}}, {"leftshoulder", {-108, 108}},
+                 {"rightshoulder", {108, 108}}, {"leftstick", {-112, 62}}, {"rightstick", {112, 8}},
+                 {"back", {-88, 92}}, {"start", {88, 92}}, {"y", {112, 82}}, {"a", {112, 42}},
+                 {"x", {92, 62}}, {"b", {132, 62}}, {"dpup", {-112, 8}}, {"dpdown", {-112, 8}},
+                 {"dpleft", {-112, 8}}, {"dpright", {-112, 8}}};
+    } else if (st.pad.id) {
+        list->AddImage(st.pad.id, at(kPadCX - kPadW / 2, kPadCY + padH / 2), at(kPadCX + kPadW / 2, kPadCY - padH / 2),
+                       ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
+        for (int b = 0; b < 12; ++b) {
+            if (!st.buttonSpotLoaded[b] || std::string(kButtonNames[b]) == "righttrigger") continue;
+            seats.push_back({kButtonNames[b],
+                             ImVec2(kPadCX - kPadW / 2 + st.buttonSpots[b].x * kPadW,
+                                    kPadCY + padH / 2 - st.buttonSpots[b].y * padH)});
         }
-    }
-    const std::vector<Callout> kRight = {{7, "Shake", shakeText}, {3, "Flip", sub(3, "")},
-                                         {5, "Use a Pixl", sub(5, "Cancel")}, {4, "Jump", sub(4, "Confirm")},
-                                         {6, "Use Tippi", sub(6, "")}};
-    const auto callouts = [&](const Callout* items, size_t count, bool right) {
-        std::vector<const Callout*> shown;
-        for (size_t i = 0; i < count; ++i)
-            if (seen[items[i].m]) shown.push_back(&items[i]);
-        std::stable_sort(shown.begin(), shown.end(), [&](const Callout* l, const Callout* r) {
-            const float ly = spotLive[l->m] ? spotFor[l->m].y : 10.0f;  // no live spot: after the spotted ones
-            const float ry = spotLive[r->m] ? spotFor[r->m].y : 10.0f;
-            return ly < ry;
-        });
-        const float edge = right ? 360.0f : -360.0f, icon = 30.0f;
-        // Sub-lines wrap to the width the column has before the controller picture: drawn
-        // whole, the Shake sentence ran straight over the picture's shoulder.
-        const float maxSubW = right ? (edge - icon - 8.0f) - (kPadCX + kPadW / 2) - 6.0f
-                                    : (kPadCX - kPadW / 2) - (edge + icon + 8.0f) - 6.0f;
-        std::vector<std::vector<std::string>> subLines(shown.size());
-        std::vector<float> heights(shown.size(), 50.0f);
-        for (size_t i = 0; i < shown.size(); ++i) {
-            if (shown[i]->sub.empty()) continue;
-            std::string line, word;
-            const auto flushWord = [&]() {
-                if (word.empty()) return;
-                const std::string trial = line.empty() ? word : line + " " + word;
-                if (!line.empty() && textWidth(trial.c_str(), 13.0f) > maxSubW) {
-                    subLines[i].push_back(line);
-                    line = word;
-                } else line = trial;
-                word.clear();
-            };
-            for (const char c : shown[i]->sub) {
-                if (c == ' ') flushWord();
-                else word += c;
-            }
-            flushWord();
-            if (!line.empty() || subLines[i].empty()) subLines[i].push_back(line);
-            heights[i] = 50.0f + 15.0f * static_cast<float>(subLines[i].size() - 1);
-        }
-        // Each label level with the button its live binding points at, pushed apart where
-        // they would touch; a callout with no live spot starts at the top and the same
-        // passes push it into the stack. A wrapped callout takes the extra room its lines
-        // need from the gap between centres.
-        constexpr float kTop = 120.0f, kBottom = -150.0f;
-        std::vector<float> ys;
-        for (const Callout* co : shown)
-            ys.push_back(spotLive[co->m] ? kPadCY + padH / 2 - spotFor[co->m].y * padH : kTop);
-        for (size_t i = 0; i < ys.size(); ++i)
-            ys[i] = std::min(ys[i], i == 0 ? kTop : ys[i - 1] - (heights[i - 1] + heights[i]) / 2);
-        for (size_t i = ys.size(); i-- > 0;)
-            ys[i] = std::max(ys[i], i + 1 == ys.size() ? kBottom : ys[i + 1] + (heights[i] + heights[i + 1]) / 2);
-        for (size_t i = 0; i < shown.size(); ++i) {
-            const Callout& co = *shown[i];
-            const float y = ys[i];
-            // icon at the outer edge, text inside it
-            const float ix = right ? edge - icon / 2 : edge + icon / 2;
-            if (iconFor[co.m]->id) {
-                list->AddCircleFilled(at(ix, y), icon * 0.54f * view.scale, IM_COL32(24, 18, 12, a(255)));
-                list->AddImage(iconFor[co.m]->id, at(ix - icon / 2, y + icon / 2), at(ix + icon / 2, y - icon / 2), ImVec2(0, 0),
-                               ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
-            }
-            // A second, different binding (Jump's A beside its B) rides at the primary
-            // icon's lower outer corner, smaller; the sub-line names it too.
-            if (secondaryFor[co.m] && secondaryFor[co.m]->id) {
-                const float icon2 = icon * 0.62f;
-                const float sx = ix + (right ? 1.0f : -1.0f) * icon * 0.36f, sy = y - icon * 0.36f;
-                list->AddCircleFilled(at(sx, sy), icon2 * 0.54f * view.scale, IM_COL32(24, 18, 12, a(255)));
-                list->AddImage(secondaryFor[co.m]->id, at(sx - icon2 / 2, sy + icon2 / 2), at(sx + icon2 / 2, sy - icon2 / 2),
+        // Fixed seat badges (identity, never an action): the plain sticks,
+        // never the press art a binding click means, the whole D-pad at its
+        // measured seat, and the four printed face letters. No shoulder or
+        // system badge: this picture does not show those buttons.
+        static const struct {
+            const char* seat;
+            const char* token;
+            float size;
+        } kSeatBadges[] = {{"leftstick", "leftstick_plain", 36.0f}, {"rightstick", "rightstick_plain", 36.0f},
+                           {"dpup", "dpad", 34.0f}, {"y", "y", 30.0f}, {"x", "x", 30.0f},
+                           {"a", "a", 30.0f}, {"b", "b", 30.0f}};
+        for (const auto& badge : kSeatBadges) {
+            ImVec2 p;
+            if (!seatOf(badge.seat, p)) continue;
+            const float size = badge.size;
+            const ButtonIcon& icon = ButtonIconFor(style, badge.token);
+            if (icon.id) {
+                const float w = size * icon.aspect;
+                list->AddCircleFilled(at(p.x, p.y), size * 0.54f * view.scale, ink);
+                list->AddImage(icon.id, at(p.x - w / 2, p.y + size / 2), at(p.x + w / 2, p.y - size / 2),
                                ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a(255)));
+            } else {
+                const std::string label = GamepadBindingLabel(badge.seat, style);
+                if (label.size() != 1) continue;
+                list->AddCircleFilled(at(p.x, p.y), size / 2 * view.scale, IM_COL32(255, 255, 255, a(255)));
+                list->AddCircle(at(p.x, p.y), size / 2 * view.scale, ink, 0, 2.0f * view.scale);
+                text(label.c_str(), p.x, p.y, 14.0f, 0x18120CFFu, 1);
             }
-            const float tx = right ? edge - icon - 8.0f : edge + icon + 8.0f;
-            const bool two = !subLines[i].empty();
-            text(co.title, tx, two ? y + 8.0f : y, 17.0f, 0x18120CFFu, right ? 2 : 0);
-            for (size_t j = 0; j < subLines[i].size(); ++j)
-                text(subLines[i][j].c_str(), tx, y - 11.0f - 15.0f * static_cast<float>(j), 13.0f, 0x5A4A38FFu, right ? 2 : 0);
         }
-    };
-    callouts(kLeft.data(), kLeft.size(), false);
-    callouts(kRight.data(), kRight.size(), true);
+    } else {
+        text("Controller picture not found", 0.0f, 40.0f, 14.0f, 0x6E6152FFu, 1);
+        text("Your buttons are listed either side.", 0.0f, 18.0f, 12.0f, 0x6E6152FFu, 1);
+    }
 
-    // Footer, centred: [1] + [2] Quick menu (the game's 1 + 2 combination).
-    const float fy = -190.0f, icon = 24.0f, plus = 16.0f, gap = 10.0f;
-    float x = -(icon * 2 + plus + gap + textWidth("Quick menu", 15.0f)) / 2;
-    const auto footerIcon = [&](int m) {
-        if (iconFor[m]->id) {
-            list->AddCircleFilled(at(x + icon / 2, fy), icon * 0.54f * view.scale, IM_COL32(24, 18, 12, a(255)));
-            list->AddImage(iconFor[m]->id, at(x, fy + icon / 2), at(x + icon, fy - icon / 2), ImVec2(0, 0), ImVec2(1, 1),
-                           IM_COL32(255, 255, 255, a(255)));
-        }
-        x += icon;
+    // Fixed callout slots; only tags and the leader line move with a remap.
+    // Bubble gating is preserved: Flip, Jump, Pixl and Tippi appear as the
+    // game reveals them, Shake is always in the note below.
+    // One tag: the live input token for its Kenney icon, the text label a
+    // missing icon falls back to, and a word either side of the icon where
+    // the gesture needs one (hold Minus, a stick click). The fallback text
+    // is the three joined, so no surface loses the gesture with the art.
+    struct Tag {
+        std::string token;
+        std::string label;
+        std::string before;
+        std::string after;
     };
-    footerIcon(5);
-    text("+", x + plus / 2, fy, 15.0f, 0x5A4A38FFu, 1);
-    x += plus;
-    footerIcon(4);
-    text("Quick menu", x + gap, fy, 15.0f, 0x18120CFFu, 0);
+    struct Callout { std::string title; std::vector<Tag> tags; std::vector<std::string> seatNames; bool show = true; };
+    const auto actionTags = [&](int action) {
+        std::vector<Tag> out;
+        for (const std::string& n : binds[size_t(action)]) out.push_back({n, GamepadBindingLabel(n, style), "", ""});
+        if (out.empty()) out.push_back({"", "not set", "", ""});
+        return out;
+    };
+    // A stick direction sits at its stick's seat; every other input at its
+    // own, where the picture has one.
+    const auto seatNamesFor = [&](int action) {
+        std::vector<std::string> out;
+        for (const std::string& n : binds[size_t(action)])
+            out.push_back(n.rfind("leftx", 0) == 0 || n.rfind("lefty", 0) == 0   ? "leftstick"
+                          : n.rfind("rightx", 0) == 0 || n.rfind("righty", 0) == 0 ? "rightstick"
+                                                                                     : n);
+        return out;
+    };
+    const char* mode = g_stickClickRadial ? "Radial" : "Cycle";
+    std::vector<Tag> moveTags = {{"leftstick_plain", "Left stick", "", ""}};
+    {
+        bool dpad = false;
+        std::vector<std::string> extra;
+        for (int action = 0; action < 4; ++action)
+            for (const std::string& n : binds[size_t(action)]) {
+                if (n.rfind("dp", 0) == 0) dpad = true;
+                // The left stick's own axes are the plain stick above;
+                // anything else bound to movement is named, left side or not.
+                else if (n.rfind("leftx", 0) != 0 && n.rfind("lefty", 0) != 0 &&
+                         !controls_model::Has(extra, n))
+                    extra.push_back(n);
+            }
+        if (dpad) moveTags.push_back({"dpad", "D-pad", "", ""});
+        for (const std::string& n : extra) moveTags.push_back({n, GamepadBindingLabel(n, style), "", ""});
+    }
+    const std::vector<Callout> left = {
+        {"Controls screen", actionTags(11), seatNamesFor(11)},
+        {"Move", moveTags, {"leftstick"}, seen[2]},
+        {std::string("Switch character (") + mode + ")", {{"leftstick", "L3", "", "click"}}, {"leftstick"}},
+#if defined(__SWITCH__)
+        {"Options", {{"back", "Minus", "hold", ""}}, {"back"}},
+#endif
+    };
+    const std::vector<Callout> right = {
+        {"Flip / Use Tippi", actionTags(6), seatNamesFor(6), seen[3]},
+        {"Jump / Confirm", actionTags(4), seatNamesFor(4), seen[4]},
+        {"Use a Pixl / Cancel", actionTags(5), seatNamesFor(5), seen[5]},
+        {"Pause menu", actionTags(10), seatNamesFor(10)},
+        {std::string("Switch Pixl (") + mode + ")", {{"rightstick", "R3", "", "click"}}, {"rightstick"}},
+    };
+    const auto drawCallouts = [&](const std::vector<Callout>& items, bool isRight) {
+        static const float kLeftY[4] = {122.0f, 66.0f, 10.0f, -46.0f};
+        static const float kRightY[5] = {132.0f, 84.0f, 36.0f, -12.0f, -60.0f};
+        const float x0 = isRight ? 172.0f : -348.0f;
+        for (size_t i = 0; i < items.size(); ++i) {
+            const Callout& co = items[i];
+            if (!co.show) continue;  // gated slot stays empty; nothing reflows
+            const float y = isRight ? kRightY[i] : kLeftY[i];
+            // Leader line to the first bound seat actually known, red dot.
+            for (const std::string& n : co.seatNames) {
+                ImVec2 p;
+                if (!seatOf(n, p)) continue;
+                list->AddLine(at(isRight ? 164.0f : -164.0f, y + 6.0f), at(p.x, p.y),
+                              IM_COL32(24, 18, 12, a(140)), 1.4f * view.scale);
+                list->AddCircleFilled(at(p.x, p.y), 5.0f * view.scale, IM_COL32(220, 60, 40, a(255)));
+                list->AddCircle(at(p.x, p.y), 5.0f * view.scale, IM_COL32(255, 255, 255, a(255)), 0, 1.5f * view.scale);
+                break;
+            }
+            text(co.title.c_str(), x0, y + 17.0f, fit(co.title, 16.0f, 196.0f), 0x18120CFFu, 0);
+            float tx = x0, ty = y - 9.0f;
+            for (const Tag& tag : co.tags) {
+                const bool unset = tag.label == "not set";
+                const float iconW = unset ? 0.0f : ButtonIconWidth(style, tag.token, 22.0f);
+                const std::string words = (tag.before.empty() ? "" : tag.before + " ") + tag.label +
+                                          (tag.after.empty() ? "" : " " + tag.after);
+                const float beforeW = tag.before.empty() ? 0.0f : textWidth(tag.before, 12.0f) + 6.0f;
+                const float afterW = tag.after.empty() ? 0.0f : textWidth(tag.after, 12.0f) + 6.0f;
+                const float contentW = iconW > 0.0f ? beforeW + iconW + afterW : textWidth(words, 12.0f);
+                const float w = std::min(196.0f, contentW + 16.0f);
+                if (tx > x0 && tx + w > x0 + 200.0f) { tx = x0; ty -= 28.0f; }
+                if (!unset) {
+                    list->AddRectFilled(at(tx, ty + 13.0f), at(tx + w, ty - 13.0f), IM_COL32(250, 240, 210, a(255)), 6.0f * view.scale);
+                    list->AddRect(at(tx, ty + 13.0f), at(tx + w, ty - 13.0f), ink, 6.0f * view.scale, 0, 2.0f * view.scale);
+                } else {
+                    for (float dx = 0.0f; dx < w; dx += 11.0f) {
+                        list->AddLine(at(tx + dx, ty + 13.0f), at(tx + std::min(dx + 6.0f, w), ty + 13.0f), IM_COL32(110, 97, 82, a(255)), 1.5f * view.scale);
+                        list->AddLine(at(tx + dx, ty - 13.0f), at(tx + std::min(dx + 6.0f, w), ty - 13.0f), IM_COL32(110, 97, 82, a(255)), 1.5f * view.scale);
+                    }
+                }
+                if (iconW > 0.0f) {
+                    // White Kenney art on its ink chip, the fade in alpha
+                    // alone, with the gesture word beside it.
+                    float x = tx + (w - contentW) / 2;
+                    if (!tag.before.empty()) {
+                        text(tag.before.c_str(), x, ty, 12.0f, 0x18120CFFu, 0);
+                        x += beforeW;
+                    }
+                    DrawButtonIcon(list, at, view.scale, style, tag.token, x, ty, 22.0f, a(255));
+                    if (!tag.after.empty()) text(tag.after.c_str(), x + iconW + 6.0f, ty, 12.0f, 0x18120CFFu, 0);
+                } else {
+                    text(words.c_str(), tx + w / 2, ty, fit(words, 12.0f, w - 8.0f), unset ? 0x6E6152FFu : 0x18120CFFu, 1);
+                }
+                tx += w + 7.0f;
+            }
+        }
+    };
+    drawCallouts(left, false);
+    drawCallouts(right, true);
+
+    // The bottom note (taped in Notebook, plain in Classic): motion, Tippi,
+    // touch, quick menu and every live close route. No gyro row exists.
+    // These stay sentences in text: the callouts above carry the icons, and
+    // a sentence with a live binding in the middle reads better whole than
+    // broken around a chip at this size.
+    std::vector<std::string> lines;
+    if (form == ControlsPadForm::SingleJoyCon) lines.push_back("A single Joy-Con is not supported.");
+    lines.push_back("Shake: controller motion always works" +
+                    (binds[7].empty() ? std::string("; buttons not set") : "; buttons " + labels(binds[7])));
+    if (seen[6])
+        lines.push_back("Tippi pointer: right stick aims" +
+                        (binds[6].empty() ? std::string(", button not set") : ", " + labels(binds[6]) + " examines"));
+#if defined(__SWITCH__)
+    lines.push_back(RuntimeConfigFile::TouchTippi(false) ? "Touch Tippi: drag to aim, let go to examine"
+                                                          : "Touch Tippi: Off");
+#endif
+    if (!binds[4].empty() && !binds[5].empty())
+        lines.push_back("Quick menu: " + labels(binds[5]) + " + " + labels(binds[4]));
+    {
+        const std::vector<std::string> routes = controls_model::CloseRoutes(binds);
+        lines.push_back((binds[11].empty() ? std::string("Controls screen not set. Close: ") : std::string("Close: ")) +
+                        (routes.empty() ? std::string("not set") : labels(routes, ", ")));
+    }
+    const float nTop = -98.0f, nBottom = -208.0f;
+    const int firstVtx = list->VtxBuffer.Size;
+    list->AddRectFilled(at(-344.0f, nTop - 6.0f), at(356.0f, nBottom - 6.0f), IM_COL32(0, 0, 0, a(60)), 6.0f * view.scale);
+    list->AddRectFilled(at(-350.0f, nTop), at(350.0f, nBottom), notebook ? IM_COL32(255, 247, 200, a(255)) : IM_COL32(250, 240, 210, a(255)), 6.0f * view.scale);
+    list->AddRect(at(-350.0f, nTop), at(350.0f, nBottom), ink, 6.0f * view.scale, 0, 2.2f * view.scale);
+    if (notebook) list->AddLine(at(-350.0f, nTop - 20.0f), at(350.0f, nTop - 20.0f), IM_COL32(230, 120, 120, a(170)), 1.5f * view.scale);
+    text("Also on your pad", -336.0f, nTop - 10.0f, 13.0f, notebook ? 0xDC3C28FFu : 0x18120CFFu, 0);
+    const float step = lines.size() > 4 ? 16.5f : 19.0f;
+    for (size_t i = 0; i < lines.size(); ++i)
+        text(lines[i].c_str(), -336.0f, nTop - 34.0f - float(i) * step, fit(lines[i], 14.0f, 672.0f), 0x18120CFFu, 0);
+    if (notebook) {
+        // Turn the note 1.6 degrees about its centre, tape square on top.
+        const ImVec2 c = at(0.0f, (nTop + nBottom) / 2.0f);
+        const float ang = -1.6f * 3.14159265f / 180.0f, cs = std::cos(ang), sn = std::sin(ang);
+        for (int i = firstVtx; i < list->VtxBuffer.Size; ++i) {
+            ImVec2& v = list->VtxBuffer[i].pos;
+            const float dx = v.x - c.x, dy = v.y - c.y;
+            v = ImVec2(c.x + dx * cs + dy * sn, c.y - dx * sn + dy * cs);
+        }
+        list->AddRectFilled(at(-40.0f, nTop + 10.0f), at(40.0f, nTop - 8.0f), IM_COL32(255, 255, 255, a(140)));
+    }
 }
 
 // New Super Paper Bros.: the boot screen "Hold the Wii Remote sideways." takes its line from a table in main.dol (one
@@ -4567,6 +4787,16 @@ struct OptRow {
     // the gamepad builder sets this, so no other page changes shape.
     bool cells = false;
     std::string value2;
+    std::string value3;  // only where a third input exists
+    int cellCount = 2;
+    // A binding cell's live input token and the note that must survive its
+    // Kenney icon (a conflict, hand-edited extras), plus the pad style the
+    // tokens belong to. The value strings stay the whole text, so a token
+    // with no art, a missing icons folder, not set and a capture all draw
+    // exactly what they drew before. An empty token is never an icon.
+    std::string cellTokens[3];
+    std::string cellNotes[3];
+    int cellStyle = 2;
 };
 
 // A section heading row, for OptionsRows builders: the draw renders it as a
@@ -4612,79 +4842,79 @@ struct DiagRow {
 };
 constexpr DiagRow kDiagRows[] = {
     {"depth_off", "Depth test off (depth_off)", "Rendering checks",
-     "Forces depth and stencil tests and depth writes off for every pipeline. Geometry can show through other geometry; for isolating depth problems. Takes effect at once."},
+     "Turns depth and stencil tests off everywhere, so geometry shows through. For isolating depth bugs."},
     {"cull_off", "Face culling off (cull_off)", nullptr,
-     "Forces back-face culling off for every pipeline, so faces that would normally be hidden are drawn. For checking geometry that vanishes. Takes effect at once."},
+     "Turns back-face culling off, so hidden faces are drawn. For geometry that vanishes."},
     {"magenta", "Magenta behind the picture (magenta)", nullptr,
-     "Clears the screen magenta before the finished picture is copied over it. Magenta left visible marks pixels the copy did not cover. Takes effect at once."},
+     "Clears the screen magenta before the picture is copied on. Any magenta left is a pixel the copy missed."},
     {"efbclear", "Clear the EFB each pass (efbclear)", nullptr,
-     "Clears colour to magenta on EFB passes that have a depth target. If the result reaches the screen, those passes are reaching the picture. Takes effect at once."},
+     "Clears colour to magenta on EFB passes with a depth target. Magenta on screen means those passes reach the picture."},
     {"nomerge", "No draw merging (nomerge)", nullptr,
-     "Stops Aurora from merging compatible draws into one. This can slow rendering, but isolates bugs caused by merging. Takes effect at once."},
+     "Stops Aurora merging compatible draws. Slower, but isolates bugs caused by merging."},
     {"arrayup", "Re-upload vertex arrays (arrayup)", nullptr,
-     "Uploads every draw's vertex arrays again instead of trusting Aurora's cached copies. Slower; it tests for stale vertex data. Takes effect at once."},
+     "Re-uploads every draw's vertex arrays instead of using Aurora's cached copies. Slower; tests for stale vertex data."},
     {"picdump", "Log frame brightness (picdump)", "Dumps and traces",
-     "At a few presents, reads the picture back and logs sampled brightness, quadrant averages, and the centre pixel. It does not save an image."},
+     "At a few presents, logs the picture's brightness: quadrant averages and the centre pixel. Saves no image."},
     {"bufdump", "Log staged buffers (bufdump)", nullptr,
-     "At presents 600, 1800, and 3600, logs each live buffer's size, usage, and non-zero words. It waits for the GPU and can hitch."},
+     "At presents 600, 1800 and 3600, logs each live buffer's size, usage and non-zero words. Can hitch."},
     {"texdump", "Dump textures (texdump)", nullptr,
-     "At a few presents, saves the most-sampled textures and every mip level under UserData/Logs, for comparison with what appeared on screen."},
+     "At a few presents, saves the most-sampled textures and their mip levels to UserData/Logs."},
     {"shaderdump", "Dump shaders (shaderdump)", nullptr,
-     "Saves each newly compiled shader's WGSL and translated GLSL side by side under its cache key, so the code behind a suspect draw can be read."},
+     "Saves each new shader's WGSL and GLSL side by side under its cache key."},
     {"uvlog", "UV trace (uvlog)", nullptr,
-     "Logs staged textures whose texture-coordinate scale and size disagree. For tracing textures that sample the wrong place."},
+     "Logs staged textures whose coordinate scale and size disagree. For textures that sample the wrong place."},
     {"mtxlog", "Matrix trace (mtxlog)", nullptr,
-     "Logs the texture matrices Aurora stages for each draw. For tracing draws that transform or sample textures incorrectly; output can be large."},
+     "Logs the texture matrices staged for each draw. For textures transformed wrongly; the log can get large."},
     {"poselog", "Anim pose log (poselog)", nullptr,
-     "Logs the archive, group and pose of each n_controler pose drawn, once per distinct combination, with the map and sequence it was seen in. For naming the demo Wii Remote's teaching poses before any draw is ever skipped; it changes nothing on screen."},
+     "Logs each Wii Remote teaching pose drawn (n_controler archive, group and pose) once, with its map and sequence. Changes nothing on screen."},
     {"perftimer", "Performance timers (perftimer)", "Performance",
-     "Every 600 frames, prints producer, map-wait, encode, and total frame times to the log, plus the decode thread's time and what the game waited on it for. Use it to measure where frame time goes."},
+     "Every 600 frames, logs producer, map-wait, encode, decode and total frame times, to show where frame time goes."},
     {"profile", "Guest profiler (profile)", nullptr,
-     "Samples the game thread, and the GX decode thread and GX worker while they run, 200 times a second while on. Turning it off prints the most-sampled guest functions and every sampled stack to the log (switch/scripts/profile-report.py names them)."},
+     "Samples the game, GX decode and GX worker threads 200 times a second. Turning it off logs the hottest guest functions and stacks."},
     {"pmsmemo", "Message-string memo (pmsmemo)", nullptr,
-     "On by default (pmsmemo=0 turns it off): the game's instruction lines are rewritten for the controller by searching all of MEM1 for each line on every area change. While this is on, the patcher instead remembers where each line was patched and checks the bytes at that address first, only searching again for a line whose check fails. The wording patched is identical either way; with Performance timers or any trace on, a [pmsmemo] line in the log counts the checks, the fallbacks and the searches still run. Without it each door or area change spends about 600 ms on those searches in one frame, the hitch you see going through a door. Takes effect at once."},
+     "On by default. Rewrites the controller hint text from remembered addresses instead of searching all of MEM1 at each area change, which removes a 600 ms hitch at doors."},
     {"fps30", "30 fps cap (fps30)", nullptr,
-     "Caps the picture at 30 frames a second while you play: gameplay frames are shown one in two, each held for two screen refreshes, while the game itself keeps its own pace. For a locked 30 in places that cannot hold 60, or for curiosity. Takes effect at once; the title screen and the Prepare graphics sweep are not capped."},
+     "Caps gameplay at 30 fps, each frame held for two refreshes, while the game keeps its own pace. The title screen and Prepare graphics are not capped."},
     {"gxskip", "GX suppression spike (gxskip)", nullptr,
-     "A measurement spike, not a way to play: while on, every second gameplay frame's GX output is thrown away before any of it is decoded, and that frame's picture is not shown. The game tick itself still runs in full, so with Performance timers on, the log's [gxskip] line prices what a tick costs with no GX work — the number that decides whether a full-speed frame-skip mode is worth building. Expect judder, and drawing can go wrong around screen-copy effects; turn it off to play. Takes effect at once; the title screen and the Prepare graphics sweep are not skipped."},
+     "Measurement only: throws away every second gameplay frame's GX output, and the [gxskip] line prices a tick with no GX work. Expect judder; turn it off to play."},
     {"dlprobe", "Display-list cache probe (dlprobe)", nullptr,
-     "A measurement, not a cache: while on, every display list the game submits is hashed and compared with the last list seen at the same address, and every Performance timers window prints a [dlprobe] line giving the share of submitted list bytes that came back unchanged — what a decoded-display-list cache would serve instead of decoding again. It caches nothing and skips nothing; it only makes submitting lists slower while it runs. Use it with Performance timers on, in the place you want priced, then turn it off to play."},
+     "Measurement only: hashes every display list, and the [dlprobe] line says how much came back unchanged. Caches nothing; submitting lists is slower while on."},
     {"reverboff", "Reverb off (reverboff)", nullptr,
-     "A measurement, not a fix: the game's reverb effect costs about a tenth of the frame at stock. While this is on, the reverb is skipped, so sound is drier (no echo in big rooms). With Performance timers on, the frame time against the same scene with this off says what the reverb costs. Takes effect at once."},
-    {"godmode", "God mode (godmode)", nullptr,
-     "For test runs: your HP stays full from the moment the game boots, the same as the Infinite HP cheat but saved in dk_diag.txt, so it is already on after every boot and a scripted run never has to open the Cheats page. The Cheats page's own Infinite HP is separate, so turning either one off leaves the other alone. Takes effect at once."},
-    {"clockfloor", "Clock floor (clockfloor)", "Performance",
-     "While this is on, the game checks its handheld clocks about once a second and raises any that read below stock (1020 MHz CPU, 384 MHz GPU, 1331 MHz memory) back to stock, so a launch that drew the low GPU lottery clock still runs at full stock speed. It never lowers a clock and never sets anything above stock, it does nothing while docked, and if something keeps moving a clock back down it stops trying after a few attempts in a minute and just logs why. Turn it off to measure the clocks exactly as the system launched them. Takes effect at once."},
+     "Measurement only: skips the game's reverb (about a tenth of the frame at stock), so sound is drier. Compare frame times with it off."},
+    {"clockfloor", "Clock floor (clockfloor)", nullptr,
+     "Handheld: about once a second, raises any clock below stock (1020 MHz CPU, 384 MHz GPU, 1331 MHz memory) back to stock. Never goes above stock, and does nothing docked."},
     {"axfxnative", "AXFX Hi reverb native (axfxnative)", nullptr,
-     "Reserved for a future experiment: serving the game's AXFXReverbHiExp reverb callback (one of the hottest guest functions) from hand-written native code. It does nothing in this build: the callback is reached through a function table, and the runtime will not boot with a native registered for a table-called function (the first lab build crashed proving it), so serving it needs a different mechanism, and the effect's state layout has not been derived yet either. Leave it off; flipping it is harmless and changes nothing."},
+     "Does nothing in this build. Reserved for running the game's reverb callback as native code, which needs a mechanism not built yet. Leave it off."},
     {"gxdedup", "GX setter dedup (gxdedup)", nullptr,
-     "An experiment: while on, the vertex state setters (vertex descriptions, attribute formats and array bases) skip re-sending a value the graphics state already holds, except while a display list is being recorded, where every call is list content and always goes through. The picture should look exactly the same; if anything draws wrong, turn it off and say what you saw. With Performance timers on, a [gxdedup] line every 600 frames counts how many setter calls were skipped out of how many arrived. Takes effect at once."},
+     "Experiment: vertex state setters skip re-sending a value GX already holds (never while a display list records), counted in the [gxdedup] line. Turn it off if anything draws wrong."},
     {"dstep", "Double-step full speed (dstep)", nullptr,
-     "A full-speed mode for heavy areas: while on, the game runs two ticks for every picture shown. The first tick's GX output is thrown away before any of it is decoded (the GX suppression spike's sink) and its picture is not shown; the second tick renders and shows, so the game advances up to twice as fast as the picture updates. Whether it reaches full speed is set by what a rendered tick costs — in the heaviest rooms it will land short, and with Performance timers on, the log's [dstep] line reports the tick rate and game speed it actually reached. Input is read again on the second tick, so controls answer at tick rate. Exactly two ticks per picture, never more, so a slow room just runs slower rather than spiralling. If the GX suppression spike is on at the same time, the spike wins and this does nothing; the 30 fps cap stands down while this is on. Takes effect at once; the title screen and the Prepare graphics sweep are not doubled."},
+     "For heavy rooms: two game ticks per picture, the first not drawn, so the game can run up to twice the picture's rate. The [dstep] line shows what it reached; the 30 fps cap stands down."},
     {"dflushcoal", "DCFlush drain coalescing (dflushcoal)", nullptr,
-     "An experiment: the game flushes its data cache (DCFlushRange) dozens of times a frame, and in the GX worker thread mode each flush that finds graphics calls waiting makes the game thread wait for the worker to finish all of them — in heavy 2D scenes that wait is most of the worker wait there is. While this is on, a flush that arrives after another flush in the same frame has already waited everything out, with no graphics calls recorded since, skips its wait: there is nothing new to wait for. The first flush of a frame always waits as usual, and any graphics call recorded re-arms the next flush, so nothing the flush protects is ever skipped. The picture should look exactly the same; if anything draws wrong, turn it off and say what you saw. With Performance timers on, the [gxworker] block counts the drains skipped, and its DCFlushRange wait line against the same scene with this off is the measure. Takes effect at once."},
+     "Experiment: a data cache flush skips its wait for the GX worker when an earlier flush this frame already waited and nothing was recorded since. Turn it off if anything draws wrong."},
     {"dcnosync", "DCFlush without waiting (dcnosync)", nullptr,
-     "On unless turned off here or in dk_diag.txt (dcnosync=0). The game flushes its data cache (DCFlushRange) dozens of times a frame, and in the GX worker thread mode each flush makes the game thread wait for the worker to finish every graphics call queued so far. At stock clocks in heavy 2D that wait is about a third of the frame. While this is on, a flush only marks the cached textures, palettes and display lists over that memory as changed, right away on the game thread, and does not wait. A flush over a screen copy (doors, the 3D flip, character switches, where the game reads the picture back) still waits exactly as before. The picture should look exactly the same; if anything draws wrong, especially around doors, flips, character switches or textures after a map change, turn it off and say what you saw. With Performance timers on, the [gxworker] block counts the flushes that did not wait, and the DCFlushRange wait line against the same scene with this off is the measure. Takes effect at once."},
+     "On by default. A data cache flush marks the caches over that memory as changed instead of waiting for the GX worker; flushes over a screen copy still wait. Turn it off if doors, flips or textures look wrong."},
     {"invtexq", "Queue texture invalidates (invtexq)", nullptr,
-     "On unless turned off here or in dk_diag.txt (invtexq=0). The game tells the graphics side to recheck its texture cache (GXInvalidateTexAll) a few times a frame, and in the GX worker thread mode each of those makes the game thread wait for the worker to catch up. The call is a single command in the graphics stream, so while this is on it is queued for the worker in order with everything else instead of waiting. The picture should look exactly the same; if any texture looks stale or wrong, turn it off and say what you saw. With Performance timers on, the GXInvalidateTexAll wait line against the same scene with this off is the measure. Takes effect at once."},
+     "On by default. Queues texture cache invalidations for the GX worker instead of waiting for it. Turn it off if a texture looks stale."},
     {"kpadnosync", "Controller read without waiting (kpadnosync)", nullptr,
-     "An experiment: once a frame, after drawing, the game reads the controller (KPADRead and a few Wii Remote status calls), and in the GX worker thread mode that read makes the game thread wait for the worker to finish the whole frame's graphics calls, even though reading the controller has nothing to do with graphics. While this is on, the read no longer waits, so the game thread can carry on while the worker finishes; it still waits at the next point that really needs the worker. Controls and the picture should behave exactly the same; if anything feels or looks off, turn it off and say what you saw. With Performance timers on, the wait-by-cause lines show where the wait went, and the frame time against the same scene with this off is the measure. Takes effect at once."},
+     "Experiment: the once-a-frame controller read stops waiting for the GX worker to finish the frame. Turn it off if controls or the picture seem off."},
     {"natnosync", "Non-graphics calls without waiting (natnosync)", nullptr,
-     "On unless turned off here or in dk_diag.txt (natnosync=0). In the GX worker thread mode, every call the game makes into the port's own code outside graphics (controller, Wii Remote, interrupts, threads, timers, heaps, sound, saves) normally makes the game thread wait for the worker to finish the graphics calls queued so far, although none of them touches graphics. While this is on, none of them waits (it includes the controller reads kpadnosync covers, so that one needn't be on too); the wait moves to the next call that really needs the worker, such as the end-of-frame draw-done or the screen copy. Controls, sound and the picture should behave exactly the same; if anything feels, sounds or looks off, turn it off and say what you saw. With Performance timers on, the [gxworker] block counts the calls that skipped a wait, the wait-by-cause lines show where it went, and the frame time against the same scene with this off is the measure. Takes effect at once."},
+     "On by default. The game's calls into the port outside graphics (pad, timers, sound, saves and the like) stop waiting for the GX worker; this covers kpadnosync too. Turn it off if anything seems off."},
     {"gxspin", "GX worker short poll (gxspin)", nullptr,
-     "On unless turned off here or in dk_diag.txt (gxspin=0). When the GX worker thread has caught up with the game, it checks for new work for about a millisecond, letting other threads on its core run in between, before it goes to sleep. While the game is drawing, new work arrives that often, so the game thread no longer has to wake a sleeping worker for every batch. Turn it off to compare; nothing should look different either way. Takes effect at once."},
+     "On by default. A caught-up GX worker looks for new work for about a millisecond before it sleeps, so the game rarely has to wake it."},
     {"vcache", "Decoded-list vertex cache (vcache)", nullptr,
-     "An experiment: decoding the game's display lists costs real frame time in heavy 2D scenes, and the Display-list cache probe (dlprobe) measured almost every list coming back byte-for-byte unchanged. While this is on, the renderer remembers what a display list decoded into — its staged vertices, indices, uniforms and draw commands — under a key made of the list's bytes and the graphics state in force, and plays that back when the same list arrives under the same state instead of decoding it again. Anything it cannot key safely is decoded as usual: lists that change graphics state as they decode, lists over 64 KB, lists whose vertex arrays it cannot watch for changes, and a few diagnostic modes. The picture should look exactly the same; if anything draws wrong, turn it off and say what you saw. With Performance timers on, a [vcache] line every 600 frames counts the hits, the misses and why they missed, and the decode time in the timers is the A/B against the same scene with this off. Takes effect at once."},
+     "Experiment: when the same display list arrives under the same GX state, replays what it decoded to instead of decoding it again, counted in the [vcache] line. Turn it off if anything draws wrong."},
+    {"godmode", "God mode (godmode)", "Test helpers",
+     "For test runs: HP stays full from boot, saved in dk_diag.txt. Separate from the Cheats page's Infinite HP."},
     {"cpthread", "GX decode thread (cpthread)", "Threads",
-     "Decodes GX commands on core 1 while the game thread runs on, instead of on the game thread. On unless turned off here or in dk_diag.txt; switches at the end of the frame. Turn it off if anything draws wrong."},
+     "Decodes GX commands on core 1 instead of the game thread. On by default; switches at the end of the frame. Turn it off if anything draws wrong."},
     {"gxworker", "GX call records (gxworker)", nullptr,
-     "Records the game's GX calls and replays each one straight away, from the next frame. The picture should look exactly the same; anything that differs is a call the records do not carry yet. Every 600 frames with perftimer on, a [gxworker] line counts them."},
+     "Records GX calls and replays each at once, from the next frame. Anything that looks different is a call records don't carry yet."},
     {"gxdefer", "Deferred GX records (gxdefer)", nullptr,
-     "As GX call records, but the records wait until the game next needs GX state back (a getter, a wait, the end of the frame). Turns records on by itself. Turn it off if anything draws wrong."},
+     "Like GX call records, but replay waits until the game next needs GX state back. Turns records on. Turn it off if anything draws wrong."},
     {"gxthread", "GX worker thread (gxthread)", nullptr,
-     "As deferred GX records, but the records replay on a thread of their own on core 2 while the game thread runs on; anything that needs GX state back waits for it. Turns records on by itself. Experimental; turn it off if anything draws wrong or the game stalls."},
+     "Like deferred records, but replay runs on its own thread on core 2. Turns records on. Experimental; turn it off if anything draws wrong or stalls."},
     {"dkcmd", "Command channel (dkcmd)", "Command channel",
-     "Arms the dk_cmd.txt command channel: while on, the game checks UserData/dk_cmd.txt twice a second and runs the command it finds there (flush, mark, or set a switch), so a test run can be driven without editing dk_diag.txt and rebooting. Takes effect at once; the channel is live while any dump, timer, profiler or trace is on anyway. For scripted test runs; leave off for normal play."},
+     "Reads UserData/dk_cmd.txt twice a second and runs the command in it (flush, mark or set a switch). For scripted test runs."},
 };
 constexpr int kDiagCount = int(std::size(kDiagRows));
 
@@ -4920,6 +5150,7 @@ void ResetAllSettings() {
     AxDspHle::SetMixWorkerEnabled(true);
     RuntimeConfigFile::SetAudioMixWorker(true);
     SetSpinningCoins(true);
+    RuntimeConfigFile::SetMenuNotebook(false);
     RuntimeConfigFile::Mutable().textureDumps = false;
     RuntimeConfigFile::WriteSetting("video", "texture_dumps", "false");
     // Diagnostics: the switches, then the file, persisted the page's own way.
@@ -4930,6 +5161,26 @@ void ResetAllSettings() {
     WriteDiagFileBack();
 #endif
 }
+
+#if defined(__SWITCH__)
+// Bloom and Spinning coins lived on the Developer page until Dec 2026. Both change what a
+// player sees in the picture, so they sit with the Display page's Effects now; the keys they
+// save are the same as before.
+OptRow BloomRow() {
+    return {"Bloom", OnOff((RuntimeConfigFile::DisabledPostProcessingPaths(0) & 0x10u) == 0), [](int) {
+        // Bloom is bit 0x10 of the disable mask; the row is ON when the bit is CLEAR.
+        const uint32_t paths = RuntimeConfigFile::DisabledPostProcessingPaths(0);
+        const uint32_t next = (paths & 0x10u) == 0 ? (paths | 0x10u) : (paths & ~0x10u);
+        RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(next);
+        RuntimeConfigFile::SetDisabledPostProcessingPaths(next);
+    }, "The game's soft glow around bright areas."};
+}
+
+OptRow SpinningCoinsRow() {
+    return {"Spinning coins", OnOff(SpinningCoins()), [](int) { SetSpinningCoins(!SpinningCoins()); },
+            "Animated tiles such as spinning coins and ? blocks. Turn it off if a tile looks wrong."};
+}
+#endif
 
 std::vector<OptRow> OptionsRows(int tab) {
     std::vector<OptRow> rows;
@@ -4952,7 +5203,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             static constexpr const char* kSave[] = {"Save game", "Saving...", "Save game - saved!", "Save game - can't save right now"};
             rows.push_back({kSave[std::clamp(SpmMapSweep::SaveStatus(), 0, 3)], "", [](int d) {
                 if (d == 0 && SpmMapSweep::SaveStatus() != 1) SpmMapSweep::SaveGame();
-            }, "Saves to the file you are playing, like a Save Block. Loading it puts you right here."});
+            }, "Saves to your file like a Save Block. Loading it puts you right here."});
         }
 #if defined(__SWITCH__)
         rows.push_back(SectionHeading("Quick swap"));
@@ -4960,8 +5211,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Stick clicks", g_stickClickRadial ? "Radial" : "Cycle", [](int) {
             g_stickClickRadial = !g_stickClickRadial;
             RuntimeConfigFile::SetStickClickRadial(g_stickClickRadial);
-        }, "Cycle: L3 and R3 move to the next character or Pixl. Radial: they open a ring and the game "
-           "waits while you pick with the same stick or the D-pad. A chooses, B backs out."});
+        }, "Cycle: L3 and R3 move to the next character or Pixl. Radial: they open a ring; pick with the stick or D-pad, A chooses, B backs out. Those two are fixed and do not follow remaps."});
 #if defined(__SWITCH__)
         // The rows from here on (language, updates, Prepare graphics, return
         // to title) sit under one System heading; which of them exist
@@ -5003,13 +5253,13 @@ std::vector<OptRow> OptionsRows(int tab) {
             // state_text already returns "Verifying..."/"Applying...");
             // the Switch glue no longer folds them into Downloading.
             const std::string updateHelp =
-                st == S::Available ? "Update " + Updater::Latest() + " is ready. Downloads the new version. You choose whether to restart into it right away. Saves and settings are kept."
-              : st == S::ReadyToApply ? "Update " + Updater::Latest() + " is downloaded and ready. Tap to apply the update and restart into the new version now."
+                st == S::Available ? "Update " + Updater::Latest() + " is ready. Downloads it, then you choose when to restart. Saves and settings are kept."
+              : st == S::ReadyToApply ? "Update " + Updater::Latest() + " is downloaded. Select to restart into it now."
               : st == S::Checking ? "Checking... Looking for a new version."
               : st == S::Downloading ? "Downloading... Getting the new version."
               : st == S::Verifying ? "Verifying... Checking the download before it is staged."
               : st == S::Applying ? "Applying... Swapping in the new version files."
-              : st == S::UpToDate ? "Up to date (" + Updater::Current() + "). Tap Update to check again."
+              : st == S::UpToDate ? "Up to date (" + Updater::Current() + "). Select Update to check again."
               : st == S::Failed ? "Couldn't connect - retry. Tap Update to try again."
                                 : "Tap Update to check for a new version.";
             rows.push_back({"Update", "", [](int d) {
@@ -5063,8 +5313,8 @@ std::vector<OptRow> OptionsRows(int tab) {
                     SpmPrepareGraphics::Start();
                     SetOptionsOpen(false);
                 }
-            }, active ? "Visits every room so the effects compile now instead of while you play. Hold B to stop; it carries on later from where it was."
-                      : "Takes 30 to 60 minutes once. Visits every room with your save loaded so effects don't stutter the first time you see them. Your save is copied first and put back after."});
+            }, active ? "Compiles every room's effects now so they don't stutter in play. Hold B to stop; it picks up where it left off."
+                      : "Takes 30 to 60 minutes, once. Visits every room so effects never stutter the first time. Your save is copied first and put back after."});
         }
         rows.push_back({"Return to title screen", "", [](int d) {
             if (d != 0) return;
@@ -5072,9 +5322,9 @@ std::vector<OptRow> OptionsRows(int tab) {
             SetOptionsOpen(false);
         }, "Leave the game without saving and go back to the title screen."});
 #if defined(__SWITCH__)
-        const char* resetHelp = "Put every setting in this menu back to how it ships: game, display, sound, cheats, controls, and the Developer and Diagnostics pages. Your saves are not touched. Some display changes apply after a restart.";
+        const char* resetHelp = "Puts every setting here back to how it ships, the Developer and Diagnostics pages included. Saves are kept. Some display changes need a restart.";
 #else
-        const char* resetHelp = "Put every setting in this menu back to how it ships: game, display, sound, cheats and controls. Your saves are not touched. Some display changes apply after a restart.";
+        const char* resetHelp = "Puts every setting here back to how it ships. Saves are kept. Some display changes need a restart.";
 #endif
         rows.push_back({"Reset all settings", "", [](int d) {
             if (d != 0) return;
@@ -5116,7 +5366,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                 if (!(IsHighFrameRateMode() && IsHighResolutionScale(kResolutions[next].scale))) break;
             }
             SetResolutionScale(kResolutions[next].scale);
-        }, "How sharp the picture is. Auto matches your screen; higher looks better but needs a faster GPU."});
+        }, "Auto matches your screen. Higher is sharper but needs a faster GPU."});
         const int aspectMode = DisplaySettings::Latest().aspect;
         int asp = 0;
         for (int i = 0; i < int(kAspects.size()); ++i)
@@ -5150,9 +5400,9 @@ std::vector<OptRow> OptionsRows(int tab) {
         // so the row could not change the thing it names.
 #if !defined(__SWITCH__)
         rows.push_back({"V-Sync", OnOff(g_vsync.load()), [](int) { SetVSync(!g_vsync.load()); },
-                        "No screen tearing. Turn off only if your screen has its own sync (G-Sync, FreeSync)."});
+                        "Stops screen tearing. Turn it off only if your screen syncs itself (G-Sync, FreeSync)."});
 #endif
-        rows.push_back({"FPS counter", OnOff(g_showFps), [](int) { SetShowFps(!g_showFps); }, "Shows the frame rate in the corner of the screen. Applies at once."});
+        rows.push_back({"FPS counter", OnOff(g_showFps), [](int) { SetShowFps(!g_showFps); }, "Shows the frame rate in a corner of the screen."});
 #if defined(__SWITCH__)
         // The CRT post filter and its companion vignette, applied by the deko3d
         // present to the finished picture: JSRF NX's steps and scale, off by
@@ -5166,13 +5416,13 @@ std::vector<OptRow> OptionsRows(int tab) {
                 const int next = Cycle(crtFilter, d == 0 ? 1 : d, 5);
                 aurora_set_crt_filter(next);
                 RuntimeConfigFile::SetCrtFilter(next);
-            }, "A CRT look for the picture: scanlines, an aperture grille and a colour grade, in five steps. Applies at once; off costs nothing."});
+            }, "Scanlines, an aperture grille and a colour grade, in five steps. Off costs nothing."});
             const int crtVignette = RuntimeConfigFile::CrtVignette(0);
             rows.push_back({"Vignette", kCrtLevels[crtVignette], [crtVignette](int d) {
                 const int next = Cycle(crtVignette, d == 0 ? 1 : d, 5);
                 aurora_set_crt_vignette(next);
                 RuntimeConfigFile::SetCrtVignette(next);
-            }, "Darkens the corners of the picture, the CRT filter's companion. Applies at once."});
+            }, "Darkens the picture's corners, to go with the CRT filter."});
         }
 #endif
 #if defined(__SWITCH__)
@@ -5189,7 +5439,39 @@ std::vector<OptRow> OptionsRows(int tab) {
             // flip only takes effect on the next launch (the row says so).
             RuntimeConfigFile::Mutable().textureReplacements = !texReplacements;
             RuntimeConfigFile::WriteSetting("video", "texture_replacements", !texReplacements ? "true" : "false");
-        }, "Enables replacement textures, including button icons, prompt pictures, the Controls panel, and installed texture packs. Applies after a restart."});
+        }, "Button icons, prompt pictures, the Controls panel and texture packs. Needs a restart."});
+        rows.push_back({"Menu look", RuntimeConfigFile::MenuNotebook() ? "Notebook" : "Classic", [](int) {
+            RuntimeConfigFile::SetMenuNotebook(!RuntimeConfigFile::MenuNotebook());
+        }, "Classic, or Notebook: a notebook page with bookmark tabs and help on a taped note."});
+        // Grouped the way the Notebook proposal laid the page out (Dec 2026): what the picture
+        // is, the effects on it, and what is drawn over it. The rows above are built in the
+        // order they always were and only placed here, so each row's code and saved key stay
+        // as they were; a row this list does not name still shows, at the end.
+        {
+            std::vector<OptRow> built = std::move(rows);
+            rows.clear();
+            auto take = [&built, &rows](const char* label) {
+                for (auto it = built.begin(); it != built.end(); ++it)
+                    if (it->label == label) {
+                        rows.push_back(std::move(*it));
+                        built.erase(it);
+                        return;
+                    }
+            };
+            rows.push_back(SectionHeading("Picture"));
+            take("Resolution");
+            take("Aspect ratio");
+            take("Texture replacements");
+            rows.push_back(SectionHeading("Effects"));
+            rows.push_back(BloomRow());
+            rows.push_back(SpinningCoinsRow());
+            take("CRT filter");
+            take("Vignette");
+            rows.push_back(SectionHeading("On screen"));
+            take("FPS counter");
+            take("Menu look");
+            for (OptRow& row : built) rows.push_back(std::move(row));
+        }
 #endif
     } else if (tab == 2) {
         rows.push_back({"Master volume", Percent(g_audioVolumePercent), [](int d) {
@@ -5222,7 +5504,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         }, "Controls the loudness of menu and interface sounds."});
 #endif
 #if defined(__SWITCH__)
-        const char* muteHelp = "Silences all sound at once. The volumes above keep their levels for when you turn it back off.";
+        const char* muteHelp = "Silences all sound. The volumes keep their levels.";
 #else
         const char* muteHelp = "The \\ key mutes and unmutes at any time.";
 #endif
@@ -5273,7 +5555,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             rows.push_back({"Give item", DebugName(*item), [item, count](int d) {
                 if (d != 0) { s_item = Cycle(s_item, d, count); return; }
                 SpmMapSweep::AddItem(item->id);
-            }, "Left / right picks an item or dish, A / 2 puts it in your bag (it holds 10)."});
+            }, "Left / right picks an item or dish, Select puts it in your bag (it holds 10)."});
         }
         rows.push_back({"All catch cards", "", [](int d) { if (d == 0) SpmMapSweep::AddItemRange(282, 537); },
                         "Every card in the card collection. Saved with your game."});
@@ -5304,7 +5586,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             if (!room || SpmMapSweep::Seq() != 2) return;
             SetOptionsOpen(false);
             SpmMapSweep::RequestWarp(room->map, room->door, nullptr);
-        }, "Press A / 2 to go there. Story progress is not changed."});
+        }, "Select to go there. Story progress is not changed."});
         // Gecko codes (Dolphin .ini files in the cheats folder or a mod): each one on or off.
         static std::vector<ModRuntime::CheatCode> codes;
         codes = ModRuntime::CheatCodes();
@@ -5321,7 +5603,7 @@ std::vector<OptRow> OptionsRows(int tab) {
 #if !defined(__SWITCH__)
         rows.push_back({"Open the cheats folder", "", [](int d) {
             if (d == 0) SDL_OpenURL(("file:///" + ModRuntime::CheatFolder()).c_str());
-        }, "Put Gecko codes here as a Dolphin game .ini file (R8PE01.ini); they show up after a restart."});
+        }, "Put Gecko codes in R8PE01.ini (a Dolphin game .ini). They show up after a restart."});
 #endif
     } else if (tab == 5) {
         const std::vector<ModInstall::Mod> mods = ModInstall::List();
@@ -5336,7 +5618,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         // Switch, so with no mods installed the page would be empty.
         if (mods.empty()) {
             rows.push_back({"No mods installed", "", [](int) {},
-                            "Put a mod's .zip (or its folder) in the mods folder; it is installed the next time the game starts and then shows up here."});
+                            "Put a mod's .zip or folder in the mods folder. It installs and shows up here on the next start."});
         }
 #endif
 #if !defined(__SWITCH__)
@@ -5345,48 +5627,39 @@ std::vector<OptRow> OptionsRows(int tab) {
             std::error_code ec;
             std::filesystem::create_directories(ModInstall::Folder(), ec);
             SDL_OpenURL(("file:///" + RuntimeConfigFile::PathToUtf8(ModInstall::Folder())).c_str());
-        }, "Put a mod's .zip (or its folder) here; it is installed the next time the game starts."});
+        }, "Put a mod's .zip or folder here. It installs on the next start."});
 #endif
     } else if (tab == 6) {
 #if defined(__SWITCH__)
         // This port's own page: the Developer shell's renderer and audio
         // rows, with the shell's labels and the same getter / apply calls.
         rows.push_back(SectionHeading("Picture"));
-        rows.push_back({"Bloom", OnOff((RuntimeConfigFile::DisabledPostProcessingPaths(0) & 0x10u) == 0), [](int) {
-            // Bloom is bit 0x10 of the disable mask; the row is ON when the bit is CLEAR.
-            const uint32_t paths = RuntimeConfigFile::DisabledPostProcessingPaths(0);
-            const uint32_t next = (paths & 0x10u) == 0 ? (paths | 0x10u) : (paths & ~0x10u);
-            RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(next);
-            RuntimeConfigFile::SetDisabledPostProcessingPaths(next);
-        }, "Enables the game's bloom post-processing. Bloom is the only post-processing path this build can switch off."});
         const bool copyFilter = RuntimeConfigFile::DisableCopyFilter(true);
         rows.push_back({"Disable copy filter", OnOff(copyFilter), [copyFilter](int) {
             aurora_set_disable_copy_filter(!copyFilter);
             RuntimeConfigFile::SetDisableCopyFilter(!copyFilter);
-        }, "When on, EFB copies bypass the game's copy filter. Their filtering can look different from the game's intended result."});
+        }, "Skips the slight vertical blur the game puts on the finished picture, so it looks sharper. Copies into textures keep it."});
         const bool skipDraws = RuntimeConfigFile::SkipUnreadyPipelines(true);
         rows.push_back({"Skip draws while shaders compile", OnOff(skipDraws), [skipDraws](int) {
             aurora_set_skip_unready_pipelines(!skipDraws);
             RuntimeConfigFile::SetSkipUnreadyPipelines(!skipDraws);
-        }, "When a shader is still compiling, skip its draws instead of pausing to wait. This avoids compile hitches, but some effects may be missing briefly."});
+        }, "Skips a draw while its shader compiles instead of pausing. No hitches, but an effect may be missing briefly."});
         rows.push_back({"Frame graph", OnOff(FrameGraph()), [](int) { SetFrameGraph(!FrameGraph()); },
-                        "Adds a rolling graph of the last 180 frame times to the FPS overlay, so spikes and uneven pacing are easy to see."});
+                        "Adds a graph of the last 180 frame times to the FPS overlay."});
         rows.push_back(SectionHeading("Audio"));
         const bool mixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
         rows.push_back({"Audio mix worker", OnOff(mixWorker), [mixWorker](int) {
             AxDspHle::SetMixWorkerEnabled(!mixWorker);
             RuntimeConfigFile::SetAudioMixWorker(!mixWorker);
-        }, "Runs the AX/DSP voice mix on a worker thread instead of inline. Turn it off if you suspect an audio problem."});
+        }, "Mixes the game's audio on a worker thread. Turn it off if you hear a problem."});
         rows.push_back(SectionHeading("Textures and cache"));
-        rows.push_back({"Spinning coins", OnOff(SpinningCoins()), [](int) { SetSpinningCoins(!SpinningCoins()); },
-                        "Enables Aurora's animated tile texture patches, including spinning coins and ? blocks. Turn it off if a patched tile looks wrong."});
         const bool texDumps = RuntimeConfigFile::TextureDumps(false);
         rows.push_back({"Texture dumps", OnOff(texDumps), [texDumps](int) {
             // Same shape as Texture replacements above; main.cpp reads the
             // pair once while Aurora initializes.
             RuntimeConfigFile::Mutable().textureDumps = !texDumps;
             RuntimeConfigFile::WriteSetting("video", "texture_dumps", !texDumps ? "true" : "false");
-        }, "Saves textures with no replacement to Cache/texture_dumps under the names a replacement would use, for making new pictures. Applies after a restart."});
+        }, "Saves textures that have no replacement to Cache/texture_dumps, named for making replacements. Needs a restart."});
         rows.push_back({"Clear shader cache",
                         g_clearCacheState == 1 ? "Press again to clear"
                         : g_clearCacheState == 2 ? "Armed for next launch"
@@ -5416,7 +5689,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             } else {
                 std::fprintf(stderr, "[diag] menu: could not write dksh_cache.clear\n");
             }
-        }, "Requests deletion of the compiled shader cache at the next launch. Press once, then again to confirm. Use it for a cache that has gone wrong; shaders then compile again as needed."});
+        }, "Deletes the shader cache at the next launch. Press twice to confirm. For a cache that has gone wrong."});
 #endif
     } else if (tab == 7) {
 #if defined(__SWITCH__)
@@ -5441,7 +5714,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                     const int gxMode = GxWorkerMode();
                     rows.push_back({"GX worker mode", kGxModes[gxMode], [gxMode](int d) {
                         SetGxWorkerMode(Cycle(gxMode, d == 0 ? 1 : d, 4));
-                    }, "How the game's GX calls reach the renderer. Off: calls run on the game thread as they are made. Records: calls are recorded and replayed straight away; the picture should look exactly the same. Deferred: records wait until the game next needs GX state back (a getter, a wait, the end of the frame). Threaded: records replay on a thread of their own on core 2 while the game thread runs on; experimental. Applies from the next frame. Turn it down a rung if anything draws wrong or the game stalls."});
+                    }, "Off: GX calls run on the game thread. Records: recorded and replayed at once. Deferred: replayed when the game needs GX state back. Threaded: replayed on core 2 (experimental). From the next frame; step down if anything breaks."});
                 }
                 continue;
             }
@@ -5452,14 +5725,14 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back(SectionHeading("Log actions"));
         rows.push_back({"Flush logs", "", [](int d) {
             if (d == 0) swdk::diag_flush_all("menu");
-        }, "Writes buffered diagnostic output to stderr.log now. If performance timers are on, it also prints their partial 600-frame window."});
+        }, "Writes buffered diagnostic output to stderr.log now, plus the timers' partial window if they are on."});
         rows.push_back({"Mark log", "", [](int d) {
             if (d != 0) return;
             // diag_cmd_poll's mark, verbatim format: the line, then the flush.
             std::fprintf(stderr, "[diag] mark \"%s\" at present %llu\n", "menu",
                          static_cast<unsigned long long>(swdk::diag_present_count()));
             swdk::diag_flush_all("mark");
-        }, "Writes a 'menu' marker at the current frame and flushes the log, so a moment in a test run is easy to find later."});
+        }, "Writes a 'menu' marker to the log at this frame, so the moment is easy to find."});
 #endif
     } else {
         rows.push_back({"Vibration", OnOff(g_rumbleEnabled), [](int) {
@@ -5480,7 +5753,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         const bool touchTippi = RuntimeConfigFile::TouchTippi(false);
         rows.push_back({"Touch Tippi", OnOff(touchTippi), [touchTippi](int) {
             RuntimeConfigFile::SetTouchTippi(!touchTippi);
-        }, "Handheld only. Drag on the touchscreen to aim Tippi's pointer; let go to examine what it points at. In the arcade games, letting go does not examine."});
+        }, "Handheld: drag on the touchscreen to aim Tippi, let go to examine. In the arcade games, letting go doesn't examine."});
         // Gyro aiming for the same pointer (issue #13), the motion half of that request.
         // Stepped like the CRT rows; the steps' gains live in spm_gyro_aim.h.
         {
@@ -5514,7 +5787,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                 BeginRebind(RebindKind::Controller, kPadRows[i].target, kPadRows[i].label);
                 g_rebind.openPopup = false;  // picked here, not in the developer window
                 g_optPadCapture = i;
-            }, "Press A / 2, then the controller button to use. Takes a controller that is connected."});
+            }, "Select, then press the controller button. Needs a connected controller."});
         }
 #endif
 #if defined(__SWITCH__)
@@ -5530,6 +5803,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             const int index = PADGetIndexForPort(static_cast<uint32_t>(g_controllerPort));
             auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<uint32_t>(index)) : nullptr;
             const int style = pad != nullptr ? VirtualRemote::PadStyleOf(pad) : 2;
+            EnsureControlsUsable(style);
             // The shown actions, in display order, under their headings.
             // Tilt left/right (actions 8 and 9) get no rows (Brandon's
             // call, Nov 1): SPM's main game never reads tilt, their
@@ -5569,18 +5843,40 @@ std::vector<OptRow> OptionsRows(int tab) {
                     // One cell per slot: the slot's label, "-" when the slot
                     // is empty, "Press a button..." in the cell a capture is
                     // armed for.
-                    const auto cellText = [&](int slot) {
-                        if (g_optGamepadCapture == action * 2 + slot) return std::string("Press a button...");
-                        if (slot >= static_cast<int>(names.size())) return std::string("-");
-                        return GamepadSlotCellText(style, action, names[static_cast<size_t>(slot)], shown);
+                    const auto cellNote = [&](int slot) {
+                        if (g_optGamepadCapture == action * 4 + slot || slot >= static_cast<int>(names.size()))
+                            return std::string();
+                        std::string note = GamepadSlotCellNote(action, names[static_cast<size_t>(slot)], shown);
+                        if (slot == 2 && names.size() > 3)  // hand-edited extras counted, never hidden
+                            note += (note.empty() ? "" : " ") +
+                                    std::string("(+" + std::to_string(names.size() - 3) + " more)");
+                        return note;
                     };
-                    const bool capturing =
-                        g_optGamepadCapture == action * 2 || g_optGamepadCapture == action * 2 + 1;
+                    const auto cellText = [&](int slot) {
+                        if (g_optGamepadCapture == action * 4 + slot) return std::string("Press a button...");
+                        if (slot >= static_cast<int>(names.size())) return std::string("not set");
+                        std::string text = GamepadSlotCellText(style, action, names[static_cast<size_t>(slot)], shown);
+                        if (slot == 2 && names.size() > 3)
+                            text += " (+" + std::to_string(names.size() - 3) + " more)";
+                        return text;
+                    };
+                    const bool capturing = g_optGamepadCapture >= action * 4 && g_optGamepadCapture < action * 4 + 4;
                     OptRow row;
                     row.label = kGamepadActionLabels[action];
                     row.cells = true;
+                    row.cellCount = controls_model::CellCount(names.size());
                     row.value = cellText(0);
                     row.value2 = cellText(1);
+                    if (row.cellCount > 2) row.value3 = cellText(2);
+                    row.cellStyle = style;
+                    for (int slot = 0; slot < row.cellCount; ++slot) {
+                        // Not set and a capture in progress keep their words;
+                        // a live input carries its token for the Kenney icon.
+                        if (g_optGamepadCapture == action * 4 + slot || slot >= static_cast<int>(names.size()))
+                            continue;
+                        row.cellTokens[slot] = names[static_cast<size_t>(slot)];
+                        row.cellNotes[slot] = cellNote(slot);
+                    }
                     row.step = [action](int d) {
                         // Confirm only: left and right move the cell focus
                         // (HandleOptionsInput spends them there, so step
@@ -5588,14 +5884,31 @@ std::vector<OptRow> OptionsRows(int tab) {
                         if (d != 0) return;
                         const int index = PADGetIndexForPort(static_cast<uint32_t>(g_controllerPort));
                         if (index < 0 || !PADGetSDLGamepadForIndex(static_cast<uint32_t>(index))) return;
-                        const int idx = action * 2 + g_optGamepadCol;
+                        const int idx = action * 4 + g_optGamepadCol;
                         BeginRebind(RebindKind::Gamepad, static_cast<uint16_t>(idx), kGamepadActionLabels[action]);
                         g_rebind.openPopup = false;  // picked here, not in the developer window
                         g_optGamepadCapture = idx;
                     };
+                    // Help from the resolved truth, including why the
+                    // guard keeps a last button (controls_model.h).
+                    static const char* const kRowHelp[12] = {
+                        "The left stick always moves too. Left and right pick the slot; select sets it.",
+                        "The left stick always moves too. Left and right pick the slot; select sets it.",
+                        "The left stick always moves too. Left and right pick the slot; select sets it.",
+                        "The left stick always moves too. Left and right pick the slot; select sets it.",
+                        "Jumps, and confirms in menus with Flip. Their last button of their own cannot be cleared, or menus could not be confirmed.",
+                        "Uses your Pixl, and backs out of menus. Its last button cannot be cleared. A button shared with Confirm only backs out.",
+                        "Flips between 2D and 3D, works Tippi (right stick aims), and confirms in menus with Jump.",
+                        "Stylish moves and breaking free. Shaking the controller always works, even with no button set.",
+                        "", "",
+                        "Opens the pause menu. Its last button cannot be cleared.",
+                        "A short press opens the controls panel. Holding physical Minus opens Options, whatever this row says.",
+                    };
                     row.help = capturing
-                        ? "Press the button for this slot; it applies at once. Pressing the button already in the slot clears it. Right stick click cancels; left stick click puts the slot's default back."
-                        : "Player 1's gamepad. Left and right pick the slot, select sets it. The change applies at once.";
+                        ? "Press a button for this slot, or the one already in it to clear it. L3 click restores the default, R3 click cancels. Tap Minus, do not hold it. Times out in 10 seconds."
+                        : g_controlsGuardAction == action && !g_controlsGuardNote.empty()
+                              ? "Not changed: " + g_controlsGuardNote
+                              : kRowHelp[action];
                     rows.push_back(row);
                 }
             }
@@ -5695,7 +6008,7 @@ void DrawUpdateNotice() {
     if (g_optOpen || StartupScreenVisible() || Updater::GetState() != Updater::State::Available || SpmMapSweep::Seq() != 1) return;
     static const std::shared_ptr<GameLayout::Font> font = GameLayout::LoadFont("papermarioset_US.bfn");
     if (!GameLayout::FontReady(font.get())) return;
-    DrawPaperNotice(*font, {"Update " + Updater::Latest() + " is out!  HOME > Options > Game"}, -200.0f, 0.0f);
+    DrawPaperNotice(*font, {"Update " + Updater::Latest() + " is out!  Hold Minus > Options > Game"}, -200.0f, 0.0f);
 }
 
 // The full-screen Prepare card (F6): while a sweep runs, the game has to keep drawing
@@ -5859,7 +6172,7 @@ void DrawPrepareGraphicsNotice() {
     } else if (!pg.message.empty() && !s_bannerSpent) {
         line = pg.message;
     } else if (SpmMapSweep::Seq() == 1 && SpmPrepareGraphics::ShouldOffer()) {
-        line = "First time here?  HOME > Options > Game > Prepare graphics builds the effects ahead of play";
+        line = "First time here?  Hold Minus > Options > Game > Prepare graphics builds the effects ahead of play";
     } else {
         return;
     }
@@ -6007,12 +6320,40 @@ void HandleOptionsInput() {
         // A table row (the gamepad bindings): left and right move the cell
         // focus between the row's two slots, clamped at either end, and
         // never start a capture on their own; confirm captures the cell.
-        if (dir != 0) g_optGamepadCol = std::clamp(g_optGamepadCol + dir, 0, 1);
+        g_optGamepadCol = std::clamp(g_optGamepadCol, 0, row.cellCount - 1);
+        if (dir != 0) g_optGamepadCol = std::clamp(g_optGamepadCol + dir, 0, row.cellCount - 1);
     } else if (dir != 0 && !row.value.empty()) {
         row.step(dir);
     }
     if (ev & kOptConfirm) row.step(0);
 }
+
+#if defined(__SWITCH__)
+// The menu footer on Switch. The PC footer names the Wii Remote's buttons (A / 2, B / 1),
+// which are not on a Switch pad. FilterMenuInput reads the Controls page's bindings (select
+// on Jump / Confirm, back on Use a Pixl / Cancel), so the footer names those two rows' first
+// slots as the Controls page shows them, and a remap never leaves it wrong.
+std::string SwitchMenuFooter() {
+    const int index = PADGetIndexForPort(static_cast<uint32_t>(g_controllerPort));
+    auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<uint32_t>(index)) : nullptr;
+    const int style = pad != nullptr ? VirtualRemote::PadStyleOf(pad) : 2;
+    EnsureControlsUsable(style);
+    const controls_model::Bindings b = BindingsFor(style);
+    const auto labels = [style](const std::vector<std::string>& names) {
+        std::string out;
+        for (const std::string& n : names) {
+            if (!out.empty()) out += "/";
+            out += GamepadBindingLabel(n, style);
+        }
+        return out.empty() ? std::string("not set") : out;
+    };
+    // Live truth in both looks: Confirm is Jump plus Flip minus anything
+    // Cancel also carries (Back wins a shared press), L/R page, and held
+    // Minus closes. No Switch button maps to HOME here.
+    return "Up/Down choose   " + labels(controls_model::DistinctConfirm(b)) + " select   " +
+           labels(b[controls_model::kPixl]) + " back   L/R pages   hold Minus close";
+}
+#endif
 
 void DrawOptionsMenu() {
     if (!g_optOpen) return;
@@ -6053,6 +6394,93 @@ void DrawOptionsMenu() {
 
     list->AddRectFilled(viewport->Pos, ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y),
                         IM_COL32(10, 16, 40, 150));
+    // The Quit and Reset prompts, drawn over either look of the card.
+    const auto DrawPrompts = [&] {
+        if (g_optQuitPrompt) {
+            Box(-200, 70, 200, -70, IM_COL32(255, 252, 240, 255), 16.0f, 6.0f);
+            Txt("Quit to desktop?", 0, 32, 28.0f, 0x18120CFFu, 1);
+            for (int i = 0; i < 2; ++i) {
+                const float cx = i == 0 ? -90.0f : 90.0f;
+                const bool sel = g_optQuitChoice == i;
+                Box(cx - 70, -12, cx + 70, -52, sel ? IM_COL32(254, 230, 133, 255) : IM_COL32(236, 228, 210, 255), 12.0f,
+                    sel ? 5.0f : 3.0f, sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255));
+                Txt(i == 0 ? "Quit" : "Cancel", cx, -32, 22.0f, 0x18120CFFu, 1);
+            }
+        }
+
+        if (g_optResetPrompt) {
+            Box(-200, 70, 200, -70, IM_COL32(255, 252, 240, 255), 16.0f, 6.0f);
+            Txt("Reset all settings?", 0, 32, 28.0f, 0x18120CFFu, 1);
+            for (int i = 0; i < 2; ++i) {
+                const float cx = i == 0 ? -90.0f : 90.0f;
+                const bool sel = g_optResetChoice == i;
+                Box(cx - 70, -12, cx + 70, -52, sel ? IM_COL32(254, 230, 133, 255) : IM_COL32(236, 228, 210, 255), 12.0f,
+                    sel ? 5.0f : 3.0f, sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255));
+                Txt(i == 0 ? "Reset" : "Cancel", cx, -32, 22.0f, 0x18120CFFu, 1);
+            }
+        }
+    };
+#if defined(__SWITCH__)
+    if (RuntimeConfigFile::MenuNotebook()) {
+        // The Notebook look (options_notebook.cpp): the same rows, selection and text
+        // drawing as the card below, only laid out as a notebook page.
+        const std::vector<OptRow> optRows = OptionsRows(g_optTab);
+        std::vector<options_notebook::Row> nbRows;
+        nbRows.reserve(optRows.size());
+        for (const OptRow& r : optRows) {
+            options_notebook::Row row;
+            row.label = r.label;
+            row.value = r.value;
+            row.value2 = r.value2;
+            row.help = r.help;
+            row.heading = r.heading;
+            row.cells = r.cells;
+            row.value3 = r.value3;
+            row.cellCount = r.cellCount;
+            for (int c = 0; c < 3; ++c) {
+                row.cellTokens[c] = r.cellTokens[c];
+                row.cellNotes[c] = r.cellNotes[c];
+            }
+            row.cellStyle = r.cellStyle;
+            nbRows.push_back(row);
+        }
+        options_notebook::Pen pen;
+        pen.list = list;
+        pen.centerX = view.centerX;
+        pen.centerY = view.centerY;
+        pen.k = k;
+        pen.pop = pop;
+        pen.t = t;
+        pen.text = [&](const std::string& s, float x, float y, float size, uint32_t rgba, int originH, float outline,
+                       uint32_t outlineRgba) { Txt(s, x, y, size, rgba, originH, outline, outlineRgba); };
+        pen.measure = [&](const std::string& s, float size) {
+            return gameFont ? GameLayout::MeasureText(*font, GameLayout::Utf16(s), size)
+                            : ImGui::GetFont()->CalcTextSizeA(size * k * 0.9f, FLT_MAX, 0.0f, s.c_str()).x / k;
+        };
+        pen.iconWidth = [](const std::string& token, int style, float height) {
+            return ButtonIconWidth(style, token, height);
+        };
+        pen.icon = [&](const std::string& token, int style, float x, float y, float height) {
+            return DrawButtonIcon(list, S, k, style, token, x, y, height);
+        };
+        options_notebook::State st;
+        st.tabs = kOptTabs;
+        st.tabCount = kOptTabCount;
+        st.tab = g_optTab;
+        st.row = g_optRow;
+        st.gamepadCol = g_optGamepadCol;
+        st.plates = true;
+        const std::string footer = SwitchMenuFooter();  // same live footer in both looks
+        st.footer = footer.c_str();
+        const std::string pageNote = g_controlsRepairNote.empty()
+            ? "Select: set the highlighted slot. R3 click: cancel. L3 click: back to default."
+            : g_controlsRepairNote;
+        if (g_optTab == 3) st.pageNote = pageNote.c_str();
+        options_notebook::Draw(pen, st, nbRows);
+        DrawPrompts();
+        return;
+    }
+#endif
     const float hw = 340.0f, top = 196.0f, bottom = -212.0f;
     Box(-hw + 12, top - 12, hw + 12, bottom - 12, IM_COL32(0, 0, 0, 90), 18.0f, 0.0f);   // shadow
     Box(-hw, top, hw, bottom, IM_COL32(255, 252, 240, 255), 18.0f, 6.0f);              // the paper card
@@ -6167,13 +6595,44 @@ void DrawOptionsMenu() {
             // (Fit still shrinks a longer cell, a conflict note, into its
             // column). The focused cell wears the red outline the tab
             // strip uses for focus.
-            const float cellCentres[2] = {-5.0f, 169.0f};
-            Txt(row.label, -hw + 56, y, Fit(row.label, 16.0f, 190.0f), 0x18120CFFu, 0);
-            const std::string cells[2] = {row.value, row.value2};
-            for (int c = 0; c < 2; ++c) {
-                Txt(cells[c], cellCentres[c], y, Fit(cells[c], 16.0f, 160.0f), 0x18120CFFu, 1);
+            // A paper tag per slot, the live input as its Kenney icon on
+            // an ink chip where the set has truthful art (ZR is ZR, never
+            // R), its text label where it does not, and never not set for
+            // a bound input; a third tag only where a third input exists,
+            // narrower so headings and rows stay.
+            const bool three = row.cellCount > 2;
+            const float cellCentres[3] = {three ? -40.0f : -5.0f, three ? 90.0f : 169.0f, 220.0f};
+            const float cellW = three ? 124.0f : 166.0f;
+            Txt(row.label, -hw + 56, y, Fit(row.label, 16.0f, three ? 150.0f : 190.0f), 0x18120CFFu, 0);
+            const std::string cells[3] = {row.value, row.value2, row.value3};
+            for (int c = 0; c < row.cellCount; ++c) {
+                const bool unset = cells[c] == "not set";
+                if (!unset) Box(cellCentres[c] - cellW / 2, y + 12, cellCentres[c] + cellW / 2, y - 12,
+                                IM_COL32(250, 240, 210, 255), 6.0f, 2.0f);
+                else for (float dx = -cellW / 2; dx < cellW / 2; dx += 12.0f) {
+                    list->AddLine(S(cellCentres[c] + dx, y + 12), S(cellCentres[c] + std::min(dx + 7.0f, cellW / 2), y + 12), IM_COL32(110, 97, 82, 255), 1.5f * k);
+                    list->AddLine(S(cellCentres[c] + dx, y - 12), S(cellCentres[c] + std::min(dx + 7.0f, cellW / 2), y - 12), IM_COL32(110, 97, 82, 255), 1.5f * k);
+                }
+                const float iconW = unset ? 0.0f : ButtonIconWidth(row.cellStyle, row.cellTokens[c], 22.0f);
+                if (iconW > 0.0f) {
+                    // The icon and its note as one centred group: a conflict
+                    // or hand-edited extras are never dropped with the label.
+                    const std::string& note = row.cellNotes[c];
+                    float noteSize = 12.0f, noteW = note.empty() ? 0.0f : helpWidth(note, noteSize);
+                    const float noteMax = cellW - 10.0f - iconW - 6.0f;
+                    if (noteW > noteMax && noteW > 0.0f) {
+                        noteSize *= noteMax / noteW;
+                        noteW = helpWidth(note, noteSize);
+                    }
+                    const float groupW = iconW + (note.empty() ? 0.0f : 6.0f + noteW);
+                    const float x = cellCentres[c] - groupW / 2;
+                    DrawButtonIcon(list, S, k, row.cellStyle, row.cellTokens[c], x, y, 22.0f);
+                    if (!note.empty()) Txt(note, x + iconW + 6.0f, y, noteSize, 0x18120CFFu, 0);
+                } else {
+                    Txt(cells[c], cellCentres[c], y, Fit(cells[c], 15.0f, cellW - 10.0f), unset ? 0x6E6152FFu : 0x18120CFFu, 1);
+                }
                 if (sel && c == g_optGamepadCol)
-                    list->AddRect(S(cellCentres[c] - 83.0f, y + 14.0f), S(cellCentres[c] + 83.0f, y - 14.0f),
+                    list->AddRect(S(cellCentres[c] - cellW / 2 - 3.0f, y + 15.0f), S(cellCentres[c] + cellW / 2 + 3.0f, y - 15.0f),
                                   IM_COL32(220, 60, 40, 255), 8.0f * k, 0, 3.0f * k);
             }
             continue;
@@ -6219,35 +6678,19 @@ void DrawOptionsMenu() {
         // in a row's help: how the binding table works is the thing
         // players could not discover here before. It rides above the help
         // block, risen by the same amount the block rose.
-        const char* footer = "Select: set the highlighted slot. Right stick: cancel. Left stick: back to default.";
+        const std::string footer = g_controlsRepairNote.empty()
+            ? "Select: set the highlighted slot. R3 click: cancel. L3 click: back to default."
+            : g_controlsRepairNote;
         Txt(footer, 0, bottom + 78.0f + helpRise, Fit(footer, 14.0f, 2 * hw - 40.0f), 0x8A7A68FFu, 1);
     }
 #endif
+#if defined(__SWITCH__)
+    { const std::string f = SwitchMenuFooter(); Txt(f, 0, bottom + 22.0f, Fit(f, 14.0f, 2 * hw - 40.0f), 0x8A7A68FFu, 1); }
+#else
     Txt("Up/Down choose   Left/Right change   A / 2 select   B / 1 / HOME close", 0, bottom + 22.0f, 14.0f, 0x8A7A68FFu, 1);
+#endif
 
-    if (g_optQuitPrompt) {
-        Box(-200, 70, 200, -70, IM_COL32(255, 252, 240, 255), 16.0f, 6.0f);
-        Txt("Quit to desktop?", 0, 32, 28.0f, 0x18120CFFu, 1);
-        for (int i = 0; i < 2; ++i) {
-            const float cx = i == 0 ? -90.0f : 90.0f;
-            const bool sel = g_optQuitChoice == i;
-            Box(cx - 70, -12, cx + 70, -52, sel ? IM_COL32(254, 230, 133, 255) : IM_COL32(236, 228, 210, 255), 12.0f,
-                sel ? 5.0f : 3.0f, sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255));
-            Txt(i == 0 ? "Quit" : "Cancel", cx, -32, 22.0f, 0x18120CFFu, 1);
-        }
-    }
-
-    if (g_optResetPrompt) {
-        Box(-200, 70, 200, -70, IM_COL32(255, 252, 240, 255), 16.0f, 6.0f);
-        Txt("Reset all settings?", 0, 32, 28.0f, 0x18120CFFu, 1);
-        for (int i = 0; i < 2; ++i) {
-            const float cx = i == 0 ? -90.0f : 90.0f;
-            const bool sel = g_optResetChoice == i;
-            Box(cx - 70, -12, cx + 70, -52, sel ? IM_COL32(254, 230, 133, 255) : IM_COL32(236, 228, 210, 255), 12.0f,
-                sel ? 5.0f : 3.0f, sel ? IM_COL32(220, 60, 40, 255) : IM_COL32(24, 18, 12, 255));
-            Txt(i == 0 ? "Reset" : "Cancel", cx, -32, 22.0f, 0x18120CFFu, 1);
-        }
-    }
+    DrawPrompts();
 }
 } // namespace
 
@@ -6331,8 +6774,11 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
                 g_optRepeatAt[i] = now + std::chrono::milliseconds(90);
             }
         }
-        if (pressed & (kTwo | kA)) ev |= kOptConfirm;
+        // Collision precedence (controls_model.h): an input bound to both
+        // Confirm (Jump/Flip) and Back (Pixl) only ever backs out, so a
+        // shared press can never confirm and close in one sample.
         if (pressed & (kOne | kB)) ev |= kOptBack;
+        else if (pressed & (kTwo | kA)) ev |= kOptConfirm;
         if (shoulderPressed & 1) ev |= kOptPrevTab;
         if (shoulderPressed & 2) ev |= kOptNextTab;
         g_optEvents |= ev;

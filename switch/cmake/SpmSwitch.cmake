@@ -80,7 +80,8 @@ if(NOT SPM_SWITCH_AUDIT)
     add_library(SDL3-static STATIC ${_spm_shim_sources})
     add_library(SDL3::SDL3-static ALIAS SDL3-static)
     target_include_directories(SDL3-static PUBLIC "${SPM_SWITCH_SDL3_INCLUDE}")
-    target_include_directories(SDL3-static PRIVATE "${SPM_SWITCH_DIR}/sdl3_shim")
+    # PUBLIC so the runtime can include sdl3_shim.h (the pad form query), one declaration.
+    target_include_directories(SDL3-static PUBLIC "${SPM_SWITCH_DIR}/sdl3_shim")
     target_link_libraries(SDL3-static PUBLIC nx)
 
     # ---- Tracy: Aurora's profiler is off, and its client has no Horizon port ("Unsupported
@@ -576,7 +577,7 @@ function(spm_switch_configure_products)
     # The version's single source: the NACP string (display-only) and the baked version
     # the self-updater compares against both come from this one variable, so they cannot
     # drift (DESIGN.md §2). The definition is a bare token; the glue stringizes it.
-    set(SPM_VERSION "0.5.4")
+    set(SPM_VERSION "0.5.5")
     target_compile_definitions(WiiCompiled PRIVATE SPM_BAKED_VERSION=${SPM_VERSION})
     # The runtime sources (updater_horizon.cpp included) compile into mkw_runtime_common,
     # whose objects WiiCompiled only pulls in -- a definition on WiiCompiled alone would

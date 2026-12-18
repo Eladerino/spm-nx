@@ -52,6 +52,10 @@
 #include <aurora/aurora.h>
 #include <SDL3/SDL_video.h>
 
+// The relF BSS pin and its boot self-check are USA-only (spm_rel_pin.cpp); PAL keeps the module
+// report only. make_pal_runtime.py sets this to 1 in the PAL copy.
+#define SPM_REGION_PAL 0
+
 // Forward declaration for OSWakeupThread - used to wake threads on VI retrace queue
 extern "C" void OSWakeupThread_HLE_801aaaa4(CpuContext* ctx);
 
@@ -591,6 +595,47 @@ void StartStallWatchdogOnce() {
     });
 }
 
+#if !SPM_REGION_PAL
+// One-boot check of the relF BSS pin (spm_rel_pin.cpp): the 14 relF data words the guest relocates
+// into BSS must read the pre-linked base plus their offset, the same values the translated code
+// embeds. Before the pin every word read 0x20 low. Read-only, once, at the module report.
+void RelfBssSelfCheck(uint32_t bss) {
+    constexpr uint32_t kRelfBss = 0x80F12660u;
+    struct RelfBssWord { uint32_t address; uint32_t offset; };
+    static constexpr RelfBssWord kWords[] = {
+        {0x80CDBBB8u, 0x28u},  {0x80CDE6ACu, 0x158u}, {0x80CE4D00u, 0x188u}, {0x80CF16D8u, 0x198u},
+        {0x80D31A90u, 0x1B8u}, {0x80D3BE60u, 0x228u}, {0x80D5DC38u, 0x2B8u}, {0x80D6FDC8u, 0x2F0u},
+        {0x80D75C28u, 0x2F8u}, {0x80DA79E8u, 0x930u}, {0x80DAE250u, 0x950u}, {0x80DB2F74u, 0x970u},
+        {0x80DBECF8u, 0xA88u}, {0x80DD9F80u, 0xAA0u},
+    };
+    int passed = 0;
+    for (const auto& word : kWords) {
+        uint32_t value = 0;
+        const bool read = Memory::TryRead32(word.address, value);
+        const bool ok = read && value == kRelfBss + word.offset;
+        passed += ok ? 1 : 0;
+        RT_LOGF(RT_TAG_OS, "[relbss] 0x%08X = 0x%08X expected 0x%08X %s\n", word.address, value,
+                kRelfBss + word.offset, ok ? "ok" : (read ? "WRONG" : "UNREADABLE"));
+    }
+    const uint32_t base = bss & ~1u;
+    uint32_t header[4] = {};
+    bool headerRead = base >= 0x10u;
+    for (int i = 0; headerRead && i < 4; ++i) {
+        headerRead = Memory::TryRead32(base - 0x10u + static_cast<uint32_t>(i) * 4u, header[i]);
+    }
+    if (headerRead) {
+        // ExpHeap block header: magic/attributes, +4 size, +8 previous, +12 next used block.
+        RT_LOGF(RT_TAG_OS, "[relbss] BSS heap header at 0x%08X: %08X %08X %08X %08X (size 0x%X, next used 0x%08X)\n",
+                base - 0x10u, header[0], header[1], header[2], header[3], header[1], header[3]);
+    } else {
+        RT_LOGF(RT_TAG_OS, "[relbss] BSS heap header unreadable (module bss 0x%08X)\n", bss);
+    }
+    const bool pass = passed == 14 && base == kRelfBss;
+    RT_LOGF(RT_TAG_OS, "[relbss] self-check %s %d/14 words at pre-linked BSS 0x%08X (module bss 0x%08X)\n",
+            pass ? "PASS" : "FAIL", passed, kRelfBss, bss);
+}
+#endif
+
 // NSMBW: report where the game's own loader places its four boot RELs. The translated build was
 // pre-linked for fixed heap addresses (projects/nsmbw/tools/prelink_rels.py); a mismatch means the
 // guest heap layout differs from hardware and translated REL code would run against wrong data.
@@ -598,7 +643,11 @@ void StartStallWatchdogOnce() {
 void LogGuestModulesOnce() {
     struct ExpectedModule { uint32_t id; const char* name; uint32_t image; uint32_t bss; };
     static constexpr ExpectedModule kExpected[] = {
-        {1, "relF", 0x80BF6840u, 0x80F12640u},  // SPM: projects/spm/tools/prelink_spm_rel.py
+#if SPM_REGION_PAL
+        {1, "relF", 0x80BF6840u, 0x80F12640u},  // SPM PAL: report only, layout not checked (spm_rel_pin.cpp)
+#else
+        {1, "relF", 0x80BF6840u, 0x80F12660u},  // SPM: spm_rel_layout.json, pinned by spm_rel_pin.cpp
+#endif
     };
     static uint32_t s_reported = 0;  // one bit per module id
     if (s_reported == 0x2u) {
@@ -619,18 +668,27 @@ void LogGuestModulesOnce() {
             Memory::TryRead32(sectionInfo + bssSection * 8u, bss);  // absolute after OSLink
         }
         if (id < 32 && (s_reported & (1u << id)) == 0) {
-            s_reported |= 1u << id;
             const ExpectedModule* expected = nullptr;
             for (const auto& candidate : kExpected) {
                 if (candidate.id == id) {
                     expected = &candidate;
                 }
             }
-            const bool match = expected != nullptr && expected->image == module &&
-                               (bss == 0 || (bss & ~1u) == expected->bss);
-            RT_LOGF(RT_TAG_OS, "REL module %u (%s) linked at image 0x%08X bss 0x%08X: %s\n", id,
-                    expected ? expected->name : "unexpected", module, bss,
-                    match ? "MATCH" : "MISMATCH vs the pre-linked layout");
+            // An expected module with no BSS yet is still linking; report it on a later retrace,
+            // when the BSS address and the guest relocations are final.
+            if (expected == nullptr || bss != 0) {
+                s_reported |= 1u << id;
+                const bool match = expected != nullptr && expected->image == module &&
+                                   (bss == 0 || (bss & ~1u) == expected->bss);
+                RT_LOGF(RT_TAG_OS, "REL module %u (%s) linked at image 0x%08X bss 0x%08X: %s\n", id,
+                        expected ? expected->name : "unexpected", module, bss,
+                        match ? "MATCH" : "MISMATCH vs the pre-linked layout");
+#if !SPM_REGION_PAL
+                if (id == 1) {
+                    RelfBssSelfCheck(bss);
+                }
+#endif
+            }
         }
         module = next;
     }
