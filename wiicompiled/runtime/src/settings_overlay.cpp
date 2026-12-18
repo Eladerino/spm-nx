@@ -69,6 +69,7 @@ extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
 #include "spm_map_sweep.h"
+#include "spm_gyro_aim.h"
 #include "spm_radial.h"
 #include "spm_prepare_graphics.h"
 #include "updater.h"
@@ -5127,6 +5128,7 @@ void ResetAllSettings() {
     Keybinds::ResetDefaults();
     for (int style = 0; style < 3; ++style) ResetGamepadBindings(style);
 #if defined(__SWITCH__)
+    RuntimeConfigFile::SetGyroTippi(0);
     // The Developer page's values.
     g_disabledPostProcessingPaths = 0;
     RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(0);
@@ -5752,6 +5754,15 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Touch Tippi", OnOff(touchTippi), [touchTippi](int) {
             RuntimeConfigFile::SetTouchTippi(!touchTippi);
         }, "Handheld: drag on the touchscreen to aim Tippi, let go to examine. In the arcade games, letting go doesn't examine."});
+        // Gyro aiming for the same pointer (issue #13), the motion half of that request.
+        // Stepped like the CRT rows; the steps' gains live in spm_gyro_aim.h.
+        {
+            static constexpr const char* kGyroLevels[] = {"Off", "Low", "Med", "High"};
+            const int gyroTippi = RuntimeConfigFile::GyroTippi(0);
+            rows.push_back({"Gyro aiming", kGyroLevels[gyroTippi], [gyroTippi](int d) {
+                RuntimeConfigFile::SetGyroTippi(Cycle(gyroTippi, d == 0 ? 1 : d, SpmGyroAim::kLevelCount));
+            }, "Turn the console or controller to aim Tippi's pointer once the right stick or the touchscreen has brought it up. The steps set how far it moves for a turn."});
+        }
 #endif
 #if !defined(__SWITCH__)
         const int capturing = Keybinds::Capturing();

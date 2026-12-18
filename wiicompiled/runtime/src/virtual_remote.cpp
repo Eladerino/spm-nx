@@ -9,6 +9,7 @@
 #include "runtime_log.h"
 #include "save_state.h"
 #include "settings_overlay.h"
+#include "spm_gyro_aim.h"
 #include "spm_radial.h"
 #include "wii_remote_input.h"
 
@@ -19,6 +20,7 @@
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_mouse.h>
+#include <SDL3/SDL_sensor.h>
 #include <SDL3/SDL_touch.h>
 #include <SDL3/SDL_video.h>
 #include <SDL3/SDL_keyboard.h>
@@ -729,6 +731,30 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
         }
     }
     SDL_free(ids);
+
+    // Gyro (issue #13, [input] gyro_tippi): steers a pointer the stick or the touchscreen
+    // already brought up, and never brings one up itself (spm_gyro_aim.h says why). The
+    // first pad with a gyroscope steers; enabling is repeated each sample, the same way
+    // the accelerometer is turned on in GamepadIntent, because the Switch shim cannot
+    // report the enabled state back. The absolute sources below (mouse, touch) still win
+    // on any frame they aim.
+    if (const int gyroLevel = RuntimeConfigFile::GyroTippi(0); gyroLevel > 0 && now < visibleUntilNs) {
+        int gyroCount = 0;
+        SDL_JoystickID* gyroIds = SDL_GetGamepads(&gyroCount);
+        for (int i = 0; gyroIds != nullptr && i < gyroCount; ++i) {
+            SDL_Gamepad* pad = SDL_GetGamepadFromID(gyroIds[i]);
+            if (pad == nullptr || !SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO)) continue;
+            SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true);
+            float gyro[3] = {};
+            if (!SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, gyro, 3)) continue;
+            const SpmGyroAim::Step step = SpmGyroAim::Evaluate(gyro, dt, gyroLevel, true);
+            pos[0] += step.dx;
+            pos[1] += step.dy;
+            if (step.keepAlive) visibleUntilNs = now + kLingerNs;
+            break;
+        }
+        SDL_free(gyroIds);
+    }
 
     // Mouse over the game window (absolute): the game's own 16:9 (or 4:3) view inside the presented picture.
     if (SDL_Window* window = RuntimeConfigFile::MousePointer(true) ? SDL_GetMouseFocus() : nullptr) {
