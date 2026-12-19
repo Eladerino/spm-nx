@@ -5616,7 +5616,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         // Switch, so with no mods installed the page would be empty.
         if (mods.empty()) {
             rows.push_back({"No mods installed", "", [](int) {},
-                            "Put a mod's .zip or folder in the mods folder. It installs and shows up here on the next start."});
+                            "Put a mod's .zip or folder in switch/spm-nx/UserData/mods on the SD card. It installs and shows up here on the next start."});
         }
 #endif
 #if !defined(__SWITCH__)
