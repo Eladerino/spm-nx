@@ -11,7 +11,7 @@ name through evtNpcNameToPtr (0x800FD4E8), whose fallthrough calls the
 asserting lookup, and the handler then writes through the result with no NULL
 check. gn1_01's opening script positions "hiroshi" before he exists; reached
 from he2_03's far end (dkserver warp world_end), that assert ended the Nov 4
-PGO training session and Brandon's Nov 5 recorder run. Full mechanism:
+PGO training session and the Nov 5 recorder run. Full mechanism:
 ~/workspace/spm-audit-findings/panic-npcdrv-2026-11-05/INVESTIGATION.md.
 
 The game ships the non-asserting pair for exactly this: evtNpcNameToPtr_

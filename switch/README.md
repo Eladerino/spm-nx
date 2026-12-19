@@ -298,7 +298,7 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   the `kpadnosync` reads. In the November 7 stock A/B it took he2_03 from
   27.8 to 36.3 fps and he1_05 from 29.0 to 36.7: the worker's replay now
   overlaps the game's own work, and the only wait left is `GXCopyDisp`
-  (0.4 to 2 ms). On by default since Brandon's play pass the same day;
+  (0.4 to 2 ms). On by default since a play pass the same day;
   `natnosync=0` turns it off.
   The GX worker short poll (`gxspin`, on by default) has the caught-up worker
   poll for about 1 ms, yielding, before it sleeps, so the publishes that

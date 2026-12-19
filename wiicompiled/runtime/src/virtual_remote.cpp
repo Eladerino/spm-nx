@@ -166,7 +166,7 @@ enum PadStyle { kXbox, kPlayStation, kNintendo, kPadStyleCount };
 // Defaults per style, in Keybinds order: the same jobs the GameCube-pad route gave each position
 // (bottom = 2/jump, left and right = 1, top = A, start = +, back/LB/LT = -, RB/RT = shake, right
 // stick = tilt). Nintendo pads jump with both B and A (bottom and right), like Mario games there.
-// Nintendo exception (Brandon's call, Nov 1, after hands-on with the positional layout): its A and
+// Nintendo exception (decided Nov 1, after hands-on with the positional layout): its A and
 // 1 defaults are swapped (left = A, top = 1), keeping the feel of the port's first release, whose
 // letter-based shim had put A on the left button and 1 on the top one and which he had learned.
 constexpr const char* kPadStyleNames[kPadStyleCount] = {"xbox", "playstation", "nintendo"};
@@ -851,7 +851,7 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
                 const float viewW = std::min(pictureW, pictureH * (DisplaySettings::GameWidescreen() ? 16.0f / 9.0f : 4.0f / 3.0f));
                 pos[0] = (fingerX * static_cast<float>(surfaceW) - surfaceW * 0.5f) / (viewW * 0.5f);
                 pos[1] = (fingerY * static_cast<float>(surfaceH) - surfaceH * 0.5f) / (pictureH * 0.5f);
-                // Calibration (Brandon's hands-on, Nov 10): with the identity feed
+                // Calibration (hands-on, Nov 10): with the identity feed
                 // above, the pointer overshot the finger horizontally by a
                 // centre-referenced gain of about 4/3 - exact at centre, ~107 px
                 // off at the quarter points, pinned to the panel edge for edge
