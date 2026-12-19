@@ -1495,10 +1495,10 @@ void DrawRumbleSettings() {
 
 void DrawControllerSettings() {
     ImT::TextUnformatted("Every connected gamepad controls Mario (player 1), mapped for its type.");
-    // On the Switch build everything below except Vibration is cut (Brandon's call, Nov 1):
-    // port assignment, the mapping wizard and editor, keyboard settings and Wii Remote pairing
-    // are PC-side machinery; the console pairs pads itself and player 1 remaps through the
-    // Gamepad rows, so the page keeps only what a Switch player can act on.
+    // On the Switch build everything below is cut (decided Nov 1): port assignment, the mapping
+    // wizard and editor, keyboard settings and Wii Remote pairing are PC-side machinery; the
+    // console pairs pads itself and player 1 remaps through the Gamepad rows, so the page keeps
+    // only what a Switch player can act on. Vibration goes too: see the Options page's row.
 #if !defined(__SWITCH__)
     ImT::TextDisabled("Pick the controller type or remap buttons in the launcher's Controls page.");
     ImGui::Separator();
@@ -1700,8 +1700,8 @@ void DrawControllerSettings() {
         ImGui::PopID();
     }
     DrawExpressionSettings();
-#endif
     DrawRumbleSettings();
+#endif
 }
 
 void DrawAudioSettings() {
@@ -3756,7 +3756,7 @@ void ReleaseControllers() noexcept {
 // already renders as nothing). Holding the opaque card through a short fade
 // covers the window. The panel never blocks game input, so the hold costs
 // no input feel. 1250 ms, not the original 250: at 250 the game's own menu
-// remnants were still visible as the panel dropped (Brandon, Nov 10), so the
+// remnants were still visible as the panel dropped (seen on hardware, Nov 10), so the
 // hold now lasts a second longer.
 constexpr int kControlsPanelCloseHoldMs = 1250;
 
@@ -5264,13 +5264,14 @@ std::vector<OptRow> OptionsRows(int tab) {
 #endif
             using S = Updater::State;
             const S st = Updater::GetState();
-            // Button row, not a selector (Brandon, Nov 26): the value stays
+            // Button row, not a selector (decided Nov 26): the value stays
             // empty so the row draws as a pressable plate with no cycling
             // value (OptRow: empty value = action row); the state lives in
             // the help text under the card instead. The tap is unchanged.
             // Verifying/Applying get their own display here (the core's
             // state_text already returns "Verifying..."/"Applying...");
             // the Switch glue no longer folds them into Downloading.
+            const std::string failHelp = st == S::Failed ? Updater::FailHelp() : std::string();
             const std::string updateHelp =
                 st == S::Available ? "Update " + Updater::Latest() + " is ready. Downloads it, then you choose when to restart. Saves and settings are kept."
               : st == S::ReadyToApply ? "Update " + Updater::Latest() + " is downloaded. Select to restart into it now."
@@ -5279,7 +5280,7 @@ std::vector<OptRow> OptionsRows(int tab) {
               : st == S::Verifying ? "Verifying... Checking the download before it is staged."
               : st == S::Applying ? "Applying... Swapping in the new version files."
               : st == S::UpToDate ? "Up to date (" + Updater::Current() + "). Select Update to check again."
-              : st == S::Failed ? "Couldn't connect - retry. Tap Update to try again."
+              : st == S::Failed ? (failHelp.empty() ? "Couldn't connect - retry. Tap Update to try again." : failHelp)
                                 : "Tap Update to check for a new version.";
             rows.push_back({"Update", "", [](int d) {
                 if (d == 0) Updater::Install();
@@ -5754,6 +5755,9 @@ std::vector<OptRow> OptionsRows(int tab) {
         }, "Writes a 'menu' marker to the log at this frame, so the moment is easy to find."});
 #endif
     } else {
+#if !defined(__SWITCH__)
+        // No Vibration row on Switch: SPM never sends a motor command there (WPADControlMotor is
+        // a stub, and the PAD route only serves players 2-4), so the toggle changed nothing.
         rows.push_back({"Vibration", OnOff(g_rumbleEnabled), [](int) {
             g_rumbleEnabled = !g_rumbleEnabled;
             PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);
@@ -5765,6 +5769,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                 PADControlAllMotors(stopAll.data());
             }
         }, "Controller rumble."});
+#endif
 #if defined(__SWITCH__)
         // Handheld touchscreen aiming for Tippi's pointer (issue #13): a drag aims,
         // letting go examines. Off by default; the row writes [input] touch_tippi,
@@ -5786,7 +5791,7 @@ std::vector<OptRow> OptionsRows(int tab) {
 #endif
 #if !defined(__SWITCH__)
         // The Controller rows remap the PAD route, which in this game serves players 2-4. On the
-        // Switch build they are cut (Brandon's call, Nov 1): SPM is single-player, player 1's pad
+        // Switch build they are cut (decided Nov 1): SPM is single-player, player 1's pad
         // is the Gamepad list below, and showing both lists side by side confused the menu.
         for (int i = 0; i < int(std::size(kPadRows)); ++i) {
             rows.push_back({std::string("Controller: ") + kPadRows[i].label,
@@ -5815,8 +5820,8 @@ std::vector<OptRow> OptionsRows(int tab) {
             const int style = pad != nullptr ? VirtualRemote::PadStyleOf(pad) : 2;
             EnsureControlsUsable(style);
             // The shown actions, in display order, under their headings.
-            // Tilt left/right (actions 8 and 9) get no rows (Brandon's
-            // call, Nov 1): SPM's main game never reads tilt, their
+            // Tilt left/right (actions 8 and 9) get no rows (decided
+            // Nov 1): SPM's main game never reads tilt, their
             // defaults are unbound, and the arcade games that steer by
             // tilt take it from the left stick and the motion sensor. The
             // reset row below still covers them.
@@ -5969,7 +5974,7 @@ std::vector<std::string> WrapTextLines(const std::string& line, float maxWidth,
 
 // Splits one notice line into pieces no wider than maxWidth layout units at the given text
 // size. The notices used to size their card from the one measured line, so a long line ran
-// off both edges of the screen: the Prepare banner did exactly that on hardware (Brandon's
+// off both edges of the screen: the Prepare banner did exactly that on hardware (a
 // screenshot, Nov 1).
 std::vector<std::string> WrapNoticeLine(const GameLayout::Font& font, const std::string& line, float size,
                                         float maxWidth) {
@@ -6528,7 +6533,7 @@ void DrawOptionsMenu() {
     // block steps down a point at a time, to a floor of 9. The Diagnostics
     // helps run to a thousand characters, and they still needed more lines
     // than that at the floor, so the old code fell back to the shrunk
-    // one-liner and they rendered at a few points (Brandon, Nov 7). There
+    // one-liner and they rendered at a few points (seen on hardware, Nov 7). There
     // is no shrunk fallback any more: past six lines the block simply takes
     // the lines it needs at the floor size, and the rows give up the room.
     const std::string help = g_optRow >= 0 && g_optRow < int(rows.size()) ? rows[static_cast<size_t>(g_optRow)].help
@@ -6843,7 +6848,7 @@ void Draw() noexcept {
 bool StartupScreenVisible() noexcept {
     // The cover also stays up through the game's own boot sequence (Seq 0, the Wii Remote
     // strap/sideways screen): on Switch that screen is meaningless, so the card covers it and
-    // lifts onto the title screen instead (Brandon's call, Nov 1). The press that dismisses
+    // lifts onto the title screen instead (decided Nov 1). The press that dismisses
     // the card is not swallowed (frame_input only notifies), so the game still gets the A/2
     // press it waits for and advances underneath.
     return !g_strapInputAccepted.load(std::memory_order_acquire) ||

@@ -2043,7 +2043,7 @@ extern "C" void spm_rtt_log_set(bool enabled) { SpmMapSweep::g_rttLog.store(enab
 // so a name that resolves to no active NPC takes the game's own NoAssert
 // lookup and skips the command instead of tripping npcNameToPtr's not-found
 // assert (npcdrv.c:7055 -- the panic that ended the Nov 4 PGO training session
-// and Brandon's Nov 5 recorder run, both in gn1_01's opening script positioning
+// and the Nov 5 recorder run, both in gn1_01's opening script positioning
 // "hiroshi" before he exists). The generated side calls this on the skip so the
 // class stays visible in the log. nameAddr is the guest address of the script's
 // name string, or 0 when the handler could not preserve it across the call.
@@ -2117,7 +2117,7 @@ extern "C" bool spm_suppress_anim_pose(CpuContext* ctx) {
     // the remote's body textures already ship transparent (marker1), so wherever the game
     // poses the model (the Tippi tutorial, the Shooting Star and shake action commands,
     // the Controls screen) all that was left on screen was its button faces floating in
-    // the air (Brandon, Nov 6). Keying on the (group, pose) tuple could never cover that:
+    // the air (seen on hardware, Nov 6). Keying on the (group, pose) tuple could never cover that:
     // those are slot numbers handed out as models load, not fixed IDs. The game's own
     // lines say which button to press in each of those places, and the Controls screen
     // has the replacement panel, which opens from marker1 (fired by this model's

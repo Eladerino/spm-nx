@@ -1175,7 +1175,13 @@ size_t download_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
     auto* ctx = static_cast<DownloadCtx*>(userdata);
     size_t bytes = size * nmemb;
     ctx->sha.update(reinterpret_cast<const unsigned char*>(ptr), bytes);
-    if (std::fwrite(ptr, 1, bytes, ctx->file) != bytes) ctx->io_error = true;
+    if (std::fwrite(ptr, 1, bytes, ctx->file) != bytes) {
+        // A short write (a full SD card, above all) stops the transfer here: returning less
+        // than curl handed over makes it abort with CURLE_WRITE_ERROR, instead of downloading
+        // the rest of the asset into a file that is already known to be bad.
+        ctx->io_error = true;
+        return 0;
+    }
     return bytes;
 }
 
@@ -1233,6 +1239,9 @@ bool http_download_to_file(const char* url, const char* path, long long /*expect
     curl_easy_cleanup(h);
     bool io_error = ctx.io_error;
     if (std::fclose(f) != 0) io_error = true;
+    // Ahead of the curl code: a write the callback refused ends as CURLE_WRITE_ERROR, and the
+    // cause the player needs to hear is the SD card, not the network.
+    if (io_error && (rc == CURLE_OK || rc == CURLE_WRITE_ERROR)) { reason = FailReason::Io; return false; }
     if (rc != CURLE_OK) { fprintf(stderr, "[updater] curl perform failed: CURLcode=%d (%s)\n", (int)rc, curl_easy_strerror(rc)); reason = map_curl_error(rc); return false; }
     if (http_code >= 400) { reason = FailReason::Http; return false; }
     if (io_error) { reason = FailReason::Io; return false; }

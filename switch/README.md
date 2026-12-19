@@ -93,8 +93,8 @@ are in it.
 **Updating:** use the **Update** row under Options > Game, which checks for a newer release
 only when you tap it, downloads it and restarts into it. Saves and settings are kept.
 Replacing the .nro file by hand works too. Nothing else needs to change unless the release
-notes say so. The in-game update never writes `UserData/`, so new button prompt icons only
-arrive if you copy `UserData/button_icons/` from the release zip yourself.
+notes say so. The in-game update never writes `UserData/` except `UserData/button_icons/`,
+which it refreshes from the release.
 
 One catch: the game never rewrites an existing
 `UserData/Config.toml`, so an install that started on an older release keeps the settings it
@@ -158,7 +158,7 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   fresh-install defaults, through the same setters the rows themselves use. Saves, mods and
   the shader cache are not settings and are not touched. Aspect and texture replacements
   apply at the next launch, exactly as they do from their own rows.
-- **Controls** remaps the gamepad, and holds the vibration setting and the Touch Tippi switch (off by default: in handheld mode, drag on the touchscreen to aim Tippi, and let go to examine what she points at). Player 1's actions
+- **Controls** remaps the gamepad and holds the Touch Tippi switch (off by default: in handheld mode, drag on the touchscreen to aim Tippi, and let go to examine what she points at). Player 1's actions
   sit under Movement, Actions and System headings, as a table: one row per action,
   with a column for the first slot and a column for the second. Ten actions are shown
   (the config table has twelve; the Tilt left/right pair is not shown, because the
@@ -298,7 +298,7 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   the `kpadnosync` reads. In the November 7 stock A/B it took he2_03 from
   27.8 to 36.3 fps and he1_05 from 29.0 to 36.7: the worker's replay now
   overlaps the game's own work, and the only wait left is `GXCopyDisp`
-  (0.4 to 2 ms). On by default since Brandon's play pass the same day;
+  (0.4 to 2 ms). On by default since a play pass the same day;
   `natnosync=0` turns it off.
   The GX worker short poll (`gxspin`, on by default) has the caught-up worker
   poll for about 1 ms, yielding, before it sleeps, so the publishes that

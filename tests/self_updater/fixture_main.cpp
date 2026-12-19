@@ -213,6 +213,7 @@ struct CfgHolder {
 
 static const selfupd::FileRule kSpmRules[] = {
     {"UserData/", selfupd::RuleMode::Deny},
+    {"UserData/button_icons/", selfupd::RuleMode::Overwrite},
     {"game/", selfupd::RuleMode::Deny},
 };
 static const selfupd::FileRule kJsrfRules[] = {
@@ -330,9 +331,9 @@ int main(int argc, char** argv) {
         CHECK(selfupd::status().state == State::ReadyToApply);
         CHECK(std::strcmp(selfupd::status().latest, "0.1.3-beta") == 0);
         std::vector<std::string> staged = list_files(h.root + "/update-staging");
-        std::vector<std::string> want = {"LICENSE", "cacert.pem", "spm-nx.nro"};
+        std::vector<std::string> want = {"LICENSE", "UserData/button_icons/a.png", "cacert.pem", "spm-nx.nro"};
         CHECK(staged == want);
-        CHECK(!exists(h.root + "/update-staging/UserData"));
+        CHECK(!exists(h.root + "/update-staging/UserData/save.dat"));  // the rest of UserData/ stays Deny
         CHECK(!exists(h.root + "/update-staging/game"));
         CHECK(exists(h.root + "/update.zip"));       // kept until a successful apply
         CHECK(!exists(h.root + "/spm-nx.nro"));      // nothing on live paths yet

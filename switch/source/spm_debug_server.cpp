@@ -339,7 +339,7 @@ debugsrv::Reply CmdWarp(const debugsrv::Args& a) {
     // sequence that follows loads gn1_01, whose opening script positions an NPC
     // ("hiroshi") before he exists and trips the retail npcNameToPtr not-found
     // assert (npcdrv.c:7055). That arrival ended the Nov 4 PGO training session
-    // and Brandon's Nov 5 recorder run, so this one (map, door) pair is refused
+    // and the Nov 5 recorder run, so this one (map, door) pair is refused
     // here. The filter lives in the server, not in spm_warp_rooms.inc, because
     // the rooms table is game data; every other warp behaves exactly as before.
     // The evt-layer guard (patch-npc-guard.py) covers the same assert reached

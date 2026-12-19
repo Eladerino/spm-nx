@@ -69,8 +69,9 @@ if [[ $audit == 0 ]]; then
             xargs -r sed -i "s|$win|/work/wiicompiled|g"
     fi
     # Give the copied animPoseDrawMtx a hook into the runtime (spm_suppress_anim_pose in
-    # spm_map_sweep.cpp). Log-only in this form: with poselog=1 in dk_diag.txt the hook
-    # names the poses drawn from the n_controler archives; it never skips a draw.
+    # spm_map_sweep.cpp). It skips the demo Wii Remote's n_controler draws while
+    # wiisuppress is on (the default) outside the Controls screen, and logs poses with
+    # poselog=1 in dk_diag.txt.
     python3 "$root/switch/scripts/patch-anim-draw.py" "$work/wiicompiled/generated"
     # Give the copied evt NPC handlers their missing-NPC guard (spm_npc_guard_miss
     # in spm_map_sweep.cpp): a script that positions an NPC before he exists

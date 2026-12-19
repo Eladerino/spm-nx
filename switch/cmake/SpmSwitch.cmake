@@ -346,7 +346,7 @@ function(spm_switch_configure_products)
     if(SPM_PGO_INSTRUMENT)
         # Language-gated (COMPILE_LANGUAGE C,CXX): the -mllvm options are Clang-only, and
         # targets in scope (mkw_runtime_common) carry .S sources that the GCC assembler
-        # driver compiles: applied unconditionally, the first LOQ capture build died with
+        # driver compiles: applied unconditionally, the first capture build died with
         # "unrecognized command-line option '-mllvm'" on data_sections_init_blobs.S and
         # co_switch.S. C/CXX compile lines are unchanged: the full KartPadNX set, in order.
         set(_spm_pgo_flags

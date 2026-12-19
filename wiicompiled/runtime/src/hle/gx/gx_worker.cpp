@@ -762,6 +762,44 @@ void Publish() {
     }
 }
 
+// Freeze watchdog for the drain waits (issue #33). A drain that is still waiting after 2 s
+// logs how far the worker has got, what it waits for and the replay function of the record
+// the worker is on, then again every 5 s, flushing stderr each time: without it a freeze
+// leaves nothing in stderr.log to say whether the worker is stuck in one record or the
+// published end never arrives. The record header is safe to read from here because the game
+// thread, the ring's only writer, is the one waiting. Checked only on the 1 ms timeout path,
+// so a drain that ends in time pays one clock read per timeout and nothing else.
+constexpr auto kLongWaitFirst = std::chrono::seconds(2);
+constexpr auto kLongWaitRepeat = std::chrono::seconds(5);
+
+void NoteLongWait(std::unique_lock<std::mutex>& lock, std::chrono::steady_clock::time_point start,
+                  std::chrono::steady_clock::time_point& nextLog, uint64_t target) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < nextLog) {
+        return;
+    }
+    nextLog = now + kLongWaitRepeat;
+    // Unlocked for the print: the SD write can take milliseconds, and the worker takes this
+    // mutex to wake the waiter. The caller's wait_for re-checks its predicate on relock.
+    lock.unlock();
+    const uint64_t ends = g_worker->ends.load(std::memory_order_seq_cst);
+    const uint32_t consumed = ConsumedEnd(ends);
+    const RecordHeader* header = HeaderAt(AlignUp(consumed % kRingBytes) % kRingBytes);
+    const long long waitedMs =
+        static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count());
+    // The replay pointer is printed beside PadReplay's so the pair resolves against the ELF
+    // without knowing where the image was loaded: offset = replay - pad + PadReplay's address.
+    std::fprintf(stderr,
+                 "[gxworker] drain still waiting after %lld ms: published %u, consumed %u, waiting for %u (%s); "
+                 "record at consumed: replay %p, size %u (PadReplay %p)\n",
+                 waitedMs, PublishedEnd(ends), consumed,
+                 static_cast<uint32_t>(target == UINT64_MAX ? g_publishedLocal : target),
+                 target == UINT64_MAX ? "full drain" : "frame mark", reinterpret_cast<void*>(header->replay),
+                 header->size, reinterpret_cast<void*>(&PadReplay));
+    std::fflush(stderr);
+    lock.lock();
+}
+
 // Waits until the worker has replayed everything published, servicing the guest's timing about once
 // a millisecond as Aurora's own waits do. Returns the microseconds waited
 // (the same figure g_waitMs totals), or zero when the worker had already caught up. Reuses the
@@ -773,6 +811,7 @@ uint64_t WaitForWorker() {
     bool waited = false;
     if (!caughtUp()) {
         waited = true;
+        auto nextLongWaitLog = start + kLongWaitFirst;
         std::unique_lock lock(w.mutex);
         w.ownerAsleep.store(true, std::memory_order_seq_cst);
         while (!caughtUp()) {
@@ -782,6 +821,7 @@ uint64_t WaitForWorker() {
                 break;
             }
             g_ownerTimeoutWakes.Add();
+            NoteLongWait(lock, start, nextLongWaitLog, UINT64_MAX);
             if (g_waitService != nullptr) {
                 if (g_gxSvcLateRequested.load(std::memory_order_relaxed) &&
                     std::chrono::steady_clock::now() - start < kServiceAfter) {
@@ -839,6 +879,7 @@ uint64_t WaitForWorkerUpTo(uint64_t target) {
     bool waited = false;
     if (!reached()) {
         waited = true;
+        auto nextLongWaitLog = start + kLongWaitFirst;
         std::unique_lock lock(w.mutex);
         w.ownerAsleep.store(true, std::memory_order_seq_cst);
         while (!reached()) {
@@ -847,6 +888,7 @@ uint64_t WaitForWorkerUpTo(uint64_t target) {
                 break;
             }
             g_ownerTimeoutWakes.Add();
+            NoteLongWait(lock, start, nextLongWaitLog, target);
             if (g_waitService != nullptr) {
                 if (g_gxSvcLateRequested.load(std::memory_order_relaxed) &&
                     std::chrono::steady_clock::now() - start < kServiceAfter) {

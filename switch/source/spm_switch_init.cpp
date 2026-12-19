@@ -329,16 +329,24 @@ void userAppExit(void) {
     u64 self = 0;
     svcGetThreadId(&self, CUR_THREAD_HANDLE);
     g_exitingThread = self;
-    std::fprintf(stderr, "[switch] userAppExit: shutting down\n");
-    // An armed input recording finalizes first: it writes only its own file
-    // under UserData/Logs under its own mutex, and nothing below may starve
-    // it (the debug server's stop joins its pump thread). On exits that were
-    // requested through the applet this is normally a no-op -- the status
-    // hook already finalized the recording when the request arrived.
-    spm_input_flush_at_exit();
-    // The debug server stops next: its threads touch nothing the release unmaps, but they
-    // hold the listening socket the socketExit below is about to close under them.
-    spm_debug_server_stop();
+    // After a crash the exception handler's _Exit lands here too, still on the crashed thread's
+    // small exception stack, with crash.txt already written. The input flush and the debug
+    // server's stop take locks and join threads that the crashed thread may hold or be waiting
+    // on, so they can hang the exit forever; both are skipped, and the process ends with the
+    // report it already has.
+    const bool crashed = g_crashing.load();
+    std::fprintf(stderr, "[switch] userAppExit: shutting down%s\n", crashed ? " after a crash" : "");
+    if (!crashed) {
+        // An armed input recording finalizes first: it writes only its own file
+        // under UserData/Logs under its own mutex, and nothing below may starve
+        // it (the debug server's stop joins its pump thread). On exits that were
+        // requested through the applet this is normally a no-op -- the status
+        // hook already finalized the recording when the request arrived.
+        spm_input_flush_at_exit();
+        // The debug server stops next: its threads touch nothing the release unmaps, but they
+        // hold the listening socket the socketExit below is about to close under them.
+        spm_debug_server_stop();
+    }
     // The PGO capture build's final dump comes before the guest memory release: its counters
     // live in instrumented code and data the release does not touch, but nothing after this
     // point is guaranteed to run.

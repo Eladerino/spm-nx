@@ -335,6 +335,8 @@ bool ReadSample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         sample.clLStickRaw[0] = sample.clLStickRaw[1] = 0;
         sample.clRStickRaw[0] = sample.clRStickRaw[1] = 0;
         sample.clTriggerL = sample.clTriggerR = 0;
+        // The pointer too: Tippi otherwise followed the mouse, gyro or touch behind the open menu.
+        sample.pointerValid = false;
     }
     return true;
 }
