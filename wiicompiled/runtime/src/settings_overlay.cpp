@@ -6710,6 +6710,15 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
     // bits above, so a press that starts before the menu opens does not leak in.
     static uint32_t s_prevShoulders = 0;
     uint32_t shoulders = 0;
+    // Prepare graphics stops on a held B, but no gamepad action produces the Wii Remote's B
+    // bit (GamepadIntent never sets it), so a pad's printed B is read here too, by the same
+    // seat convention as RadialButton.
+#if defined(__SWITCH__)
+    constexpr SDL_GamepadButton kPadPrintedB = SDL_GAMEPAD_BUTTON_SOUTH;
+#else
+    constexpr SDL_GamepadButton kPadPrintedB = SDL_GAMEPAD_BUTTON_EAST;
+#endif
+    bool padStopHeld = false;
     int padCount = 0;
     SDL_JoystickID* padIds = SDL_GetGamepads(&padCount);
     for (int i = 0; padIds != nullptr && i < padCount; ++i) {
@@ -6723,6 +6732,7 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
         }
         if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) shoulders |= 1;
         if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) shoulders |= 2;
+        if (SDL_GetGamepadButton(pad, kPadPrintedB)) padStopHeld = true;
     }
     SDL_free(padIds);
     const uint32_t shoulderPressed = shoulders & ~s_prevShoulders;
@@ -6738,7 +6748,7 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
         // status card), HOME still opens Options, and nothing else reaches the game.
         const SpmPrepareGraphics::Status pg = SpmPrepareGraphics::GetStatus();
         if (pg.running) {
-            SpmPrepareGraphics::NoteStopButton((hold & kB) != 0);
+            SpmPrepareGraphics::NoteStopButton((hold & kB) != 0 || (padStopHeld && !g_optOpen));
             if (!g_optOpen) {
                 sample.hold = 0;
                 return;
