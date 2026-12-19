@@ -5885,7 +5885,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                         "The left stick always moves too. Left and right pick the slot; select sets it.",
                         "The left stick always moves too. Left and right pick the slot; select sets it.",
                         "The left stick always moves too. Left and right pick the slot; select sets it.",
-                        "Jumps, and confirms in menus with Flip. Their last button of their own cannot be cleared, or menus could not be confirmed.",
+                        "Jumps, and confirms in menus with Flip. Jump and Flip together must keep one button Cancel does not use, or menus could not be confirmed.",
                         "Uses your Pixl, and backs out of menus. Its last button cannot be cleared. A button shared with Confirm only backs out.",
                         "Flips between 2D and 3D, works Tippi (right stick aims), and confirms in menus with Jump.",
                         "Stylish moves and breaking free. Shaking the controller always works, even with no button set.",
