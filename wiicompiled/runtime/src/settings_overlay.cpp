@@ -5357,6 +5357,13 @@ std::vector<OptRow> OptionsRows(int tab) {
         int res = 0;
         for (int i = 0; i < int(kResolutions.size()); ++i)
             if (std::fabs(kResolutions[i].scale - g_resolutionScale) < 0.001f) res = i;
+#if defined(__SWITCH__)
+        // The Switch screen is 720p docked and handheld (the shim reports 1280x720 in both), and
+        // the GPU is fixed, so "a faster GPU" is no advice there: say what the steps cost instead.
+        const char* resolutionHelp = "1.5x is the screen's own 720p. Higher smooths edges but slows the game; lower is faster.";
+#else
+        const char* resolutionHelp = "Auto matches your screen. Higher is sharper but needs a faster GPU.";
+#endif
         rows.push_back({"Resolution", kResolutions[res].label, [res](int d) {
             int next = res;
             for (int tries = 0; tries < int(kResolutions.size()); ++tries) {
@@ -5364,7 +5371,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                 if (!(IsHighFrameRateMode() && IsHighResolutionScale(kResolutions[next].scale))) break;
             }
             SetResolutionScale(kResolutions[next].scale);
-        }, "Auto matches your screen. Higher is sharper but needs a faster GPU."});
+        }, resolutionHelp});
         const int aspectMode = DisplaySettings::Latest().aspect;
         int asp = 0;
         for (int i = 0; i < int(kAspects.size()); ++i)
