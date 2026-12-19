@@ -5,8 +5,9 @@
 // the row's taps drive the core. Everything is menu-triggered, by design:
 // Start() only stores the core's config -- no check, no thread, no sockets at boot.
 // Sockets, the download and the staged apply all happen inside the core, on its worker,
-// only after a tap. Merge-never-replace is the core's rule table below: UserData/ and
-// game/ are Deny, everything else in the release zip Overwrites, NRO last (core-side).
+// only after a tap. Merge-never-replace is the core's rule table below: UserData/ (but
+// for its button_icons/) and game/ are Deny, everything else in the release zip
+// Overwrites, NRO last (core-side).
 
 #include "updater.h"
 
@@ -48,10 +49,14 @@ const std::string& CaCertPath() {
     return path;
 }
 
-// A fixed rule, no exceptions: the updater may never write UserData/ (saves,
-// settings, caches, logs) or game/ (the player's own dump).
+// The updater may never write UserData/ (saves, settings, caches, logs) or game/ (the
+// player's own dump). The one exception is UserData/button_icons/: the release ships
+// those files and nothing of the player's lives there, so without it new prompt icons
+// only arrived by hand. Longest prefix wins in the core, so the exception beats the
+// Deny above it. Overwrite only replaces and adds: icons a release dropped stay put.
 const selfupd::FileRule kFileRules[] = {
     {"UserData/", selfupd::RuleMode::Deny},
+    {"UserData/button_icons/", selfupd::RuleMode::Overwrite},
     {"game/", selfupd::RuleMode::Deny},
 };
 

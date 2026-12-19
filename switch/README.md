@@ -93,8 +93,8 @@ are in it.
 **Updating:** use the **Update** row under Options > Game, which checks for a newer release
 only when you tap it, downloads it and restarts into it. Saves and settings are kept.
 Replacing the .nro file by hand works too. Nothing else needs to change unless the release
-notes say so. The in-game update never writes `UserData/`, so new button prompt icons only
-arrive if you copy `UserData/button_icons/` from the release zip yourself.
+notes say so. The in-game update never writes `UserData/` except `UserData/button_icons/`,
+which it refreshes from the release.
 
 One catch: the game never rewrites an existing
 `UserData/Config.toml`, so an install that started on an older release keeps the settings it
