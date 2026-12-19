@@ -168,8 +168,8 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   no restart. The PC build's separate Controller rows for players 2 to 4 are not shown
   on Switch: this game is single-player, and player 1 is this list.
 - **Display** groups its rows under three headings. Picture holds Resolution, Aspect ratio and
-  Texture replacements (the master switch for the replacement button icons and prompt
-  pictures; takes effect after a restart). Effects holds Bloom, Spinning coins (Aurora's
+  Texture replacements (the master switch for the in-game button prompts, the Controls panel
+  and texture packs; this menu's own button icons stay; takes effect after a restart). Effects holds Bloom, Spinning coins (Aurora's
   animated tile patches, including spinning coins and ? blocks), and the CRT filter and
   Vignette (post effects on the finished picture, both off by default). On screen holds the
   FPS counter and Menu look. Bloom and Spinning coins were on the Developer page until
@@ -187,7 +187,7 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   Disable copy filter, Skip draws while shaders compile, Frame graph, the Audio
   mix worker toggle, a Texture dumps switch (writes every unmatched
   texture to `Cache/texture_dumps` under the name a replacement would use, for making
-  new replacement pictures; takes effect after a restart),
+  new replacement pictures; needs Texture replacements on, takes effect after a restart),
   and a Clear shader cache row (deletes the compiled shader cache on the next launch; the
   recovery step for a cache that has gone wrong). Diagnostics holds the
   renderer's diagnostic switches, grouped under the same headings dk_diag.txt uses
