@@ -5437,7 +5437,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             // flip only takes effect on the next launch (the row says so).
             RuntimeConfigFile::Mutable().textureReplacements = !texReplacements;
             RuntimeConfigFile::WriteSetting("video", "texture_replacements", !texReplacements ? "true" : "false");
-        }, "Button icons, prompt pictures, the Controls panel and texture packs. Needs a restart."});
+        }, "In-game button prompts, the Controls panel and texture packs. This menu's button icons stay. Needs a restart."});
         rows.push_back({"Menu look", RuntimeConfigFile::MenuNotebook() ? "Notebook" : "Classic", [](int) {
             RuntimeConfigFile::SetMenuNotebook(!RuntimeConfigFile::MenuNotebook());
         }, "Classic, or Notebook: a notebook page with bookmark tabs and help on a taped note."});
@@ -5657,7 +5657,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             // pair once while Aurora initializes.
             RuntimeConfigFile::Mutable().textureDumps = !texDumps;
             RuntimeConfigFile::WriteSetting("video", "texture_dumps", !texDumps ? "true" : "false");
-        }, "Saves textures that have no replacement to Cache/texture_dumps, named for making replacements. Needs a restart."});
+        }, "Saves textures that have no replacement to Cache/texture_dumps, named for making replacements. Needs Texture replacements on and a restart."});
         rows.push_back({"Clear shader cache",
                         g_clearCacheState == 1 ? "Press again to clear"
                         : g_clearCacheState == 2 ? "Armed for next launch"
