@@ -213,9 +213,14 @@ void flush() {
             std::lock_guard<std::mutex> lock(g_fenceMutex);
             copy = slot.fence;
         }
-        if (dkFenceWait(&copy, 10'000'000'000ll) != DkResult_Success)
-            dklog("submit %llu: the GPU has not finished submit %llu after 10 s", (unsigned long long)serial,
-                  (unsigned long long)slot.serial);
+        if (dkFenceWait(&copy, 10'000'000'000ll) != DkResult_Success) {
+            // Carries on as if the submit had finished, so the line is all a freeze leaves:
+            // flushed at once, with the queue's state (issue #33).
+            dklog("submit %llu: the GPU has not finished submit %llu after 10 s%s", (unsigned long long)serial,
+                  (unsigned long long)slot.serial,
+                  dkQueueIsInErrorState(R.queue) ? "; the queue is in an error state" : "");
+            log_flush();
+        }
         note_completed(slot.serial);
     }
     dkCmdBufSignalFence(R.cmd, &slot.fence, true);
@@ -271,6 +276,7 @@ bool wait_serial(uint64_t serial) {
         }
         dklog("waiting for submit %llu: not finished after %d s%s", (unsigned long long)serial, (waited + 1) * 2,
               dkQueueIsInErrorState(R.queue) ? "; the queue is in an error state" : "");
+        log_flush();
     }
     return false;
 }
