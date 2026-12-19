@@ -18,4 +18,8 @@ bool Applied();             // true after a successful apply; the new NRO is on 
 void DeclineRestart();      // decline the restart offer: the update stays staged
 bool CheckEnabled();
 void SetCheckEnabled(bool on);
+// While State::Failed: one line on what went wrong and what the player can do about it, for the
+// menu's help text. Empty when the backend cannot tell causes apart; the menu then shows its
+// generic retry line.
+std::string FailHelp();
 } // namespace Updater

@@ -208,4 +208,24 @@ bool Applied() { return selfupd::applied(); }
 bool CheckEnabled() { return false; }
 void SetCheckEnabled(bool) {}
 
+// The core keeps why it failed; the menu used to say "Couldn't connect" for all of them, so a
+// full SD card or a bad release zip read as a network problem and the log only said
+// FailReason=7. Io covers a short write, a size or hash mismatch and a failed rename.
+std::string FailHelp() {
+    using R = selfupd::FailReason;
+    switch (selfupd::status().reason) {
+    case R::Offline: return "Couldn't connect. Check the internet connection, then tap Update to try again.";
+    case R::Http: return "GitHub didn't answer properly. Tap Update to try again later.";
+    case R::Tls: return "The secure connection failed. If cacert.pem is missing from the spm-nx folder, copy it from the release zip.";
+    case R::Parse: return "GitHub's answer couldn't be read. Tap Update to try again later.";
+    case R::AssetMissing: return "The newest release has no Switch download yet. Try again later.";
+    case R::Io: return "The download couldn't be saved or didn't match. Check the SD card has free space, then tap Update to try again.";
+    case R::Layout:
+    case R::Policy: return "The release zip isn't laid out as expected, so nothing was changed. Update by hand from the release page.";
+    case R::Cancelled: return "The update was stopped. Tap Update to start again.";
+    case R::None:
+    default: return {};
+    }
+}
+
 } // namespace Updater

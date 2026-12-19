@@ -5271,6 +5271,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             // Verifying/Applying get their own display here (the core's
             // state_text already returns "Verifying..."/"Applying...");
             // the Switch glue no longer folds them into Downloading.
+            const std::string failHelp = st == S::Failed ? Updater::FailHelp() : std::string();
             const std::string updateHelp =
                 st == S::Available ? "Update " + Updater::Latest() + " is ready. Downloads it, then you choose when to restart. Saves and settings are kept."
               : st == S::ReadyToApply ? "Update " + Updater::Latest() + " is downloaded. Select to restart into it now."
@@ -5279,7 +5280,7 @@ std::vector<OptRow> OptionsRows(int tab) {
               : st == S::Verifying ? "Verifying... Checking the download before it is staged."
               : st == S::Applying ? "Applying... Swapping in the new version files."
               : st == S::UpToDate ? "Up to date (" + Updater::Current() + "). Select Update to check again."
-              : st == S::Failed ? "Couldn't connect - retry. Tap Update to try again."
+              : st == S::Failed ? (failHelp.empty() ? "Couldn't connect - retry. Tap Update to try again." : failHelp)
                                 : "Tap Update to check for a new version.";
             rows.push_back({"Update", "", [](int d) {
                 if (d == 0) Updater::Install();

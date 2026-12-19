@@ -245,4 +245,6 @@ void SetCheckEnabled(bool on) {
         std::thread(Check).detach();
     }
 }
+std::string FailHelp() { return {}; }
+
 } // namespace Updater
