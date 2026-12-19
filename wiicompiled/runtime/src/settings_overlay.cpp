@@ -1495,10 +1495,10 @@ void DrawRumbleSettings() {
 
 void DrawControllerSettings() {
     ImT::TextUnformatted("Every connected gamepad controls Mario (player 1), mapped for its type.");
-    // On the Switch build everything below except Vibration is cut (decided Nov 1):
-    // port assignment, the mapping wizard and editor, keyboard settings and Wii Remote pairing
-    // are PC-side machinery; the console pairs pads itself and player 1 remaps through the
-    // Gamepad rows, so the page keeps only what a Switch player can act on.
+    // On the Switch build everything below is cut (decided Nov 1): port assignment, the mapping
+    // wizard and editor, keyboard settings and Wii Remote pairing are PC-side machinery; the
+    // console pairs pads itself and player 1 remaps through the Gamepad rows, so the page keeps
+    // only what a Switch player can act on. Vibration goes too: see the Options page's row.
 #if !defined(__SWITCH__)
     ImT::TextDisabled("Pick the controller type or remap buttons in the launcher's Controls page.");
     ImGui::Separator();
@@ -1700,8 +1700,8 @@ void DrawControllerSettings() {
         ImGui::PopID();
     }
     DrawExpressionSettings();
-#endif
     DrawRumbleSettings();
+#endif
 }
 
 void DrawAudioSettings() {
@@ -5754,6 +5754,9 @@ std::vector<OptRow> OptionsRows(int tab) {
         }, "Writes a 'menu' marker to the log at this frame, so the moment is easy to find."});
 #endif
     } else {
+#if !defined(__SWITCH__)
+        // No Vibration row on Switch: SPM never sends a motor command there (WPADControlMotor is
+        // a stub, and the PAD route only serves players 2-4), so the toggle changed nothing.
         rows.push_back({"Vibration", OnOff(g_rumbleEnabled), [](int) {
             g_rumbleEnabled = !g_rumbleEnabled;
             PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);
@@ -5765,6 +5768,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                 PADControlAllMotors(stopAll.data());
             }
         }, "Controller rumble."});
+#endif
 #if defined(__SWITCH__)
         // Handheld touchscreen aiming for Tippi's pointer (issue #13): a drag aims,
         // letting go examines. Off by default; the row writes [input] touch_tippi,

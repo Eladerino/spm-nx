@@ -158,7 +158,7 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   fresh-install defaults, through the same setters the rows themselves use. Saves, mods and
   the shader cache are not settings and are not touched. Aspect and texture replacements
   apply at the next launch, exactly as they do from their own rows.
-- **Controls** remaps the gamepad, and holds the vibration setting and the Touch Tippi switch (off by default: in handheld mode, drag on the touchscreen to aim Tippi, and let go to examine what she points at). Player 1's actions
+- **Controls** remaps the gamepad and holds the Touch Tippi switch (off by default: in handheld mode, drag on the touchscreen to aim Tippi, and let go to examine what she points at). Player 1's actions
   sit under Movement, Actions and System headings, as a table: one row per action,
   with a column for the first slot and a column for the second. Ten actions are shown
   (the config table has twelve; the Tilt left/right pair is not shown, because the
