@@ -2240,21 +2240,42 @@ void DrawStartupScreen() {
                 // The start button of what the player is holding: the controller's own jump button (its icon), else
                 // the keyboard's jump key. Both are 2 on the Wii Remote, which the cover waits for (frame_input.cpp).
 #if defined(__SWITCH__)
-                // The cover waits for the pad's A button (frame_input.cpp): "Press" and the A
-                // button's own icon, the per-button set's b.png (SDL's east token is the printed
-                // A), drawn the same way as the jump icon below. The jump icon itself is the B
-                // button, so it cannot stand in here. Until the pad's style is known, or if the
-                // file is not on the card, the button is named in text instead, so the line
-                // never lays out a blank gap where the icon would sit.
+                // The cover waits for the Wii Remote's A or 2 (frame_input.cpp), which a pad
+                // sends through its Flip and Jump bindings. With the defaults that includes the
+                // printed A (SDL's east token, the per-button set's b.png), which is kept as the
+                // first choice so the shipped prompt never changes; after a remap that drops it,
+                // the prompt names the first Jump or Flip input that has art, else the first one
+                // in text, so it never asks for a button that no longer starts the game. Until
+                // the pad's style is known, or if the file is not on the card, the button is
+                // named in text instead, so the line never lays out a blank gap where the icon
+                // would sit.
                 // Before a pad has reported its style, assume the Switch's own buttons (the
                 // only style a Switch pad reports), so the icon is there from the first frame
                 // instead of the line starting as text and swapping to the icon later.
                 const int reportedStyle = aurora_button_icon_style();
                 const int padStyle = reportedStyle >= 0 ? reportedStyle : 2;
                 static const char* const kStyleDirs[3] = {"xbox", "playstation", "nintendo"};
-                const auto aIconPath = padStyle >= 0 && padStyle < 3
+                std::string startToken;
+                if (padStyle >= 0 && padStyle < 3) {
+                    const controls_model::Bindings startBinds = BindingsFor(padStyle);
+                    std::vector<std::string> starts = startBinds[controls_model::kJump];
+                    for (const std::string& n : startBinds[controls_model::kFlip])
+                        if (!controls_model::Has(starts, n)) starts.push_back(n);
+                    if (controls_model::Has(starts, "b")) {
+                        startToken = "b";
+                    } else {
+                        for (const std::string& n : starts)
+                            if (!controls_model::ButtonIconFile(n).empty()) {
+                                startToken = n;
+                                break;
+                            }
+                        if (startToken.empty() && !starts.empty()) startToken = starts.front();
+                    }
+                }
+                const std::string startFile = controls_model::ButtonIconFile(startToken);
+                const auto aIconPath = padStyle >= 0 && padStyle < 3 && !startFile.empty()
                     ? RuntimeConfigFile::ApplicationDataDirectory() / "button_icons" /
-                          kStyleDirs[padStyle] / "ui" / "buttons" / "b.png"
+                          kStyleDirs[padStyle] / "ui" / "buttons" / (startFile + ".png")
                     : std::filesystem::path();
                 static std::filesystem::path aIconCheckedPath;
                 static bool aIconPresent = false;
@@ -2265,7 +2286,8 @@ void DrawStartupScreen() {
                 const std::string icon = aIconPresent && !aIconPath.empty()
                     ? "@" + RuntimeConfigFile::PathToUtf8(aIconPath)
                     : std::string();
-                const auto press = GameLayout::Utf16(icon.empty() ? "Press A to start!" : "Press");
+                const std::string startLabel = startToken.empty() ? std::string("A") : GamepadBindingLabel(startToken, padStyle);
+                const auto press = GameLayout::Utf16(icon.empty() ? "Press " + startLabel + " to start!" : "Press");
 #else
                 const int padStyle = aurora_button_icon_style();
                 static const char* const kStyleDirs[3] = {"xbox", "playstation", "nintendo"};
