@@ -678,7 +678,12 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     static bool mouseAiming = false;
     constexpr uint64_t kLingerNs = 2'000'000'000ull;  // pointer stays up this long after the last aim input
     constexpr float kStickSpeed = 1.6f;                // half-screens per second at full right-stick deflection
-    constexpr float kStickDeadZone = 0.25f;
+    // Options > Controls scales the speed and sets the dead zone (both whole percents, read every
+    // call so a change applies on the next frame); the defaults reproduce the constants above.
+    const float stickSpeed = kStickSpeed * static_cast<float>(RuntimeConfigFile::PointerSpeed()) / 100.0f;
+    const float stickDeadZone = static_cast<float>(RuntimeConfigFile::PointerDeadZone()) / 100.0f;
+    const float invertX = RuntimeConfigFile::PointerInvertX() ? -1.0f : 1.0f;
+    const float invertY = RuntimeConfigFile::PointerInvertY() ? -1.0f : 1.0f;
 
     const uint64_t now = SDL_GetTicksNS();
     const float dt = lastNs ? std::min(0.1f, static_cast<float>(now - lastNs) / 1e9f) : 0.0f;
@@ -710,9 +715,9 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     const auto rightStick = [&](int i, float& rx, float& ry) {
         SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);
         if (pad == nullptr) return false;
-        rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f;
-        ry = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f;  // +y down, like KPAD pos
-        return rx * rx + ry * ry >= kStickDeadZone * kStickDeadZone;
+        rx = invertX * SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f;
+        ry = invertY * SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f;  // +y down, like KPAD pos
+        return rx * rx + ry * ry >= stickDeadZone * stickDeadZone;
     };
     bool stickDeflected = false;
     for (int i = 0; ids != nullptr && i < count; ++i) {
@@ -724,8 +729,8 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
             float rx = 0.0f, ry = 0.0f;
             if (!rightStick(i, rx, ry)) continue;
             aim(false);
-            pos[0] += rx * kStickSpeed * dt;
-            pos[1] += ry * kStickSpeed * dt;
+            pos[0] += rx * stickSpeed * dt;
+            pos[1] += ry * stickSpeed * dt;
         }
     }
     SDL_free(ids);

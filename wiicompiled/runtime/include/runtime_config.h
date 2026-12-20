@@ -57,6 +57,10 @@ struct RuntimeUserConfig {
     std::optional<bool> showFps;
     std::optional<bool> mousePointer;   // [input] mouse_pointer: the mouse aims the Wii pointer (default on)
     std::optional<bool> touchTippi;     // [input] touch_tippi: a touchscreen drag aims the Wii pointer (default off)
+    std::optional<int32_t> pointerSpeed;     // [input] pointer_speed: right-stick pointer speed, percent (50..200)
+    std::optional<int32_t> pointerDeadZone;  // [input] pointer_dead_zone: right-stick dead zone, percent (10..40)
+    std::optional<bool> pointerInvertX;      // [input] pointer_invert_x: the right stick's left/right moves it the other way
+    std::optional<bool> pointerInvertY;      // [input] pointer_invert_y: the right stick's up/down moves it the other way
     std::optional<bool> spinningCoins;  // NSMBW: [video] spinning_coins, animated tiles
     std::optional<bool> frameGraph;     // NSMBW: [video] frame_graph, frame times under the FPS counter
     std::optional<bool> showDeveloperOptions;  // [dev] show_developer_options: the Switch menu's Developer section gate
@@ -630,6 +634,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.showDeveloperOptions = FindConfigValue<bool>(document, "dev", "show_developer_options");
     config.mousePointer = FindConfigValue<bool>(document, "input", "mouse_pointer");
     config.touchTippi = FindConfigValue<bool>(document, "input", "touch_tippi");
+    config.pointerSpeed = FindConfigInt(document, "input", "pointer_speed");
+    config.pointerDeadZone = FindConfigInt(document, "input", "pointer_dead_zone");
+    config.pointerInvertX = FindConfigValue<bool>(document, "input", "pointer_invert_x");
+    config.pointerInvertY = FindConfigValue<bool>(document, "input", "pointer_invert_y");
     config.spinningCoins = FindConfigValue<bool>(document, "video", "spinning_coins");
     config.frameGraph = FindConfigValue<bool>(document, "video", "frame_graph");
     config.vsync = FindConfigValue<bool>(document, "video", "vsync");
@@ -948,6 +956,51 @@ inline bool TouchTippi(bool fallback = false) {
 inline bool SetTouchTippi(bool value) {
     Mutable().touchTippi = value;
     return WriteSetting("input", "touch_tippi", value ? "true" : "false");
+}
+
+// Tippi's right-stick pointer (virtual_remote.cpp UpdatePointer). Stored as whole percents so
+// the file stays readable by hand and a step in the menu always lands on the same value; the
+// clamps keep a hand-edited value from making the pointer unusable (too slow to cross the
+// screen, or a dead zone so wide the stick never registers).
+constexpr int32_t kPointerSpeedMin = 50, kPointerSpeedMax = 200, kPointerSpeedDefault = 100;
+constexpr int32_t kPointerDeadZoneMin = 10, kPointerDeadZoneMax = 40, kPointerDeadZoneDefault = 25;
+
+inline int32_t PointerSpeed(int32_t fallback = kPointerSpeedDefault) {
+    return std::clamp(Get().pointerSpeed.value_or(fallback), kPointerSpeedMin, kPointerSpeedMax);
+}
+
+inline bool SetPointerSpeed(int32_t value) {
+    value = std::clamp(value, kPointerSpeedMin, kPointerSpeedMax);
+    Mutable().pointerSpeed = value;
+    return WriteSetting("input", "pointer_speed", std::to_string(value));
+}
+
+inline int32_t PointerDeadZone(int32_t fallback = kPointerDeadZoneDefault) {
+    return std::clamp(Get().pointerDeadZone.value_or(fallback), kPointerDeadZoneMin, kPointerDeadZoneMax);
+}
+
+inline bool SetPointerDeadZone(int32_t value) {
+    value = std::clamp(value, kPointerDeadZoneMin, kPointerDeadZoneMax);
+    Mutable().pointerDeadZone = value;
+    return WriteSetting("input", "pointer_dead_zone", std::to_string(value));
+}
+
+inline bool PointerInvertX(bool fallback = false) {
+    return Get().pointerInvertX.value_or(fallback);
+}
+
+inline bool SetPointerInvertX(bool value) {
+    Mutable().pointerInvertX = value;
+    return WriteSetting("input", "pointer_invert_x", value ? "true" : "false");
+}
+
+inline bool PointerInvertY(bool fallback = false) {
+    return Get().pointerInvertY.value_or(fallback);
+}
+
+inline bool SetPointerInvertY(bool value) {
+    Mutable().pointerInvertY = value;
+    return WriteSetting("input", "pointer_invert_y", value ? "true" : "false");
 }
 
 inline bool SpinningCoins(bool fallback = true) {

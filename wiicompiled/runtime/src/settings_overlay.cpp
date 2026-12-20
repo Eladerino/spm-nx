@@ -5149,6 +5149,10 @@ void ResetAllSettings() {
     Keybinds::ResetDefaults();
     for (int style = 0; style < 3; ++style) ResetGamepadBindings(style);
 #if defined(__SWITCH__)
+    RuntimeConfigFile::SetPointerSpeed(RuntimeConfigFile::kPointerSpeedDefault);
+    RuntimeConfigFile::SetPointerDeadZone(RuntimeConfigFile::kPointerDeadZoneDefault);
+    RuntimeConfigFile::SetPointerInvertX(false);
+    RuntimeConfigFile::SetPointerInvertY(false);
     // The Developer page's values.
     g_disabledPostProcessingPaths = 0;
     RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(0);
@@ -5781,6 +5785,30 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Touch Tippi", OnOff(touchTippi), [touchTippi](int) {
             RuntimeConfigFile::SetTouchTippi(!touchTippi);
         }, "Handheld: drag on the touchscreen to aim Tippi, let go to examine. In the arcade games, letting go doesn't examine."});
+        // The right stick's pointer feel ([input] pointer_*, read by VirtualRemote::UpdatePointer
+        // every frame, so each step applies at once). Confirm steps up like Left/Right do and
+        // wraps at the top, the same as the volume rows.
+        const int pointerSpeed = RuntimeConfigFile::PointerSpeed();
+        rows.push_back({"Pointer speed", Percent(pointerSpeed), [pointerSpeed](int d) {
+            int next = pointerSpeed + (d == 0 ? 10 : d * 10);
+            if (d == 0 && pointerSpeed >= RuntimeConfigFile::kPointerSpeedMax) next = RuntimeConfigFile::kPointerSpeedMin;
+            RuntimeConfigFile::SetPointerSpeed(next);
+        }, "How fast the right stick moves Tippi's pointer. 100% is how it always felt."});
+        const int pointerDeadZone = RuntimeConfigFile::PointerDeadZone();
+        rows.push_back({"Pointer dead zone", Percent(pointerDeadZone), [pointerDeadZone](int d) {
+            int next = pointerDeadZone + (d == 0 ? 5 : d * 5);
+            if (d == 0 && pointerDeadZone >= RuntimeConfigFile::kPointerDeadZoneMax)
+                next = RuntimeConfigFile::kPointerDeadZoneMin;
+            RuntimeConfigFile::SetPointerDeadZone(next);
+        }, "How far the right stick has to move before the pointer comes up. Raise it if the pointer appears on its own."});
+        const bool pointerInvertX = RuntimeConfigFile::PointerInvertX();
+        rows.push_back({"Invert pointer left/right", OnOff(pointerInvertX), [pointerInvertX](int) {
+            RuntimeConfigFile::SetPointerInvertX(!pointerInvertX);
+        }, "Pushing the right stick left moves the pointer right, and the other way round."});
+        const bool pointerInvertY = RuntimeConfigFile::PointerInvertY();
+        rows.push_back({"Invert pointer up/down", OnOff(pointerInvertY), [pointerInvertY](int) {
+            RuntimeConfigFile::SetPointerInvertY(!pointerInvertY);
+        }, "Pushing the right stick up moves the pointer down, and the other way round."});
 #endif
 #if !defined(__SWITCH__)
         const int capturing = Keybinds::Capturing();
