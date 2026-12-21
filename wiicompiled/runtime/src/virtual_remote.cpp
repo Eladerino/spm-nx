@@ -166,7 +166,7 @@ enum PadStyle { kXbox, kPlayStation, kNintendo, kPadStyleCount };
 // Defaults per style, in Keybinds order: the same jobs the GameCube-pad route gave each position
 // (bottom = 2/jump, left and right = 1, top = A, start = +, back/LB/LT = -, RB/RT = shake, right
 // stick = tilt). Nintendo pads jump with both B and A (bottom and right), like Mario games there.
-// Nintendo exception (Brandon's call, Nov 1, after hands-on with the positional layout): its A and
+// Nintendo exception (decided Nov 1, after hands-on with the positional layout): its A and
 // 1 defaults are swapped (left = A, top = 1), keeping the feel of the port's first release, whose
 // letter-based shim had put A on the left button and 1 on the top one and which he had learned.
 constexpr const char* kPadStyleNames[kPadStyleCount] = {"xbox", "playstation", "nintendo"};
@@ -321,6 +321,11 @@ void MigratePreFixPadBindings() {
     for (const auto& [key, value] : result.rotatedValues) {
         RuntimeConfigFile::Mutable().gamepadBindings[key] = value;
     }
+    // Keep the stamp in memory too, so the menu's binding writer sees the file
+    // is already marked and doesn't write a second, different stamp.
+    RuntimeConfigFile::Mutable().gamepadBindings[PadBindingMigration::kStampKey] =
+        result.outcome == Outcome::kKeptNoProvenance ? PadBindingMigration::kStampUnknown
+                                                     : PadBindingMigration::kStampPositional;
     switch (result.outcome) {
     case Outcome::kRotated:
         RT_LOGF(RT_TAG_CONFIG,
@@ -688,6 +693,16 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     const uint64_t now = SDL_GetTicksNS();
     const float dt = lastNs ? std::min(0.1f, static_cast<float>(now - lastNs) / 1e9f) : 0.0f;
     lastNs = now;
+    // Touch state lives up here so the early returns below can drop it: a
+    // finger lifted while a menu owns the input must not come back as a
+    // release (and its A pulse) the moment the menu closes.
+    static bool touchDown = false;
+    static SDL_FingerID touchFinger = 0;
+    static int touchPulseFrames = 0;
+    const auto dropTouch = [] {
+        touchDown = false;
+        touchPulseFrames = 0;
+    };
     // An L3/R3 radial owns the sticks while it is up (settings_overlay.cpp):
     // the pointer neither moves nor lingers behind it, and the stick that
     // aimed the ring must centre once before it can summon Tippi again.
@@ -697,6 +712,7 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
         radialPointer.StickMayAim(true, false);
         visibleUntilNs = 0;
         mouseAiming = false;
+        dropTouch();
         return;
     }
     // Arcade minigames aim with the pointer the whole time: once the stick has brought it up it stays, where it was,
@@ -785,11 +801,14 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     // deliberate, so a release there owes no pulse (InArcade). Off unless the player turns
     // it on ([input] touch_tippi); with it off this block is skipped whole, and with no
     // finger down it changes nothing.
-    static bool touchDown = false;
-    static SDL_FingerID touchFinger = 0;
-    static int touchPulseFrames = 0;
     constexpr int kTouchPulseFrames = 3;  // ~50 ms at the game's read rate: a short tap of A
-    if (RuntimeConfigFile::TouchTippi(false)) {
+    // Options (or any other menu that blocks the game's input) reads this
+    // sample's A as its own confirm, so a release pulse there would act on
+    // the selected row, "Return to title screen" included. Touch only aims
+    // Tippi, so it sits out while the input is blocked.
+    if (!RuntimeConfigFile::TouchTippi(false) || InputBindings::InputBlocked()) {
+        dropTouch();
+    } else {
         bool fingerDown = false;
         float fingerX = 0.0f, fingerY = 0.0f;
         int deviceCount = 0;
@@ -837,7 +856,7 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
                 const float viewW = std::min(pictureW, pictureH * (DisplaySettings::GameWidescreen() ? 16.0f / 9.0f : 4.0f / 3.0f));
                 pos[0] = (fingerX * static_cast<float>(surfaceW) - surfaceW * 0.5f) / (viewW * 0.5f);
                 pos[1] = (fingerY * static_cast<float>(surfaceH) - surfaceH * 0.5f) / (pictureH * 0.5f);
-                // Calibration (Brandon's hands-on, Nov 10): with the identity feed
+                // Calibration (hands-on, Nov 10): with the identity feed
                 // above, the pointer overshot the finger horizontally by a
                 // centre-referenced gain of about 4/3 - exact at centre, ~107 px
                 // off at the quarter points, pinned to the panel edge for edge

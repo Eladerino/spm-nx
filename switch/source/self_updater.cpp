@@ -664,8 +664,17 @@ selfupd::FailReason extract_zip(const char* zipfile) {
             // match, so those zips extract instead of failing Layout.
             for (char& c : name) if (c == '\\') c = '/';
             bool is_dir = !name.empty() && name.back() == '/';
-            // (1) prefix strip
-            if (name.compare(0, prefix.size(), prefix) != 0) { fail = FailReason::Layout; break; }
+            // (1) prefix strip. A folder entry above the prefix ("switch/") is
+            // what zip -r, 7-Zip, Explorer and Python write for every folder;
+            // it carries nothing to stage, so it is passed over rather than
+            // failing the whole update. Any file outside the prefix still aborts.
+            if (name.compare(0, prefix.size(), prefix) != 0) {
+                if (is_dir && prefix.compare(0, name.size(), name) == 0) {
+                    if (unzGoToNextFile(uf) != UNZ_OK) break;
+                    continue;
+                }
+                fail = FailReason::Layout; break;
+            }
             std::string rel = name.substr(prefix.size());
             if (!rel.empty()) {
                 // (2) zip-slip defence
@@ -936,11 +945,32 @@ void worker_apply() {
         if (!mkdirs_for_file(target)) failed = true;
         else if (mode == RuleMode::CreateOnly) {
             if (!path_exists(target.c_str()) && std::rename(staged.c_str(), target.c_str()) != 0) failed = true;
-        } else {  // Overwrite: remove-then-rename (FAT semantics)
+        } else {  // Overwrite: FAT rename never replaces, so the old file has to move first
             if (path_is_dir(target.c_str())) failed = true;  // never remove a directory
             else {
-                if (path_exists(target.c_str())) std::remove(target.c_str());
-                if (std::rename(staged.c_str(), target.c_str()) != 0) failed = true;
+                // Moved aside, not removed: if the rename in fails or the power goes in
+                // between, the old file (the NRO above all, which is applied last) is still
+                // there to put back or recover by hand, instead of nothing at all.
+                const std::string bak = target + ".bak";
+                const bool had = path_exists(target.c_str());
+                if (had) {
+                    std::remove(bak.c_str());
+                    if (std::rename(target.c_str(), bak.c_str()) != 0) failed = true;
+                }
+                if (!failed && std::rename(staged.c_str(), target.c_str()) != 0) {
+                    // Putting the old file back can fail too; if it does, the
+                    // .bak is the only copy, so say where it is instead of
+                    // failing silently with nothing at the live path.
+                    if (had && std::rename(bak.c_str(), target.c_str()) != 0)
+                        std::fprintf(stderr, "[updater] apply failed and %s could not be put back; "
+                                             "the old file is still at %s\n",
+                                     target.c_str(), bak.c_str());
+                    failed = true;
+                }
+                if (!failed && had && std::remove(bak.c_str()) != 0)
+                    std::fprintf(stderr, "[updater] applied %s but the old copy at %s "
+                                         "could not be removed\n",
+                                 target.c_str(), bak.c_str());
             }
         }
         if (failed) { publish_failed(FailReason::Io); return; }  // staging left in place
@@ -1023,6 +1053,16 @@ bool resume_staged() {
     size_t len = std::strlen(tag);
     while (len > 0 && (tag[len - 1] == '\n' || tag[len - 1] == '\r')) tag[--len] = '\0';
     if (len == 0) { remove_pending(); remove_tree(staging_root()); return false; }
+    // The staged build must still be newer than the one running: the player can
+    // decline an update and then install a newer (or the same) NRO by hand, and
+    // resuming the old stage would offer, and install, a downgrade. While
+    // ReadyToApply a fresh check is refused, so this is the only place to catch it.
+    if (!g_cfg.compare || g_cfg.compare(g_cfg.baked_version, tag, g_cfg.channel) != Verdict::Newer) {
+        std::fprintf(stderr, "[updater] dropped staged update %s: not newer than the running %s\n", tag,
+                     g_cfg.baked_version ? g_cfg.baked_version : "?");
+        remove_pending(); remove_tree(staging_root()); std::remove(zip_path().c_str());
+        return false;
+    }
     if (!validate_staged_nro()) { remove_pending(); remove_tree(staging_root()); return false; }
     std::vector<std::string> staged;
     collect_files(staging_root(), "", staged);
@@ -1135,7 +1175,13 @@ size_t download_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
     auto* ctx = static_cast<DownloadCtx*>(userdata);
     size_t bytes = size * nmemb;
     ctx->sha.update(reinterpret_cast<const unsigned char*>(ptr), bytes);
-    if (std::fwrite(ptr, 1, bytes, ctx->file) != bytes) ctx->io_error = true;
+    if (std::fwrite(ptr, 1, bytes, ctx->file) != bytes) {
+        // A short write (a full SD card, above all) stops the transfer here: returning less
+        // than curl handed over makes it abort with CURLE_WRITE_ERROR, instead of downloading
+        // the rest of the asset into a file that is already known to be bad.
+        ctx->io_error = true;
+        return 0;
+    }
     return bytes;
 }
 
@@ -1193,6 +1239,9 @@ bool http_download_to_file(const char* url, const char* path, long long /*expect
     curl_easy_cleanup(h);
     bool io_error = ctx.io_error;
     if (std::fclose(f) != 0) io_error = true;
+    // Ahead of the curl code: a write the callback refused ends as CURLE_WRITE_ERROR, and the
+    // cause the player needs to hear is the SD card, not the network.
+    if (io_error && (rc == CURLE_OK || rc == CURLE_WRITE_ERROR)) { reason = FailReason::Io; return false; }
     if (rc != CURLE_OK) { fprintf(stderr, "[updater] curl perform failed: CURLcode=%d (%s)\n", (int)rc, curl_easy_strerror(rc)); reason = map_curl_error(rc); return false; }
     if (http_code >= 400) { reason = FailReason::Http; return false; }
     if (io_error) { reason = FailReason::Io; return false; }

@@ -7,11 +7,12 @@ that defines func_800496B0 (animPoseDrawMtx), declares the runtime hook
 spm_suppress_anim_pose next to the definition, and inserts the check just
 before the function's first goto, where the translated code has loaded its
 registers but has not touched anything yet. If the hook returns true the draw
-is skipped. The hook in the runtime is currently LOG ONLY and always returns
-false: with poselog=1 in dk_diag.txt it names the poses drawn from the
-n_controler archives, which is the evidence a future, narrower suppression
-needs (the archive-name suppression of 911c18a was reverted in d383d9c for
-taking out the Controls screen's and shake commands' remotes too).
+is skipped. The hook in the runtime skips the demo Wii Remote's n_controler
+draws while wiisuppress is on (the default), except on the Controls screen,
+which it recognises by that screen's own bubbles; with poselog=1 in
+dk_diag.txt it also logs the poses it sees. The first suppression, by archive
+name alone (911c18a), was reverted in d383d9c for taking out the Controls
+screen's remote too; spm_map_sweep.cpp has the full story.
 
 Anchors come from the guest address, so they survive regeneration; the shard
 file name is a content hash and is found by search, not assumed. A missing

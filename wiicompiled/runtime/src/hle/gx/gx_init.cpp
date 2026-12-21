@@ -347,7 +347,9 @@ extern "C" uint32_t GX__EndDisplayList_80172eb4() {
             RegisterAuroraDisplayList(g_spmAuroraDlAddr, auroraBytes);
             static int s_dlLog = 0;
             if (s_dlLog++ < 40) RT_LOGF(RT_TAG_GX, "[spmdl] recorded list 0x%08X: %u bytes\n", g_spmAuroraDlAddr, auroraBytes);
-            if (std::getenv("SPM_DL_HEX") && id < 64) {  // diagnostic: hex of each recorded host list
+            // Read once: getenv walks the environment on every recorded list otherwise.
+            static const bool s_dlHex = std::getenv("SPM_DL_HEX") != nullptr;
+            if (s_dlHex && id < 64) {  // diagnostic: hex of each recorded host list
                 static bool seen[64] = {};
                 if (!seen[id]) { seen[id] = true; std::string h; for (uint32_t b = 0; b < g_hostDls[id].size() && b < 1024; ++b) { char t[4]; std::snprintf(t, sizeof t, "%02x", g_hostDls[id][b]); h += t; }
                     RT_LOGF(RT_TAG_GX, "[spmdlhex] id %u %s\n", id, h.c_str()); }

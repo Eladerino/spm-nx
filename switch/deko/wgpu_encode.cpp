@@ -1342,7 +1342,7 @@ void __wrap_wgpuQueueWriteTexture(WGPUQueue queue, WGPUTexelCopyTextureInfo cons
 bool spm_gameplay_present();
 
 // ---- the CRT post filter (Options > Graphics > CRT filter / Vignette) --------------------------
-// Copied from Brandon's JSRF NX port (src/nv2a_dk/nv2a_dk.c, the post pass of
+// Copied from the JSRF NX port (src/nv2a_dk/nv2a_dk.c, the post pass of
 // Build J as fixed by the postpass fix), where it is proven on this same
 // deko3d present shape: when a step is on, the present's scaled blit of
 // Aurora's finished picture is replaced by one fullscreen triangle strip

@@ -555,7 +555,7 @@ def build_clean(out_root):
 
     The panel data follows the defaults in virtual_remote.cpp directly: the Switch pad layer
     reports buttons by position (switch/sdl3_shim/sdl3_shim_gamepad.c), and the Nintendo
-    defaults (Brandon's Nov 1 call) put Wii A (Flip) on the pad's west button, printed Y, and
+    defaults (the Nov 1 decision) put Wii A (Flip) on the pad's west button, printed Y, and
     Wii 1 (Use a Pixl) on its north button, printed X, the feel of the port's first release.
     Jump's picture is unchanged (Wii 2 is the pad's B and A alike; the panel points at B)."""
     style = "nintendo"

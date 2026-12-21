@@ -594,6 +594,10 @@ std::atomic<bool> g_infiniteHp{false}, g_maxCoins{false}, g_infiniteFlip{false},
 // from g_infiniteHp so the Cheats toggle and the Prepare graphics sweep's Quiet() can
 // turn their own copy off without turning this one off.
 std::atomic<bool> g_godMode{false};
+// The Prepare graphics sweep's own Infinite HP. Kept apart from g_infiniteHp for
+// the same reason: the sweep's Quiet(false) at the end of a run used to clear the
+// Cheats page's Infinite HP while that row still read On.
+std::atomic<bool> g_sweepHp{false};
 
 // "clockfloor" (dk_diag / Diagnostics, default ON in this build): while on, the
 // clock floor (ClocksStep below) raises any handheld rate that reads below
@@ -609,7 +613,7 @@ void SaveAndCheatsStep(CpuContext* cpu) {
         g_saveStatus = 2;
         RT_LOGF(RT_TAG_RUNTIME, "save anywhere: saved\n");
     }
-    const bool infiniteHp = g_infiniteHp || g_godMode.load(std::memory_order_relaxed);
+    const bool infiniteHp = g_infiniteHp || g_sweepHp || g_godMode.load(std::memory_order_relaxed);
     if (!infiniteHp && !g_maxCoins && !g_infiniteFlip && !g_maxTokens) return;
     const uint32_t pouch = CallGuest(cpu, 0x8014B594, 0);                                // pouchGetPtr
     if (!Memory::Contains(pouch, 0x20)) return;
@@ -731,60 +735,6 @@ bool MarioHasControl(CpuContext* cpu) {
     if (!Memory::Contains(mw, 0x40)) return false;
     // The same pair ServiceWarp's arrival placement waits on before it moves Mario.
     return Memory::Read8(mw + 0x34) == 0 && Memory::Read8(mw + 0x35) == 0;
-}
-
-// ---- Radial icon instrument (logging only) ------------------------------------
-// The radial ships labels: whether the game's pause tabs draw heroes and Pixls
-// from a TPL icon set or from live anim poses is not desk-proven, and guessing
-// indices would put the wrong art (or a crash) in the menu. This logs the
-// evidence a hardware run needs to settle it, and nothing else: on every pause
-// menu open and close, and on every radial snapshot, whether pausewinGetTpl
-// answers, the TPL header (magic, image count, table offset), how many table
-// entries are non-empty and the first and last such index, and for a radial
-// snapshot how many of its entries carry an item-data anim name. Pointers and
-// counts only: no art, no table contents, no guest writes. The getter is the
-// game's own (pausewin work + 8) and is only called once the work struct is
-// known readable, so a null work pointer is a log line, never a guest read
-// through it. The table is walked only behind the TPL magic, a sane count and
-// a contains check over the whole table.
-static void RadialIconLog(CpuContext* cpu, const char* context, int animNames, int animTotal) {
-    uint32_t wp = 0;
-    Memory::TryRead32(kPauseWinWp, wp);
-    if (!wp || !Memory::Contains(wp, 12)) {
-        RT_LOGF(RT_TAG_RUNTIME, "[radial-icons] %s pausewin %08X unreadable, anim names %d/%d\n", context, wp,
-                animNames, animTotal);
-        return;
-    }
-    const uint32_t flags = Memory::Read32(wp);
-    const uint32_t tpl = CallGuest(cpu, 0x801832D8, 0);  // pausewinGetTpl
-    if (!tpl || !Memory::Contains(tpl, 12)) {
-        RT_LOGF(RT_TAG_RUNTIME, "[radial-icons] %s pausewin %08X flags %08X tpl %08X absent, anim names %d/%d\n",
-                context, wp, flags, tpl, animNames, animTotal);
-        return;
-    }
-    const uint32_t magic = Memory::Read32(tpl), images = Memory::Read32(tpl + 4), table = Memory::Read32(tpl + 8);
-    int nonempty = 0, first = -1, last = -1;
-    if (magic == 0x0020AF30u && images <= 1024 && table < 0x1000000u &&
-        Memory::Contains(tpl + table, size_t(images) * 8)) {
-        for (uint32_t i = 0; i < images; ++i) {
-            if (Memory::Read32(tpl + table + i * 8) == 0) continue;  // the entry's image offset
-            ++nonempty;
-            if (first < 0) first = int(i);
-            last = int(i);
-        }
-    }
-    RT_LOGF(RT_TAG_RUNTIME,
-            "[radial-icons] %s pausewin %08X flags %08X tpl %08X magic %08X images %u table %u nonempty %d first %d "
-            "last %d, anim names %d/%d\n",
-            context, wp, flags, tpl, magic, images, table, nonempty, first, last, animNames, animTotal);
-}
-static void RadialIconStep(CpuContext* cpu) {
-    if (!cpu || Seq() != 2) return;
-    static bool s_pauseWasOpen = false;
-    const bool open = PauseMenuOpen();
-    if (open == s_pauseWasOpen) return;
-    s_pauseWasOpen = open;
-    RadialIconLog(cpu, open ? "pause-open" : "pause-close", 0, 0);
 }
 
 // ---- Return to Title hang log (the "rttlog" dk_diag key) ----------------------------
@@ -1252,7 +1202,6 @@ void Tick(CpuContext* cpu, uint32_t presentedFrames) {
             }
         }
     }
-    RadialIconStep(cpu);
     ServiceWarp(cpu);
     static Sweep sweep;
     sweep.Tick(cpu, presentedFrames);
@@ -1397,6 +1346,7 @@ void SaveGame() {
 }
 int SaveStatus() { return g_saveStatus.load(); }
 void SetInfiniteHp(bool on) { g_infiniteHp = on; }
+void SetSweepInfiniteHp(bool on) { g_sweepHp = on; }
 void SetMaxCoins(bool on) { g_maxCoins = on; }
 void SetInfiniteFlip(bool on) { g_infiniteFlip = on; }
 void SetMaxArcadeTokens(bool on) { g_maxTokens = on; }
@@ -1701,11 +1651,9 @@ bool RequestRadialSnapshot(bool pixl) {
                     what, snapshot.current, snapshot.count);
             return refuse();
         }
-        int animNames = 0;
         for (int i = 0; i < snapshot.count; ++i) {
             const uint32_t item = 0x803B6978 + 44 * uint32_t(snapshot.entries[i].itemId);      // itemDataTable entry
             if (!Memory::Contains(item, 44)) continue;
-            if (Memory::Read32(item + 8) != 0) ++animNames;
             // The entry's icon id (+4): the radial draws the game's own
             // picture for the item, read from the player's disc by the UI.
             // Read here, on the game thread, from the running game, so no
@@ -1713,7 +1661,6 @@ bool RequestRadialSnapshot(bool pixl) {
             // differs still names its own icons.
             snapshot.entries[i].iconId = Memory::Read16(item + 4);
         }
-        RadialIconLog(cpu, pixl ? "radial-pixl" : "radial-character", animNames, snapshot.count);
         FinishRadial(generation, &snapshot);
     });
     return true;
@@ -2096,7 +2043,7 @@ extern "C" void spm_rtt_log_set(bool enabled) { SpmMapSweep::g_rttLog.store(enab
 // so a name that resolves to no active NPC takes the game's own NoAssert
 // lookup and skips the command instead of tripping npcNameToPtr's not-found
 // assert (npcdrv.c:7055 -- the panic that ended the Nov 4 PGO training session
-// and Brandon's Nov 5 recorder run, both in gn1_01's opening script positioning
+// and the Nov 5 recorder run, both in gn1_01's opening script positioning
 // "hiroshi" before he exists). The generated side calls this on the skip so the
 // class stays visible in the log. nameAddr is the guest address of the script's
 // name string, or 0 when the handler could not preserve it across the call.
@@ -2170,7 +2117,7 @@ extern "C" bool spm_suppress_anim_pose(CpuContext* ctx) {
     // the remote's body textures already ship transparent (marker1), so wherever the game
     // poses the model (the Tippi tutorial, the Shooting Star and shake action commands,
     // the Controls screen) all that was left on screen was its button faces floating in
-    // the air (Brandon, Nov 6). Keying on the (group, pose) tuple could never cover that:
+    // the air (seen on hardware, Nov 6). Keying on the (group, pose) tuple could never cover that:
     // those are slot numbers handed out as models load, not fixed IDs. The game's own
     // lines say which button to press in each of those places, and the Controls screen
     // has the replacement panel, which opens from marker1 (fired by this model's

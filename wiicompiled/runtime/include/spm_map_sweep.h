@@ -34,6 +34,8 @@ void SaveGame();
 int SaveStatus();
 // Options > Cheats, applied on every game frame in a map.
 void SetInfiniteHp(bool on);
+// Prepare graphics' own Infinite HP, separate from the Cheats toggle above.
+void SetSweepInfiniteHp(bool on);
 void SetMaxCoins(bool on);
 void SetInfiniteFlip(bool on);       // the 3D meter stays full
 void SetMaxArcadeTokens(bool on);    // 9999 arcade tokens

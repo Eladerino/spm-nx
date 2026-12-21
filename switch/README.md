@@ -90,8 +90,11 @@ package seeds it with `button_icons/`; the game creates the rest on the first ru
 delete that folder to "clean up": your saves and the caches that make later launches fast
 are in it.
 
-**Updating:** replace the .nro file with the new one. Nothing else needs to change unless
-the release notes say so.
+**Updating:** use the **Update** row under Options > Game, which checks for a newer release
+only when you tap it, downloads it and restarts into it. Saves and settings are kept.
+Replacing the .nro file by hand works too. Nothing else needs to change unless the release
+notes say so. The in-game update never writes `UserData/` except `UserData/button_icons/`,
+which it refreshes from the release.
 
 One catch: the game never rewrites an existing
 `UserData/Config.toml`, so an install that started on an older release keeps the settings it
@@ -295,7 +298,7 @@ bindings, no window size row, no open-folder rows, and no quit-to-desktop row.
   the `kpadnosync` reads. In the November 7 stock A/B it took he2_03 from
   27.8 to 36.3 fps and he1_05 from 29.0 to 36.7: the worker's replay now
   overlaps the game's own work, and the only wait left is `GXCopyDisp`
-  (0.4 to 2 ms). On by default since Brandon's play pass the same day;
+  (0.4 to 2 ms). On by default since a play pass the same day;
   `natnosync=0` turns it off.
   The GX worker short poll (`gxspin`, on by default) has the caught-up worker
   poll for about 1 ms, yielding, before it sleeps, so the publishes that
@@ -632,7 +635,8 @@ Each is a few lines, guarded by `__SWITCH__` or `MKW_PLATFORM_SWITCH`:
   the guest input block and status window offsets follow the Options menu's visibility. The
   Options menu also gains this port's Developer and Diagnostics pages on Switch. A handful of rows do not apply on the Switch and are not
   shown (keyboard bindings, the window row, open-folder rows, quit-to-desktop); the updater
-  is an inert stub (`switch/runtime/updater_horizon.cpp`), so its rows hide themselves.
+  rows run the shared self-updater core through `switch/runtime/updater_horizon.cpp`, and
+  only after a tap.
 - `runtime/src/kpad.cpp`: one call routes guest pad input through the overlay's menu gate
   while a menu is open, at the same place upstream put it.
 - `runtime/src/mod_runtime.cpp`: the native code-mod loader is compiled out on Switch; data
