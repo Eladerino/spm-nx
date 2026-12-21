@@ -2240,21 +2240,42 @@ void DrawStartupScreen() {
                 // The start button of what the player is holding: the controller's own jump button (its icon), else
                 // the keyboard's jump key. Both are 2 on the Wii Remote, which the cover waits for (frame_input.cpp).
 #if defined(__SWITCH__)
-                // The cover waits for the pad's A button (frame_input.cpp): "Press" and the A
-                // button's own icon, the per-button set's b.png (SDL's east token is the printed
-                // A), drawn the same way as the jump icon below. The jump icon itself is the B
-                // button, so it cannot stand in here. Until the pad's style is known, or if the
-                // file is not on the card, the button is named in text instead, so the line
-                // never lays out a blank gap where the icon would sit.
+                // The cover waits for the Wii Remote's A or 2 (frame_input.cpp), which a pad
+                // sends through its Flip and Jump bindings. With the defaults that includes the
+                // printed A (SDL's east token, the per-button set's b.png), which is kept as the
+                // first choice so the shipped prompt never changes; after a remap that drops it,
+                // the prompt names the first Jump or Flip input that has art, else the first one
+                // in text, so it never asks for a button that no longer starts the game. Until
+                // the pad's style is known, or if the file is not on the card, the button is
+                // named in text instead, so the line never lays out a blank gap where the icon
+                // would sit.
                 // Before a pad has reported its style, assume the Switch's own buttons (the
                 // only style a Switch pad reports), so the icon is there from the first frame
                 // instead of the line starting as text and swapping to the icon later.
                 const int reportedStyle = aurora_button_icon_style();
                 const int padStyle = reportedStyle >= 0 ? reportedStyle : 2;
                 static const char* const kStyleDirs[3] = {"xbox", "playstation", "nintendo"};
-                const auto aIconPath = padStyle >= 0 && padStyle < 3
+                std::string startToken;
+                if (padStyle >= 0 && padStyle < 3) {
+                    const controls_model::Bindings startBinds = BindingsFor(padStyle);
+                    std::vector<std::string> starts = startBinds[controls_model::kJump];
+                    for (const std::string& n : startBinds[controls_model::kFlip])
+                        if (!controls_model::Has(starts, n)) starts.push_back(n);
+                    if (controls_model::Has(starts, "b")) {
+                        startToken = "b";
+                    } else {
+                        for (const std::string& n : starts)
+                            if (!controls_model::ButtonIconFile(n).empty()) {
+                                startToken = n;
+                                break;
+                            }
+                        if (startToken.empty() && !starts.empty()) startToken = starts.front();
+                    }
+                }
+                const std::string startFile = controls_model::ButtonIconFile(startToken);
+                const auto aIconPath = padStyle >= 0 && padStyle < 3 && !startFile.empty()
                     ? RuntimeConfigFile::ApplicationDataDirectory() / "button_icons" /
-                          kStyleDirs[padStyle] / "ui" / "buttons" / "b.png"
+                          kStyleDirs[padStyle] / "ui" / "buttons" / (startFile + ".png")
                     : std::filesystem::path();
                 static std::filesystem::path aIconCheckedPath;
                 static bool aIconPresent = false;
@@ -2265,7 +2286,8 @@ void DrawStartupScreen() {
                 const std::string icon = aIconPresent && !aIconPath.empty()
                     ? "@" + RuntimeConfigFile::PathToUtf8(aIconPath)
                     : std::string();
-                const auto press = GameLayout::Utf16(icon.empty() ? "Press A to start!" : "Press");
+                const std::string startLabel = startToken.empty() ? std::string("A") : GamepadBindingLabel(startToken, padStyle);
+                const auto press = GameLayout::Utf16(icon.empty() ? "Press " + startLabel + " to start!" : "Press");
 #else
                 const int padStyle = aurora_button_icon_style();
                 static const char* const kStyleDirs[3] = {"xbox", "playstation", "nintendo"};
@@ -5127,6 +5149,10 @@ void ResetAllSettings() {
     Keybinds::ResetDefaults();
     for (int style = 0; style < 3; ++style) ResetGamepadBindings(style);
 #if defined(__SWITCH__)
+    RuntimeConfigFile::SetPointerSpeed(RuntimeConfigFile::kPointerSpeedDefault);
+    RuntimeConfigFile::SetPointerDeadZone(RuntimeConfigFile::kPointerDeadZoneDefault);
+    RuntimeConfigFile::SetPointerInvertX(false);
+    RuntimeConfigFile::SetPointerInvertY(false);
     // The Developer page's values.
     g_disabledPostProcessingPaths = 0;
     RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(0);
@@ -5357,6 +5383,13 @@ std::vector<OptRow> OptionsRows(int tab) {
         int res = 0;
         for (int i = 0; i < int(kResolutions.size()); ++i)
             if (std::fabs(kResolutions[i].scale - g_resolutionScale) < 0.001f) res = i;
+#if defined(__SWITCH__)
+        // The Switch screen is 720p docked and handheld (the shim reports 1280x720 in both), and
+        // the GPU is fixed, so "a faster GPU" is no advice there: say what the steps cost instead.
+        const char* resolutionHelp = "1.5x is the screen's own 720p. Higher smooths edges but slows the game; lower is faster.";
+#else
+        const char* resolutionHelp = "Auto matches your screen. Higher is sharper but needs a faster GPU.";
+#endif
         rows.push_back({"Resolution", kResolutions[res].label, [res](int d) {
             int next = res;
             for (int tries = 0; tries < int(kResolutions.size()); ++tries) {
@@ -5364,7 +5397,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                 if (!(IsHighFrameRateMode() && IsHighResolutionScale(kResolutions[next].scale))) break;
             }
             SetResolutionScale(kResolutions[next].scale);
-        }, "Auto matches your screen. Higher is sharper but needs a faster GPU."});
+        }, resolutionHelp});
         const int aspectMode = DisplaySettings::Latest().aspect;
         int asp = 0;
         for (int i = 0; i < int(kAspects.size()); ++i)
@@ -5437,7 +5470,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             // flip only takes effect on the next launch (the row says so).
             RuntimeConfigFile::Mutable().textureReplacements = !texReplacements;
             RuntimeConfigFile::WriteSetting("video", "texture_replacements", !texReplacements ? "true" : "false");
-        }, "Button icons, prompt pictures, the Controls panel and texture packs. Needs a restart."});
+        }, "In-game button prompts, the Controls panel and texture packs. This menu's button icons stay. Needs a restart."});
         rows.push_back({"Menu look", RuntimeConfigFile::MenuNotebook() ? "Notebook" : "Classic", [](int) {
             RuntimeConfigFile::SetMenuNotebook(!RuntimeConfigFile::MenuNotebook());
         }, "Classic, or Notebook: a notebook page with bookmark tabs and help on a taped note."});
@@ -5616,7 +5649,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         // Switch, so with no mods installed the page would be empty.
         if (mods.empty()) {
             rows.push_back({"No mods installed", "", [](int) {},
-                            "Put a mod's .zip or folder in the mods folder. It installs and shows up here on the next start."});
+                            "Put a mod's .zip or folder in switch/spm-nx/UserData/mods on the SD card. It installs and shows up here on the next start."});
         }
 #endif
 #if !defined(__SWITCH__)
@@ -5657,7 +5690,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             // pair once while Aurora initializes.
             RuntimeConfigFile::Mutable().textureDumps = !texDumps;
             RuntimeConfigFile::WriteSetting("video", "texture_dumps", !texDumps ? "true" : "false");
-        }, "Saves textures that have no replacement to Cache/texture_dumps, named for making replacements. Needs a restart."});
+        }, "Saves textures that have no replacement to Cache/texture_dumps, named for making replacements. Needs Texture replacements on and a restart."});
         rows.push_back({"Clear shader cache",
                         g_clearCacheState == 1 ? "Press again to clear"
                         : g_clearCacheState == 2 ? "Armed for next launch"
@@ -5752,6 +5785,30 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Touch Tippi", OnOff(touchTippi), [touchTippi](int) {
             RuntimeConfigFile::SetTouchTippi(!touchTippi);
         }, "Handheld: drag on the touchscreen to aim Tippi, let go to examine. In the arcade games, letting go doesn't examine."});
+        // The right stick's pointer feel ([input] pointer_*, read by VirtualRemote::UpdatePointer
+        // every frame, so each step applies at once). Confirm steps up like Left/Right do and
+        // wraps at the top, the same as the volume rows.
+        const int pointerSpeed = RuntimeConfigFile::PointerSpeed();
+        rows.push_back({"Pointer speed", Percent(pointerSpeed), [pointerSpeed](int d) {
+            int next = pointerSpeed + (d == 0 ? 10 : d * 10);
+            if (d == 0 && pointerSpeed >= RuntimeConfigFile::kPointerSpeedMax) next = RuntimeConfigFile::kPointerSpeedMin;
+            RuntimeConfigFile::SetPointerSpeed(next);
+        }, "How fast the right stick moves Tippi's pointer. 100% is how it always felt."});
+        const int pointerDeadZone = RuntimeConfigFile::PointerDeadZone();
+        rows.push_back({"Pointer dead zone", Percent(pointerDeadZone), [pointerDeadZone](int d) {
+            int next = pointerDeadZone + (d == 0 ? 5 : d * 5);
+            if (d == 0 && pointerDeadZone >= RuntimeConfigFile::kPointerDeadZoneMax)
+                next = RuntimeConfigFile::kPointerDeadZoneMin;
+            RuntimeConfigFile::SetPointerDeadZone(next);
+        }, "How far the right stick has to move before the pointer comes up. Raise it if the pointer appears on its own."});
+        const bool pointerInvertX = RuntimeConfigFile::PointerInvertX();
+        rows.push_back({"Invert pointer left/right", OnOff(pointerInvertX), [pointerInvertX](int) {
+            RuntimeConfigFile::SetPointerInvertX(!pointerInvertX);
+        }, "Pushing the right stick left moves the pointer right, and the other way round."});
+        const bool pointerInvertY = RuntimeConfigFile::PointerInvertY();
+        rows.push_back({"Invert pointer up/down", OnOff(pointerInvertY), [pointerInvertY](int) {
+            RuntimeConfigFile::SetPointerInvertY(!pointerInvertY);
+        }, "Pushing the right stick up moves the pointer down, and the other way round."});
 #endif
 #if !defined(__SWITCH__)
         const int capturing = Keybinds::Capturing();
@@ -5885,7 +5942,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                         "The left stick always moves too. Left and right pick the slot; select sets it.",
                         "The left stick always moves too. Left and right pick the slot; select sets it.",
                         "The left stick always moves too. Left and right pick the slot; select sets it.",
-                        "Jumps, and confirms in menus with Flip. Their last button of their own cannot be cleared, or menus could not be confirmed.",
+                        "Jumps, and confirms in menus with Flip. Jump and Flip together must keep one button Cancel does not use, or menus could not be confirmed.",
                         "Uses your Pixl, and backs out of menus. Its last button cannot be cleared. A button shared with Confirm only backs out.",
                         "Flips between 2D and 3D, works Tippi (right stick aims), and confirms in menus with Jump.",
                         "Stylish moves and breaking free. Shaking the controller always works, even with no button set.",
@@ -6710,6 +6767,15 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
     // bits above, so a press that starts before the menu opens does not leak in.
     static uint32_t s_prevShoulders = 0;
     uint32_t shoulders = 0;
+    // Prepare graphics stops on a held B, but no gamepad action produces the Wii Remote's B
+    // bit (GamepadIntent never sets it), so a pad's printed B is read here too, by the same
+    // seat convention as RadialButton.
+#if defined(__SWITCH__)
+    constexpr SDL_GamepadButton kPadPrintedB = SDL_GAMEPAD_BUTTON_SOUTH;
+#else
+    constexpr SDL_GamepadButton kPadPrintedB = SDL_GAMEPAD_BUTTON_EAST;
+#endif
+    bool padStopHeld = false;
     int padCount = 0;
     SDL_JoystickID* padIds = SDL_GetGamepads(&padCount);
     for (int i = 0; padIds != nullptr && i < padCount; ++i) {
@@ -6723,6 +6789,7 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
         }
         if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) shoulders |= 1;
         if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) shoulders |= 2;
+        if (SDL_GetGamepadButton(pad, kPadPrintedB)) padStopHeld = true;
     }
     SDL_free(padIds);
     const uint32_t shoulderPressed = shoulders & ~s_prevShoulders;
@@ -6738,7 +6805,7 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
         // status card), HOME still opens Options, and nothing else reaches the game.
         const SpmPrepareGraphics::Status pg = SpmPrepareGraphics::GetStatus();
         if (pg.running) {
-            SpmPrepareGraphics::NoteStopButton((hold & kB) != 0);
+            SpmPrepareGraphics::NoteStopButton((hold & kB) != 0 || (padStopHeld && !g_optOpen));
             if (!g_optOpen) {
                 sample.hold = 0;
                 return;
