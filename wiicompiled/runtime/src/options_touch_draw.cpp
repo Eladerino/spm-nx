@@ -13,7 +13,7 @@ namespace {
 constexpr uint32_t kInk = 0x18120CFFu, kRed = 0xDC3C28FFu, kFoot = 0x8A7A68FFu, kPaper = 0xFFFCF0FFu,
                    kBlue = 0x2D5AA5FFu, kSwipe = 0xFFEB82FFu, kTag = 0xFAF0D4FFu, kPlate = 0xECE4D6FFu;
 constexpr uint32_t kRibbon[] = {0xDC463CFFu, 0x4082DCFFu, 0x5AAA50FFu, 0xF0AA28FFu, 0xAA5ABEFFu, 0x3CAAAAFFu};
-constexpr float kHead = 42.0f, kHelp = 36.0f;
+constexpr float kHead = 42.0f, kNoteText = 36.0f;
 
 ImU32 Col(uint32_t c) { return IM_COL32(c >> 24, (c >> 16) & 255, (c >> 8) & 255, c & 255); }
 
@@ -150,7 +150,7 @@ void Draw(const Pen& pen, const Layout& l, const State& st, const std::vector<Ro
         Box({l.note.x0 + 12 * u, l.note.y0 + 12 * u, l.note.x1 + 12 * u, l.note.y1 + 12 * u}, 0x00000046u, 14);
         Box(l.note, 0xFFF7C8FFu, 14, 5);
         const float x = l.note.x0 + 28 * u;
-        pen.text(l.helpTitle, x, l.note.y0 + 40 * u, Fit(l.helpTitle, kHelp * u, l.note.W() - 56 * u), kRed, 0, 0, 0);
+        pen.text(l.helpTitle, x, l.note.y0 + 40 * u, Fit(l.helpTitle, kNoteText * u, l.note.W() - 56 * u), kRed, 0, 0, 0);
         d->AddLine({l.note.x0 + 4 * u, l.note.y0 + 74 * u}, {l.note.x1 - 4 * u, l.note.y0 + 74 * u}, Col(0xE67878A0u), 3 * u);
         for (size_t i = 0; i < l.helpLines.size(); ++i)
             pen.text(l.helpLines[i], x, l.note.y0 + 74 * u + (float(i) + 0.72f) * l.helpSize * 1.4f, l.helpSize, kInk, 0, 0, 0);
