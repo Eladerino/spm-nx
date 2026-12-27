@@ -421,7 +421,7 @@ def render_overlay(kind, buttons, style, w, h):
     return img if drew else None
 
 
-def build_composites(out):
+def build_composites(out, style="nintendo"):
     """<out>/composite/: one overlay per prompt texture in COMPOSITE_KINDS, plus composite.txt,
     for the runtime compositor. Each manifest line is the filename, the kind, and one
     <button>:<cx>:<cy>:<radius> spec per button the texture holds (fractions, from TEXTURES):
@@ -430,8 +430,8 @@ def build_composites(out):
     with the default bindings) when a binding has no per-button art. letters/ and faces/ hold
     the per-token masks it draws from (COMPOSITE_TOKENS), white with the mask in alpha.
     Drawn from the vendored Kenney art alone, like the clean set, so the Switch package ships
-    them and no HD pack is involved."""
-    style = "nintendo"
+    them and no HD pack is involved. The per-token masks are the nintendo set's: the vendored Xbox
+    and PlayStation art covers the default bindings only, so those styles ship the overlays alone."""
     comp = os.path.join(out, "composite")
     os.makedirs(comp, exist_ok=True)
     lines = []
@@ -448,7 +448,7 @@ def build_composites(out):
     with open(os.path.join(comp, "composite.txt"), "w", encoding="ascii") as f:
         for line in lines:
             print(line, file=f)
-    for sub, mask in (("letters", lambda n: letter_image(style, n, 96)),
+    for sub, mask in () if style != "nintendo" else (("letters", lambda n: letter_image(style, n, 96)),
                       ("faces", lambda n: holes(render_svg(style, n, 128)))):
         folder = os.path.join(comp, sub)
         os.makedirs(folder, exist_ok=True)
@@ -537,8 +537,8 @@ def panel_and_ui(out, style, icon_names=None, spots=None):
                 print(token, fx, fy, file=f)
 
 
-def build_clean(out_root):
-    """The Switch package's set (the nintendo style only): everything that needs nothing but the
+def build_clean(out_root, style="nintendo"):
+    """The Switch package's set (the nintendo style only) and the Android app's (all three): everything that needs nothing but the
     vendored CC0 art in tools/button-art. The composites into the HD pack's artwork are never made
     here, so no pack is required and no game art ships. What it buys: the boot screen's sideways
     picture becomes the Switch controller, marker1 hides the Controls screen's 3D remote, the
@@ -558,7 +558,6 @@ def build_clean(out_root):
     defaults (the Nov 1 decision) put Wii A (Flip) on the pad's west button, printed Y, and
     Wii 1 (Use a Pixl) on its north button, printed X, the feel of the port's first release.
     Jump's picture is unchanged (Wii 2 is the pad's B and A alike; the panel points at B)."""
-    style = "nintendo"
     out = os.path.join(out_root, style)
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(os.path.join(out, "marker1"), exist_ok=True)
@@ -593,7 +592,7 @@ def build_clean(out_root):
     # draw on the pack's artwork, or must follow the player's bindings), so they ship as
     # overlays for the runtime compositor instead: composite/ holds only the new buttons, and
     # the game draws them over its own textures at runtime.
-    build_composites(out)
+    build_composites(out, style)
     print(f"{style} (clean): -> {out}")
 
 
@@ -603,6 +602,8 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "Play", "UserData", "button_icons"))
     ap.add_argument("--clean", action="store_true",
                     help="only the Switch package's clean set (nintendo, from the vendored CC0 art; no --src pack)")
+    ap.add_argument("--styles", default="nintendo",
+                    help="with --clean: which sets, comma-separated (the Android app takes xbox,playstation,nintendo)")
     ap.add_argument("--composite", action="store_true",
                     help="only the runtime compositor's overlays (nintendo composite/; no --src pack)")
     args = ap.parse_args()
@@ -612,7 +613,8 @@ def main():
         build_composites(out)
         return
     if args.clean:
-        build_clean(args.out)
+        for style in args.styles.split(","):
+            build_clean(args.out, style)
         return
     for style in STYLES:
         out = os.path.join(args.out, style)

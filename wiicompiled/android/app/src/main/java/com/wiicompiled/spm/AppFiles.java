@@ -110,6 +110,13 @@ final class AppFiles {
             throw new IOException("cannot create " + dir);
         }
         copyAssetTree(context.getAssets(), "runtime", dir);
+        // The controller prompts are looked for beside the player's own textures (UserData on the PC).
+        final File icons = new File(dir, "button_icons"), place = new File(dataDir(context), "button_icons");
+        if (icons.isDirectory()) {
+            deleteRecursively(place);
+            copyAssetTree(context.getAssets(), "runtime/button_icons", place);
+            deleteRecursively(icons);
+        }
         writeText(stampFile, stamp);
     }
 

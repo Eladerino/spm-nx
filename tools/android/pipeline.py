@@ -16,6 +16,9 @@ WC = ROOT / 'wiicompiled'
 STATE = ROOT / 'build-logs/android'
 ORIGINAL = '0d7487bc387ee1e905be335acc1e25300eb28bb8949667f753f038dbd9cf53b3'
 PATCHED = 'cd3b5662f61369d5ff946098033be69de8084a20b0dfd3c3d4f4819eed6d21ac'
+# The Switch build's fixes to its copy of the translated code, in its order (switch/scripts/build-switch.sh
+# says what each does). Each one stops the build if the code it expects is not there.
+PATCHES = [ROOT / 'switch/scripts' / f'patch-{name}.py' for name in ('anim-draw', 'npc-guard', 'bboxcache', 'sqrt', 'hitindex')]
 DAWN = '0e63e8cbf53551f703f582d1306f4257c0380353f66b53369d96952ce6d9f934'
 
 
@@ -157,7 +160,9 @@ def main():
             run([*cli, 'emit-base-manifest', '--project', project, '--out', 'build/base', '--functions-dir', 'generated/functions', '--translation-output-metadata', 'generated/base_translation_output.json', '--region', 'E'], log, WC)
             run([*cli, 'generate-data-init', '--project', project], log, WC)
             run([*cli, 'emit-build-shards', '--project', project, '--base-metadata', 'generated/base_translation_output.json', '--base-functions-dir', 'generated/functions', '--native-source-dir', 'runtime/src', '--out', 'generated/build_shards', '--resumable-functions', 'projects/spm/resumable_functions.inc'], log, WC)
-        stage('translate', {**tree(translator.parent, project, WC / 'projects/spm/MAP.txt', WC / 'projects/spm/resumable_functions.inc', game / 'main.dol.orig', game / 'spm_linked.rel'),
+            for patch in PATCHES:
+                run([sys.executable, patch, WC / 'generated'], log)
+        stage('translate', {**tree(*PATCHES, translator.parent, project, WC / 'projects/spm/MAP.txt', WC / 'projects/spm/resumable_functions.inc', game / 'main.dol.orig', game / 'spm_linked.rel'),
                             'native': tree(WC / 'runtime/src', WC / 'runtime/include')}, translate,
               lambda: list(map(Path, tree(WC / 'generated', WC / 'build/base'))))
     if selected('configure'):
