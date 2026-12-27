@@ -7078,6 +7078,13 @@ void Draw() noexcept {
     ApplyConfiguredMappings();
     PersistDisplayModeIfChanged();
     UpdateCursorAutoHide();
+    // While the boot sequence runs, hold the picture black: the strap screen
+    // underneath is not shown, and the boot skip fires as soon as the pipeline
+    // queue settles. The shader status line below still draws over the black.
+    if (SpmMapSweep::Seq() == 0) {
+        const ImGuiIO& io = ImGui::GetIO();
+        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), io.DisplaySize, IM_COL32(0, 0, 0, 255));
+    }
     DrawShaderCompilationStatus();
     NetplayUi::Draw();
     RebindSelfTest();
