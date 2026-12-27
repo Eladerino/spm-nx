@@ -436,7 +436,7 @@ inline void EnsureConfigFile() {
               "aspect_mode = " << aspectMode << "\n"
               "display_mode = \"borderless\"\n"
               "graphics_api = \"auto\"\n"
-              "skip_unready_pipelines = true\n"
+              "skip_unready_pipelines = false\n"
               "disable_copy_filter = true\n"
               "show_fps = false\n"
               "# Dolphin-style custom textures. When enabled, the renderer indexes\n"

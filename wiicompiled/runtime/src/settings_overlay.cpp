@@ -465,7 +465,7 @@ int g_displayMode = [] {
     }
     return static_cast<int>(AURORA_DISPLAY_MODE_WINDOWED);
 }();
-bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
+bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(false);
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
 #if SPM_PORT_UI
 int g_crtFilter = RuntimeConfigFile::CrtFilter(0);
@@ -4978,9 +4978,9 @@ void ResetAllSettings() {
     g_crtVignette = 0;
     aurora_set_crt_vignette(0);
     RuntimeConfigFile::SetCrtVignette(0);
-    g_skipUnreadyPipelines = true;
-    aurora_set_skip_unready_pipelines(true);
-    RuntimeConfigFile::SetSkipUnreadyPipelines(true);
+    g_skipUnreadyPipelines = false;
+    aurora_set_skip_unready_pipelines(false);
+    RuntimeConfigFile::SetSkipUnreadyPipelines(false);
     SetFrameGraph(false);
     g_audioMixWorker = true;
     AxDspHle::SetMixWorkerEnabled(true);
@@ -5590,7 +5590,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Skip draws while shaders compile", OnOff(skipDraws), [skipDraws](int) {
             aurora_set_skip_unready_pipelines(!skipDraws);
             RuntimeConfigFile::SetSkipUnreadyPipelines(!skipDraws);
-        }, "Skips a draw while its shader compiles instead of pausing. No hitches, but an effect may be missing briefly."});
+        }, "Skips a draw while its shader compiles instead of pausing. Some art is drawn once and kept, so a skipped draw can stay missing. Off is safer."});
         rows.push_back({"Frame graph", OnOff(FrameGraph()), [](int) { SetFrameGraph(!FrameGraph()); },
                         "Adds a graph of the last 180 frame times to the FPS overlay."});
         rows.push_back(SectionHeading("Audio"));
