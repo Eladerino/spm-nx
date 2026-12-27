@@ -47,6 +47,10 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
     private static final String[] DOES = {"", "jump", "Pixl", "flip", "", "hero", "Pixl", "", "", ""};
     private static final String[] TOOLS = {"Smaller", "Bigger", "Hide / show", "Reset all", "Done"};
     private static final int INK = Color.rgb(70, 70, 74), WHITE = Color.WHITE, PICKED = Color.rgb(255, 224, 92);
+    /* The Paper look: discs cut out of cream paper, one colour for each control, brown ink. */
+    private static final int PAPER = Color.rgb(255, 248, 224), BROWN = Color.rgb(58, 40, 34), KNOB = Color.rgb(240, 132, 52);
+    private static final int[] COLOUR = {0, Color.rgb(226, 72, 56), Color.rgb(56, 128, 214), Color.rgb(64, 164, 84),
+            Color.rgb(246, 184, 38), Color.rgb(150, 96, 196), Color.rgb(150, 96, 196), 0, 0, 0};
 
     private final Listener listener;
     private final PadModel pad = new PadModel(this, this);
@@ -56,7 +60,7 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
             text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final DashPathEffect dashes;
     private final RectF box = new RectF();
-    private final Path arrow = new Path();
+    private final Path arrow = new Path(), cut = new Path();
     private TouchSettings set = new TouchSettings();
     private boolean menu;
     private float insetL, insetR;
@@ -279,6 +283,10 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
     }
 
     private void drawControl(Canvas c, int i, float strength, boolean dashed) {
+        if (set.get(TouchSettings.LOOK) == 1) {
+            drawPaper(c, i, strength, dashed);
+            return;
+        }
         final boolean held = !editing() && pad.held(i);
         // Letters and rings stay readable where the plate is faint.
         final float ink = Math.min(1f, strength + 0.3f);
@@ -316,9 +324,7 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         }
     }
 
-    private void drawDpad(Canvas c, float x, float y, float r, float ink) {
-        final int held = pad.dpadHeld();
-        final int[] bits = {PadModel.RIGHT, PadModel.DOWN, PadModel.LEFT, PadModel.UP};
+    private void cross(float x, float y, float r) {
         final float arm = r * 0.36f;
         arrow.rewind();
         arrow.moveTo(x - arm, y - r);
@@ -326,20 +332,169 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
                 {-r, arm}, {-r, -arm}, {-arm, -arm}};
         for (float[] p : corners) arrow.lineTo(x + p[0], y + p[1]);
         arrow.close();
+    }
+
+    private void drawDpad(Canvas c, float x, float y, float r, float ink) {
+        cross(x, y, r);
         c.drawPath(arrow, fill);
         c.drawPath(arrow, line);
+        drawWays(c, x, y, r, 0.84f, 0.58f, 0.18f, fade(WHITE, ink), fade(PICKED, ink));
+    }
+
+    /** Four arrow heads, `tip` and `foot` of the way out; the held ones in `lit`. */
+    private void drawWays(Canvas c, float x, float y, float r, float tip, float foot, float half, int colour, int lit) {
+        final int held = pad.dpad() ? pad.dpadHeld() : 0;
+        final int[] bits = {PadModel.RIGHT, PadModel.DOWN, PadModel.LEFT, PadModel.UP};
         for (int way = 0; way < 4; ++way) {
             c.save();
             c.rotate(way * 90, x, y);
             arrow.rewind();
-            arrow.moveTo(x + r * 0.84f, y);
-            arrow.lineTo(x + r * 0.58f, y - r * 0.18f);
-            arrow.lineTo(x + r * 0.58f, y + r * 0.18f);
+            arrow.moveTo(x + r * tip, y);
+            arrow.lineTo(x + r * foot, y - r * half);
+            arrow.lineTo(x + r * foot, y + r * half);
             arrow.close();
-            fill.setColor(fade((held & bits[way]) != 0 ? PICKED : WHITE, ink));
+            fill.setColor((held & bits[way]) != 0 ? lit : colour);
             c.drawPath(arrow, fill);
             c.restore();
         }
+    }
+
+    // ---- the Paper look ----
+
+    /** A disc or a pill as scissors leave it: never quite round. `seed` makes each one its own. */
+    private Path cutOut(float x, float y, float rx, float ry, int seed) {
+        final float r = Math.min(rx, ry);
+        cut.rewind();
+        for (int n = 0; n < 72; ++n) {
+            final double a = Math.PI * n / 36, wobble = 1 + 0.012 * Math.sin(5 * a + seed) + 0.009 * Math.sin(9 * a + seed * 2.1);
+            final float px = (float) (x + Math.signum(Math.round(100 * Math.cos(a))) * (rx - r) + Math.cos(a) * r * wobble);
+            final float py = (float) (y + Math.signum(Math.round(100 * Math.sin(a))) * (ry - r) + Math.sin(a) * r * wobble);
+            if (n == 0) cut.moveTo(px, py);
+            else cut.lineTo(px, py);
+        }
+        cut.close();
+        return cut;
+    }
+
+    private static int lighter(int colour, float by) {
+        return Color.rgb(Math.round(Color.red(colour) + (255 - Color.red(colour)) * by),
+                Math.round(Color.green(colour) + (255 - Color.green(colour)) * by),
+                Math.round(Color.blue(colour) + (255 - Color.blue(colour)) * by));
+    }
+
+    /** One solid piece: its shadow, the cream paper and, inside it, `colour` (0: the paper alone). */
+    private void piece(Canvas c, float x, float y, float rx, float ry, int colour, int seed, boolean held, boolean dashed) {
+        if (!held) {
+            fill.setColor(Color.argb(72, 0, 0, 0));
+            c.drawPath(cutOut(x + 3 * dp, y + 4 * dp, rx, ry, seed), fill);
+        }
+        cutOut(x, y, rx, ry, seed);
+        fill.setColor(PAPER);
+        c.drawPath(cut, fill);
+        line.setColor(BROWN);
+        line.setStrokeWidth(1.6f * dp);
+        line.setPathEffect(dashed ? dashes : null);
+        c.drawPath(cut, line);
+        line.setPathEffect(null);
+        if (colour == 0) return;
+        final float rim = Math.min(rx, ry) * 0.13f;
+        final int shown = held ? lighter(colour, 0.35f) : colour;
+        cutOut(x, y, rx - rim, ry - rim, seed + 1);
+        fill.setColor(shown);
+        c.drawPath(cut, fill);
+        c.save();
+        c.clipPath(cut);
+        fill.setColor(lighter(shown, 0.22f));  // (the light falls on the top of it)
+        c.drawRect(x - rx, y - ry, x + rx, y - ry * 0.14f, fill);
+        c.restore();
+    }
+
+    private void letters(Canvas c, String s, float x, float y, float size, float a) {
+        text.setTextSize(size);
+        final float at = y - (text.ascent() + text.descent()) / 2f;
+        text.setStyle(Paint.Style.STROKE);
+        text.setStrokeWidth(size * 0.2f);
+        text.setColor(fade(BROWN, a));
+        c.drawText(s, x, at, text);
+        text.setStyle(Paint.Style.FILL);
+        text.setColor(fade(WHITE, a));
+        c.drawText(s, x, at, text);
+    }
+
+    private void drawPaper(Canvas c, int i, float strength, boolean dashed) {
+        final boolean held = !editing() && pad.held(i);
+        final float ink = Math.min(1f, strength + 0.3f), w = pad.halfW(i), h = pad.halfH(i);
+        final boolean stick = i == PadModel.STICK;
+        float x = stick ? pad.stickCentreX() : pad.x(i), y = stick ? pad.stickCentreY() : pad.y(i);
+        // The pieces are drawn solid on a layer of their own and the layer is faded as one, so the
+        // Opacity setting never shows a shadow or a rim through the paper on top of it.
+        final float room = 8 * dp;
+        box.set(x - w * 1.2f - room, y - h * 1.2f - room, x + w * 1.2f + room, y + h * 1.2f + room);
+        final int layer = c.saveLayerAlpha(box, Math.round(255 * strength));
+        if (stick) drawPaperStick(c, x, y, w, dashed);
+        else {
+            // A pressed button goes down onto its shadow.
+            if (held) {
+                x += 2 * dp;
+                y += 2.5f * dp;
+            }
+            piece(c, x, y, w, h, COLOUR[i], i * 7, held, dashed);
+            if (held && COLOUR[i] == 0) {
+                fill.setColor(fade(BROWN, 0.25f));
+                c.drawPath(cut, fill);
+            }
+        }
+        c.restoreToCount(layer);
+        if (stick) return;
+        if (COLOUR[i] == 0) {  // −, + and the menu: ink on the paper
+            line.setColor(fade(BROWN, ink));
+            line.setStrokeWidth(Math.max(2f, h * (i == PadModel.MENU ? 0.16f : 0.2f)));
+            if (i == PadModel.MENU) {
+                for (int n = -1; n <= 1; ++n) c.drawLine(x - w * 0.42f, y + n * h * 0.34f, x + w * 0.42f, y + n * h * 0.34f, line);
+            } else {
+                c.drawLine(x - w * 0.4f, y, x + w * 0.4f, y, line);
+                if (i == PadModel.PLUS) c.drawLine(x, y - h * 0.4f, x, y + h * 0.4f, line);
+            }
+        } else if (DOES[i].isEmpty()) {
+            letters(c, NAME[i], x, y, h * 0.8f, ink);
+        } else if (i == PadModel.HERO || i == PadModel.PIXL) {
+            letters(c, NAME[i], x, y - h * 0.26f, h * 0.42f, ink);
+            letters(c, DOES[i], x, y + h * 0.26f, h * 0.42f, ink);
+        } else {
+            letters(c, NAME[i], x, y - h * 0.14f, h * 0.82f, ink);
+            letters(c, DOES[i], x, y + h * 0.48f, h * 0.31f, ink);
+        }
+    }
+
+    private void drawPaperStick(Canvas c, float x, float y, float r, boolean dashed) {
+        line.setColor(BROWN);
+        line.setStrokeWidth(1.6f * dp);
+        if (pad.dpad()) {
+            cross(x + 3 * dp, y + 4 * dp, r);
+            fill.setColor(Color.argb(72, 0, 0, 0));
+            c.drawPath(arrow, fill);
+            cross(x, y, r);
+            fill.setColor(PAPER);
+            c.drawPath(arrow, fill);
+            line.setPathEffect(dashed ? dashes : null);
+            c.drawPath(arrow, line);
+            line.setPathEffect(null);
+            drawWays(c, x, y, r, 0.86f, 0.56f, 0.2f, BROWN, KNOB);
+            return;
+        }
+        // The base is thin paper: the game shows through it, more than through the knob.
+        cutOut(x, y, r, r, 3);
+        fill.setColor(fade(PAPER, 0.55f));
+        c.drawPath(cut, fill);
+        line.setPathEffect(dashed ? dashes : null);
+        c.drawPath(cut, line);
+        line.setPathEffect(dashes);
+        line.setColor(fade(BROWN, 0.47f));
+        box.set(x - r * 0.84f, y - r * 0.84f, x + r * 0.84f, y + r * 0.84f);
+        c.drawRoundRect(box, r, r, line);
+        line.setPathEffect(null);
+        drawWays(c, x, y, r, 0.74f, 0.58f, 0.1f, fade(BROWN, 0.6f), 0);
+        piece(c, x + pad.stickX() * r * 0.75f, y + pad.stickY() * r * 0.75f, r * 0.44f, r * 0.44f, KNOB, 5, false, false);
     }
 
     private void drawArea(Canvas c) {

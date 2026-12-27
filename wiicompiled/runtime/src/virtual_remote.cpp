@@ -688,10 +688,6 @@ bool InArcade() {
            Memory::Read8(gp + 0x45) == 'g';
 }
 
-void TapTouchButton(uint32_t touchButton) {
-    g_touchButtonsSinceRead.fetch_or(touchButton, std::memory_order_relaxed);
-}
-
 void SetTouchState(uint32_t touchButtons, bool shake, float tilt, float stickX) {
     if (touchButtons != 0) g_touchInUse.store(true, std::memory_order_relaxed);
     g_touchStickX.store(std::isfinite(stickX) ? stickX : 0.0f, std::memory_order_relaxed);

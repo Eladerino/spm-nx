@@ -127,9 +127,7 @@ constexpr const char* kPrepareStopHint = "Hold a finger on the screen to stop";
 #else
 constexpr const char* kPrepareStopHint = "Hold B to stop";
 #endif
-#if SPM_TOUCH_UI
-constexpr const char* kPortCredit = "Android port by Elad";
-#elif SPM_PORT_UI
+#if SPM_PORT_UI && !SPM_TOUCH_UI  // (the phone's cover has no card to put it on)
 constexpr const char* kPortCredit = "Switch port by Elad";
 #endif
 struct DebugText { const char* text[5]; };   // en, de, fr, es, it
@@ -536,7 +534,8 @@ constexpr uint64_t kStrapTransitionCoverFrames = 60;
 // landing whenever the boot sequence happens to finish. A floor only: on a slow boot the
 // shader and sequence terms keep the cover up longer anyway, and an early press is still
 // accepted underneath, so the hold never makes the player wait past it.
-constexpr uint64_t kTitleCardMinHoldFrames = 180;
+// The phone's cover has no card to read and starts by itself, so it holds for nothing.
+constexpr uint64_t kTitleCardMinHoldFrames = SPM_TOUCH_UI ? 0 : 180;
 std::atomic_bool g_bootShadersReady = false;
 bool g_bootShaderNotice = false;
 Clock::time_point g_bootShaderWaitStart{};
@@ -2118,11 +2117,15 @@ void DrawStartupScreen() {
     if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
         // The credits, in the game's own fonts when the game folder is readable (it always is once
         // the game can start), else in the overlay's font.
+#if SPM_TOUCH_UI
+        constexpr const char* kTitle = "Loading...";  // (no intro card: the setup screen has the credits)
+#else
         constexpr const char* kTitle = "Made by JosiahG";
         constexpr const char* kCredit =
             "A Super Paper Mario PC recomp. Built on WiiCompiled's code.";
         // At the bottom of the screen.
         constexpr const char* kReport = "";
+#endif
         // Super Paper Mario's own font, read from the game folder (font/papermarioset_US.bfn).
         static const std::shared_ptr<GameLayout::Font> pmFont = GameLayout::LoadFont("papermarioset_US.bfn");
         float startY = 0.0f;
@@ -2136,6 +2139,8 @@ void DrawStartupScreen() {
         if (gameFonts) {
             // A chapter-card style cover: storybook sky, paper hills, the heroes around a tilted
             // paper card, Tippi fluttering past. Sprites come from Play/startup/*.png.
+            // On a phone only the sky and the hills, over the boot screens the game can't skip.
+#if !SPM_TOUCH_UI
             struct Sprite { ImTextureID id{}; float w = 0, h = 0; };
             static std::unordered_map<std::string, Sprite> sprites;
             auto Spr = [&](const char* name) -> const Sprite& {
@@ -2152,12 +2157,14 @@ void DrawStartupScreen() {
                 }
                 return sprites.emplace(name, sp).first->second;
             };
+#endif
             ImDrawList* list = ImGui::GetWindowDrawList();
             const GameLayout::View view = GameLayout::GameView();
             const float t = static_cast<float>(ImGui::GetTime());
             const ImVec2 o = viewport->Pos, sz = viewport->Size;
             const float k = view.scale;
             auto S = [&](float x, float y) { return ImVec2(view.centerX + x * k, view.centerY - y * k); };
+#if !SPM_TOUCH_UI
             // Sprite of height `hgt` layout units centred at (x, y), tilted by `ang`, optionally mirrored.
             auto Draw = [&](const char* name, float x, float y, float hgt, float ang, bool flip, uint32_t col = IM_COL32_WHITE) {
                 const Sprite& sp = Spr(name);
@@ -2176,6 +2183,7 @@ void DrawStartupScreen() {
                     pts[j] = ImVec2(c.x + std::cos(j * 0.2618f) * w * k, c.y + std::sin(j * 0.2618f) * w * 0.18f * k);
                 list->AddConvexPolyFilled(pts, 24, IM_COL32(20, 50, 20, 90));
             };
+#endif
             // Sky, halftone dots, drifting paper clouds.
             list->AddRectFilledMultiColor(o, ImVec2(o.x + sz.x, o.y + sz.y), IM_COL32(64, 150, 230, 255),
                                           IM_COL32(64, 150, 230, 255), IM_COL32(170, 222, 255, 255),
@@ -2200,6 +2208,27 @@ void DrawStartupScreen() {
                 list->AddCircleFilled(c, r + 4 * k, IM_COL32(20, 40, 20, 255), 48);
                 list->AddCircleFilled(c, r, (i % 2) ? IM_COL32(86, 178, 74, 255) : IM_COL32(64, 150, 64, 255), 48);
             }
+#if SPM_TOUCH_UI
+            {
+                // White with an ink edge, between the clouds and the hills.
+                const auto say = GameLayout::Utf16(kTitle);
+                for (int j = 0; j < 12; ++j) {
+                    const float a = j * 0.5236f;
+                    GameLayout::DrawText(list, view, *pmFont, say, std::cos(a) * 2.5f, std::sin(a) * 2.5f, 34.0f,
+                                         0x18120CFFu, 0x18120CFFu, 1.0f, 1, 1);
+                }
+                GameLayout::DrawText(list, view, *pmFont, say, 0.0f, 0.0f, 34.0f, 0xFFFFFFFFu, 0xFFFFFFFFu, 1.0f, 1, 1);
+                if (shaderLine[0] != '\0') {
+                    const float bw = 180.0f, by = -44.0f;
+                    list->AddRectFilled(S(-bw, by + 10), S(bw, by - 10), IM_COL32(24, 18, 12, 255), 5.0f * k);
+                    list->AddRectFilled(S(-bw + 4, by + 6), S(bw - 4, by - 6), IM_COL32(250, 240, 210, 255), 3.0f * k);
+                    const float sx = -bw + 4 + std::fmod(t * 0.6f, 1.0f) * (2 * bw - 58);
+                    list->AddRectFilled(S(sx, by + 6), S(sx + 50, by - 6), IM_COL32(255, 196, 40, 255), 3.0f * k);
+                    GameLayout::DrawText(list, view, *pmFont, GameLayout::Utf16(shaderLine), 0.0f, by - 26.0f, 15.0f,
+                                         0x3A2A18FFu, 0x3A2A18FFu, 1.0f, 1, 1);
+                }
+            }
+#else
             // The card.
             const float bob = std::sin(t * 1.6f) * 3.0f;
             const float ang = -0.025f + std::sin(t * 0.9f) * 0.006f;
@@ -2255,8 +2284,6 @@ void DrawStartupScreen() {
                 // turns into F10, and F11's fullscreen toggle has no Switch meaning, so it is
                 // omitted rather than shown wrong.
                 const auto hint = GameLayout::Utf16("Hold - = Options");
-#elif SPM_TOUCH_UI
-                const auto hint = GameLayout::Utf16("The menu button or Back = Options");
 #else
                 const auto hint = GameLayout::Utf16("HOME or F10 = Options   F11 = fullscreen / window");
 #endif
@@ -2333,11 +2360,7 @@ void DrawStartupScreen() {
                     ? "@" + RuntimeConfigFile::PathToUtf8(RuntimeConfigFile::ApplicationDataDirectory() / "button_icons" /
                                                           kStyleDirs[padStyle] / "ui" / "jump.png")
                     : std::string();
-#if SPM_TOUCH_UI
-                const auto press = GameLayout::Utf16(icon.empty() ? "Tap to start!" : "Press");
-#else
                 const auto press = GameLayout::Utf16(icon.empty() ? "Press " + Keybinds::KeyLabel(Keybinds::kJump) + " to start!" : "Press");
-#endif
 #endif
                 const auto rest = GameLayout::Utf16("to start!");
                 const float fs = Fit(icon.empty() ? press : GameLayout::Utf16("Press A or 2 to start!"), 26.0f) * pop;
@@ -2395,6 +2418,7 @@ void DrawStartupScreen() {
                 const float s2 = 0.5f + 0.5f * std::sin(t * 2.4f + j * 1.7f);
                 Draw("sparkle", tw[j][0], tw[j][1], 26.0f * s2 + 6.0f, t + j, false, IM_COL32(255, 255, 255, int(120 + 135 * s2)));
             }
+#endif
             startY = view.centerY + 200.0f * k;
             titleHeight = 0.0f;
         } else {
@@ -2404,6 +2428,9 @@ void DrawStartupScreen() {
             ImGui::SetCursorPos(ImVec2(std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f), startY));
             ImT::TextUnformatted(kTitle);
             ImGui::SetWindowFontScale(1.0f);
+#if SPM_TOUCH_UI
+            startY = ImGui::GetCursorPosY();
+#else
             const float wrapWidth = std::min(viewport->Size.x - 48.0f, 640.0f);
             ImGui::SetCursorPos(ImVec2((viewport->Size.x - wrapWidth) * 0.5f, startY + titleSize.y * 2.0f));
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrapWidth);
@@ -2418,6 +2445,7 @@ void DrawStartupScreen() {
             ImGui::SetCursorPos(ImVec2(std::max(0.0f, (viewport->Size.x - reportSize.x) * 0.5f),
                                        viewport->Size.y - reportSize.y - 24.0f));
             ImT::TextUnformatted(kReport);
+#endif
             titleHeight = 0.0f;
         }
         const ImVec2 titleSize{0.0f, titleHeight};
@@ -5418,6 +5446,7 @@ void AddTouchRows(std::vector<OptRow>& rows, bool touchTippi) {
            "Floating: the stick is wherever your thumb lands in its area. Fixed: it stays where it is drawn.");
     if (Get(kMoveWith) == 0)
         ask("Stick area", Request::StickArea, "Set how much of the screen the floating stick listens to. The rest is free for aiming Tippi.");
+    choice(kLook, "Button look", {"Plain", "Paper"}, "Plain: grey and see-through. Paper: coloured discs cut out of paper. Both follow Opacity.");
     choice(kOpacity, "Opacity", {"85%", "60%", "40%", "25%"}, "How solid the buttons are drawn.");
     choice(kSize, "Button size", {"Small", "Normal", "Large", "Largest"}, "All the buttons at once. Move and resize buttons sizes them one by one.");
     toggle(kSwap, "Swap sides", "The stick on the right and the buttons on the left.");
@@ -6918,9 +6947,7 @@ void ProcessTouches() {
                 ApplyTouchEvent(e, rows);
         } else if (g_radialOpen) {
             RadialTouch(t);
-        } else if (StartupScreenVisible() && t.phase == options_touch::Phase::Down) {
-            VirtualRemote::TapTouchButton(VirtualRemote::kTouchTwo);
-        }
+        }  // (a tap on the start-up cover does nothing: it lifts by itself)
     }
     if (g_optOpen && !OptionsCapturing()) {
         const std::vector<OptRow> rows = OptionsRows(g_optTab);
@@ -7453,6 +7480,10 @@ void Draw() noexcept {
     PersistDisplayModeIfChanged();
     UpdateCursorAutoHide();
     UpdateBootShaderState();
+#if SPM_TOUCH_UI
+    // Nothing to press on the phone's cover: the game is started for the player, straight to its title.
+    NotifyStrapInputAccepted();
+#endif
     if (!StartupScreenVisible()) {
         DrawShaderCompilationStatus();
     }

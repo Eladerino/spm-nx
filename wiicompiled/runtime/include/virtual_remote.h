@@ -40,8 +40,6 @@ enum TouchButton : uint32_t {
 };
 // `stickX` is how far the on-screen stick is pushed across (-1..1), for the games that steer by tilting.
 void SetTouchState(uint32_t touchButtons, bool shake, float tilt, float stickX = 0.0f);
-// A press seen by exactly one read of the remote (a tap on the start-up cover).
-void TapTouchButton(uint32_t touchButton);
 // A touchscreen finger steering the pointer, fed by the Android on-screen
 // controls (whose touches land on the app's control layer, where SDL cannot
 // see them): normalised surface fractions, taken by the TouchTippi path.
