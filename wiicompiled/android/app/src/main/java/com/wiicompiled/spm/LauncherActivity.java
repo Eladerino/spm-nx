@@ -8,18 +8,13 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
-import android.graphics.Color;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -40,37 +35,28 @@ import java.util.zip.ZipInputStream;
 
 /**
  * Start screen: play, or import the player's own game the way Dolphin extracts it (the folder, or
- * a zip of it). Until a game is imported the Dolphin steps are shown here; Help repeats them.
+ * a zip of it). StartPage is what it looks like; this does what its buttons say.
  */
-public final class LauncherActivity extends Activity {
+public final class LauncherActivity extends Activity implements StartPage.Actions {
     private static final int REQUEST_IMPORT = 1;
     private static final int REQUEST_ZIP = 2;
     /** Set by the game when it wants a fresh start: open it again once its old process is gone. */
     static final String EXTRA_RESTART_GAME = "restartGame";
-    /** Set by the game's Quit game: show this screen even with Skip Start Menu on. */
+    /** Set by the game's Quit game: show this screen even with Skip this page on. */
     static final String EXTRA_SHOW_START_MENU = "showStartMenu";
 
     static final String PROJECT_URL = "https://github.com/Eladerino/spm-nx";
 
-    private static final String DOLPHIN_STEPS =
-            "Use your own USA Super Paper Mario (R8PE01, revision 0). Easiest: in Dolphin on a "
-            + "computer, right-click the game, choose Properties, Filesystem, then right-click the disc and "
-            + "choose Extract Entire Disc. Copy that folder (or a zip of it) to this phone and tap Import. "
-            + "Dolphin shows the revision under Properties > Info.";
-
     private AppSettings settings;
-    private Button skip;
-
-    private TextView status;
-    private Button play;
-    private View steps;
+    private StartPage page;
+    private boolean restarting;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         settings = new AppSettings(this);
-        // Skip Start Menu: straight into the game, unless the game sent the player here or is
+        // Skip this page: straight into the game, unless the game sent the player here or is
         // restarting itself.
         final Intent launch = getIntent();
         final boolean asked = launch != null && (launch.getBooleanExtra(EXTRA_SHOW_START_MENU, false)
@@ -81,97 +67,8 @@ public final class LauncherActivity extends Activity {
             finish();
             return;
         }
-        final int pad = dp(24);
-        final LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(pad, dp(12), pad, pad);
-        column.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        final LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        final TextView title = text("Super Paper Mario", 34);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.START);
-        header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        header.addView(link("Help", v -> showHelp()));
-        column.addView(header, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-        final TextView subtitle = text("Super Paper Mario, recompiled to run natively", 15);
-        subtitle.setGravity(Gravity.START);
-        column.addView(subtitle, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        status = text("", 16);
-        status.setPadding(0, dp(20), 0, dp(12));
-        column.addView(status);
-
-        play = button("Play");
-        play.setOnClickListener(v -> startActivity(new Intent(this, GameActivity.class)));
-        column.addView(play);
-
-        skip = button("");
-        skip.setOnClickListener(v -> {
-            settings.setSkipStartMenu(!settings.skipStartMenu());
-            updateSkipButton();
-        });
-        column.addView(skip);
-        final TextView skipHelp = text("On: opening the app goes straight into the game. "
-                + "In the game, Options (the menu button or Back) has Quit game, which brings you back here.", 13);
-        skipHelp.setTextColor(Color.rgb(170, 178, 186));
-        skipHelp.setPadding(0, dp(4), 0, 0);
-        column.addView(skipHelp);
-        updateSkipButton();
-
-        final Button settingsButton = button("Settings");
-        settingsButton.setOnClickListener(v -> SettingsMenu.show(this));
-        column.addView(settingsButton);
-
-        // How to get the game files, until a game is imported.
-        final LinearLayout stepsBox = new LinearLayout(this);
-        stepsBox.setOrientation(LinearLayout.VERTICAL);
-        stepsBox.setPadding(0, dp(24), 0, 0);
-        final TextView stepsTitle = text("Get the game files (once)", 20);
-        stepsTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        stepsTitle.setGravity(Gravity.START);
-        stepsBox.addView(stepsTitle);
-        final TextView stepsText = text(
-                "1. In Dolphin on a computer, right-click Super Paper Mario and choose Properties.\n"
-                + "2. Open Filesystem, right-click the disc at the top and choose Extract Entire Disc.\n"
-                + "3. Copy that folder (or a zip of it) to this phone.\n"
-                + "4. Tap Import from Extracted Game Data Folder… or Import Game Data Zip… below and choose it.\n\n"
-                + "Use the USA disc, revision 0 (R8PE01): Dolphin shows the revision under Properties > Info.", 15);
-        stepsText.setGravity(Gravity.START);
-        stepsText.setPadding(0, dp(6), 0, 0);
-        stepsText.setLineSpacing(dp(3), 1f);
-        stepsBox.addView(stepsText);
-        steps = stepsBox;
-        column.addView(stepsBox, new LinearLayout.LayoutParams(Math.min(dp(560),
-                getResources().getDisplayMetrics().widthPixels - 2 * pad), LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        final TextView importHelp = text("Import your own Super Paper Mario (USA, R8PE01) once. "
-                + "Easiest: the folder Dolphin's Extract Entire Disc makes (DATA, or the folder that holds it), "
-                + "or a zip of that folder. Your saves are kept.", 13);
-        importHelp.setTextColor(Color.rgb(170, 178, 186));
-        importHelp.setPadding(0, dp(24), 0, 0);
-        column.addView(importHelp);
-
-        final Button importFolder = button("Import from Extracted Game Data Folder…");
-        importFolder.setOnClickListener(v -> startActivityForResult(
-                new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_IMPORT));
-        column.addView(importFolder);
-        final Button importZip = button("Import Game Data Zip…");
-        importZip.setOnClickListener(v -> pickZip());
-        column.addView(importZip);
-
-        final TextView version = text("Super Paper Mario " + versionText(), 13);
-        version.setTextColor(Color.rgb(120, 128, 136));
-        version.setPadding(0, dp(24), 0, 0);
-        column.addView(version);
-
-        final ScrollView scroll = new ScrollView(this);
-        scroll.addView(column);
-        setContentView(scroll);
+        page = new StartPage(this, this, versionText());
+        setContentView(page.view);
         restartGameIfAsked(getIntent());
     }
 
@@ -187,8 +84,12 @@ public final class LauncherActivity extends Activity {
             return;
         }
         intent.removeExtra(EXTRA_RESTART_GAME);
-        status.setText("Starting the game again...");
-        main.postDelayed(() -> startActivity(new Intent(this, GameActivity.class)), 700);
+        restarting = true;  // (the page is drawn once more on its way up: refresh keeps this on it)
+        page.say("Starting the game again...");
+        main.postDelayed(() -> {
+            restarting = false;
+            play();
+        }, 700);
     }
 
     @Override
@@ -197,61 +98,75 @@ public final class LauncherActivity extends Activity {
         refresh();
     }
 
-    private void updateSkipButton() {
-        skip.setText("Skip Start Menu: " + (settings.skipStartMenu() ? "On" : "Off"));
-    }
-
     private void refresh() {
         final boolean present = AppFiles.hasGameData(this);
-        final String problem = present ? AppFiles.gameProblem(AppFiles.gameDir(this)) : null;
-        if (!present) {
-            status.setText("No game data yet. Import the folder Dolphin made, or a zip of it.");
-        } else if (problem != null) {
-            status.setText("The imported game can't be played. " + problem);
-        } else {
-            status.setText("Game data is installed and checked.");
-        }
-        play.setEnabled(present && problem == null);
-        steps.setVisibility(present && problem == null ? View.GONE : View.VISIBLE);
+        page.show(present, present ? AppFiles.gameProblem(AppFiles.gameDir(this)) : null, settings.skipStartMenu());
+        if (restarting) page.say("Starting the game again...");
     }
 
-    /** Getting Started. */
-    private void showHelp() {
-        final LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(24), dp(16), dp(24), dp(16));
-        section(column, "1. Import Super Paper Mario", DOLPHIN_STEPS);
-        section(column, "2. Play", "Tap Play. On the screen: the stick is under your left thumb, 2 jumps, 1 uses your Pixl, "
-                + "A flips, and SHAKE (or shaking the phone) is the Wii Remote's shake. Drag anywhere clear of "
-                + "the buttons to aim Tippi. A controller works too.");
-        section(column, "3. Make it yours", "In the game, the menu button or Back opens Options. Controls has the "
-                + "buttons' size, place and look, the stick, the shake and the vibration.");
-        section(column, "Stuck on a step?", "The GitHub page covers the supported game, the steps above "
-                + "and common problems.");
-        section(column, "The game won't start?", "Share Logs packs the last runs' logs into a zip to send. "
-                + "No save or game file goes in it.");
-        column.addView(link("Share Logs", v -> LogShareProvider.share(this)));
+    @Override public void play() { startActivity(new Intent(this, GameActivity.class)); }
+    @Override public void importFolder() { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_IMPORT); }
+    @Override public void importZip() { pickZip(); }
+    @Override public void settings() { SettingsMenu.show(this); }
+
+    @Override
+    public void toggleSkip() {
+        settings.setSkipStartMenu(!settings.skipStartMenu());
+        refresh();
+    }
+
+    @Override
+    public void help() {
+        final LinearLayout column = dialogColumn();
+        section(column, "Playing", "Your left thumb moves Mario from wherever it lands. 2 jumps, 1 uses your Pixl and A "
+                + "flips between 2D and 3D. SHAKE, or a shake of the phone, is the Wii Remote's shake. Drag anywhere clear "
+                + "of the buttons to point with Tippi. A controller works too.");
+        section(column, "Making it yours", "In the game, the menu button or Back opens Options. Under Controls you can move "
+                + "and resize every button, pick their look and opacity, and set the stick, the shake and the vibration.");
+        section(column, "Which disc", "Super Paper Mario for the USA, revision 0. In Dolphin, right-click the game and choose "
+                + "Properties, then Info: the game ID is R8PE01 and the revision is 0. The folder you want is the one that Extract "
+                + "Entire Disc makes, with files and sys inside (or a DATA folder that holds them).");
+        section(column, "If the game won't start", "Share the logs: they are the last runs' logs in one zip, with no save or "
+                + "game file in it.");
+        column.addView(link("Share the logs", v -> LogShareProvider.share(this)));
         column.addView(link("Project page on GitHub", v -> openWeb(PROJECT_URL)));
-        final TextView version = text("Super Paper Mario " + versionText(), 13);
-        version.setGravity(Gravity.START);
-        version.setTextColor(Color.rgb(170, 178, 186));
-        version.setPadding(0, dp(16), 0, 0);
-        column.addView(version);
+        showColumn("Help", column);
+    }
+
+    /** Who made this. The game itself no longer opens on a credit, so this is where the app names them. */
+    @Override
+    public void credits() {
+        final LinearLayout column = dialogColumn();
+        section(column, "JosiahG", "New Super Paper Bros., the PC version this one comes from, and the Options menu.");
+        section(column, "Elad", "The Switch and Android ports.");
+        section(column, "patchzyy and contributors", "WiiCompiled, which turns the Wii game into code a phone can run.");
+        section(column, "Luke Street and contributors", "Aurora, which draws it.");
+        section(column, "Dan (dguillot-gh)", "The design of the touch controls and their editor, from Phantom Tracks.");
+        section(column, "Kenney", "The controller button icons.");
+        section(column, "The game", "Super Paper Mario and its characters belong to Nintendo. This is a fan project with no tie "
+                + "to Nintendo, and it plays only from your own disc.");
+        section(column, "Licence", "Free software under the GNU General Public License, version 3, with no warranty. The source, "
+                + "the licence and the full list of components are on the project page.");
+        column.addView(link("Project page on GitHub", v -> openWeb(PROJECT_URL)));
+        showColumn("Credits", column);
+    }
+
+    private LinearLayout dialogColumn() {
+        final LinearLayout column = page.column();
+        column.setPadding(dp(24), dp(16), dp(24), dp(8));
+        return column;
+    }
+
+    private void showColumn(String title, LinearLayout column) {
         final ScrollView scroll = new ScrollView(this);
         scroll.addView(column);
-        new AlertDialog.Builder(this).setTitle("Getting Started").setView(scroll)
-                .setPositiveButton("Done", null).show();
+        new AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("Done", null).show();
     }
 
     private void section(LinearLayout column, String title, String body) {
-        final TextView heading = text(title, 20);
-        heading.setGravity(Gravity.START);
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
-        column.addView(heading);
-        final TextView text = text(body, 15);
-        text.setGravity(Gravity.START);
-        text.setTextColor(Color.rgb(200, 206, 212));
-        text.setPadding(0, dp(6), 0, dp(18));
+        column.addView(page.text(title, 18, Paper.INK, true));
+        final TextView text = page.text(body, 15, Paper.INK, false);
+        text.setPadding(0, dp(4), 0, dp(16));
         column.addView(text);
     }
 
@@ -309,14 +224,14 @@ public final class LauncherActivity extends Activity {
 
     private void runImport(ImportJob job) {
         final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        final TextView label = text("Looking at the game files…", 14);
+        final TextView label = page.text("Looking at the game files…", 15, Paper.INK, false);
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(24), dp(16), dp(24), dp(8));
         box.addView(bar);
         box.addView(label);
         final AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Importing game data").setView(box).setCancelable(false).show();
+                .setTitle("Bringing the game in").setView(box).setCancelable(false).show();
 
         new Thread(() -> {
             String result;
@@ -356,7 +271,7 @@ public final class LauncherActivity extends Activity {
         AppFiles.deleteRecursively(game);
         if (!root.renameTo(game)) throw new IOException("cannot move the imported data into place");
         AppFiles.deleteRecursively(staging);
-        return "Imported " + fileCount + " files. Tap Play to start.";
+        return "Your game is in: " + fileCount + " files, checked. Tap Play to start.";
     }
 
     /** A folder from the document picker: copied into the staging folder, checked, then swapped in. */
@@ -550,32 +465,10 @@ public final class LauncherActivity extends Activity {
 
     // --- views ---------------------------------------------------------------------------------
 
-    private TextView text(String value, int sp) {
-        final TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        view.setTextColor(Color.WHITE);
-        view.setGravity(Gravity.CENTER_HORIZONTAL);
-        return view;
-    }
-
     private TextView link(String label, View.OnClickListener onClick) {
-        final TextView view = text(label, 16);
-        view.setTextColor(Color.rgb(255, 138, 128));
-        view.setTypeface(Typeface.DEFAULT_BOLD);
-        view.setPadding(dp(12), dp(10), dp(12), dp(10));
+        final TextView view = page.text(label, 17, Paper.BLUE, true);
+        view.setPadding(0, dp(8), 0, dp(12));
         view.setOnClickListener(onClick);
-        view.setBackgroundResource(android.R.drawable.list_selector_background);
-        return view;
-    }
-
-    private Button button(String label) {
-        final Button view = new Button(this);
-        view.setText(label);
-        view.setAllCaps(false);
-        final LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(320), LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(8);
-        view.setLayoutParams(params);
         return view;
     }
 

@@ -126,8 +126,11 @@ tools/android/app-deploy.sh
 
 `app-deploy.sh` builds `app-release.apk`, installs it with `adb` (`ADB_SERIAL` picks a device) and
 starts it. `NO_INSTALL=1` copies the APK to `dist/` instead, and `APP_ARCH=armv82-a` uses an
-`--arch armv8.2-a` build. On first start, the app asks for the game: import a disc extracted with
-Dolphin, as the launcher describes.
+`--arch armv8.2-a` build. On first start, the app's page has three steps to bring the game in: a disc
+extracted with Dolphin (USA, revision 0), as a folder or a zip. After that the page is Play, Settings,
+Help and Credits, and **Skip this page** opens the app right into the game. The game starts by itself
+and goes to its title: the desktop and Switch builds' opening card isn't shown on a phone, and
+Credits names everyone instead.
 
 `package.py` also draws the controller prompts (Xbox, PlayStation and Nintendo) from the CC0 art in
 `tools/button-art`, which needs Pillow and ImageMagick. `pipeline.py translate` runs the Switch
@@ -137,7 +140,7 @@ build's five patches (`switch/scripts/patch-*.py`) over the translated code.
 
 - **On the screen.** The stick is wherever the left thumb lands. 2 jumps, 1 uses the Pixl, A flips,
   SHAKE shakes the Wii Remote, and the two swap buttons change character and Pixl. A drag anywhere
-  clear of the buttons aims Tippi; letting go examines.
+  clear of the buttons aims Tippi; letting go examines. **Button look** has Plain and Paper; both follow **Opacity**.
 - **The phone itself.** Shaking it shakes the Wii Remote (Light, Normal or Firm); turning it like a
   steering wheel tilts it.
 - **Options.** The menu button, Back, or holding Minus on a controller. Two layouts, beside the game

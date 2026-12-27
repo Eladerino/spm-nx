@@ -1,10 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:colorAccent">#FFE53935</item>
-        <item name="android:windowBackground">#FF101418</item>
-        <item name="android:statusBarColor">#FF101418</item>
-        <item name="android:navigationBarColor">#FF101418</item>
+    <!-- The start screen: ink on notebook paper (Paper.java has the same colours). -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#FFD63C2E</item>
+        <item name="android:textColorPrimary">#FF3A2822</item>
+        <item name="android:windowBackground">#FFFAF1D6</item>
+        <item name="android:statusBarColor">#FFFAF1D6</item>
+        <item name="android:navigationBarColor">#FFFAF1D6</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:alertDialogTheme">@style/PaperDialog</item>
+    </style>
+
+    <style name="PaperDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#FFD63C2E</item>
+        <item name="android:textColorPrimary">#FF3A2822</item>
+        <item name="android:textColorAlertDialogListItem">#FF3A2822</item>
+        <item name="android:windowBackground">@drawable/paper_dialog</item>
     </style>
 
     <style name="GameTheme" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
