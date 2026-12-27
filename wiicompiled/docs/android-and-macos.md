@@ -136,6 +136,13 @@ Credits names everyone instead.
 `tools/button-art`, which needs Pillow and ImageMagick. `pipeline.py translate` runs the Switch
 build's five patches (`switch/scripts/patch-*.py`) over the translated code.
 
+`pipeline.py all --pgo DIR` builds the app with a trained profile. DIR is the `pgo/` folder the Switch
+capture build fills (`switch/README.md`, "Profile-guided optimization"): `manifest.txt` with the
+`.profraw` files, or the merged `spm.profdata`. The same profile serves both, since the translated game
+is the same source and Clang matches the counts by function, not by CPU; the NDK's Clang must be the
+major version the manifest names. After the build, the fit check fails it if over a quarter of the
+profile no longer matches. Keep the profile off GitHub, as `.gitignore` does.
+
 ### Playing
 
 - **On the screen.** The stick is wherever the left thumb lands. 2 jumps, 1 uses the Pixl, A flips,

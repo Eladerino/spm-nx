@@ -35,6 +35,8 @@ void spm_natnosync_set(bool);
 void spm_gxspin_set(bool);
 void spm_gxsvclate_set(bool);
 void spm_pmsmemo_set(bool);
+void spm_input_record_set(bool);
+void spm_input_replay_set(const char*);
 }
 namespace aurora::gfx {
 void stage_timers_set_enabled(bool on) noexcept;
@@ -60,6 +62,7 @@ bool diag_get(const char* key);
 namespace {
 
 void ApplyGxMode();
+std::string g_replayFile;  // padreplay=<file in Logs>; empty: the last recording
 struct Switch {
     const char* key;
     bool on;  // the default
@@ -94,6 +97,9 @@ constexpr Switch kSwitches[] = {
     {"gxsvclate", true, spm_gxsvclate_set},
     {"vcache", false, [](bool on) { aurora::gx::fifo::vcache_set_enabled(on); }},
     {"cpthread", false, [](bool on) { aurora::gx::fifo::set_decode_thread_requested(on); }},
+    // The input recorder (input_recorder.h), from spm_diag.txt only, as on the Switch.
+    {"padrec", false, spm_input_record_set},
+    {"padreplay", false, [](bool on) { spm_input_replay_set(on ? g_replayFile.c_str() : nullptr); }},
     {"gxworker", false, [](bool) { ApplyGxMode(); }},
     {"gxdefer", false, [](bool) { ApplyGxMode(); }},
     {"gxthread", false, [](bool) { ApplyGxMode(); }},
@@ -162,6 +168,10 @@ void diag_init() {
         const size_t equals = line.find('=', start);
         const size_t value = equals == std::string::npos ? equals : line.find_first_not_of(" \t\r", equals + 1);
         want[size_t(i)] = value == std::string::npos || line[value] != '0';
+        if (value != std::string::npos && std::strcmp(kSwitches[i].key, "padreplay") == 0) {
+            const std::string name = line.substr(value, line.find_last_not_of(" \t\r") + 1 - value);
+            g_replayFile = name == "0" || name == "1" ? "" : name;
+        }
     }
     std::string active;
     for (size_t i = 0; i < kSwitchCount; ++i) {

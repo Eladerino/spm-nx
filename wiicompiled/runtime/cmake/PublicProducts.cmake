@@ -455,3 +455,30 @@ foreach(target IN LISTS MKW_ALL_BUILD_TARGETS)
         target_compile_options(${target} PRIVATE ${MKW_BASELINE_ARCH_FLAG})
     endif()
 endforeach()
+
+# Android with a trained profile (tools/android/pipeline.py --pgo). The profile is the Switch capture
+# build's: Clang keys each function's counts by its name and the shape of its code, not by the CPU, and
+# the translated game is the same source on both. Same targets and options as the Switch's use build
+# (switch/cmake/SpmSwitch.cmake); the pipeline checks where the profile came from and how much of it fits.
+set(MKW_PGO_PROFILE "" CACHE FILEPATH "Android: merged .profdata to build with")
+if(MKW_PLATFORM_ANDROID AND MKW_PGO_PROFILE)
+    if(NOT EXISTS "${MKW_PGO_PROFILE}")
+        message(FATAL_ERROR "MKW_PGO_PROFILE does not exist: ${MKW_PGO_PROFILE}")
+    endif()
+    # The hash rides on every compile line, so a new profile at the same path recompiles what it covers.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MKW_PGO_PROFILE}")
+    file(SHA256 "${MKW_PGO_PROFILE}" MKW_PGO_PROFILE_SHA)
+    string(SUBSTRING "${MKW_PGO_PROFILE_SHA}" 0 16 MKW_PGO_PROFILE_SHA)
+    foreach(target IN ITEMS mkw_base_shared mkw_base_sensitive mkw_retro_sensitive
+            mkw_retro_rewind_functions mkw_runtime_common WiiCompiled RetroRewind
+            aurora_core aurora_gx aurora_pad aurora_si aurora_mtx aurora_vi aurora_main)
+        if(TARGET ${target})
+            target_compile_options(${target} PRIVATE
+                "$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-use=${MKW_PGO_PROFILE}>"
+                "$<$<COMPILE_LANGUAGE:C,CXX>:-DSPM_PGO_PROFILE_SHA=0x${MKW_PGO_PROFILE_SHA}ull>"
+                "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-mllvm -disable-vp=true>"
+                "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-mllvm -static-func-full-module-prefix=false>")
+        endif()
+    endforeach()
+    message(STATUS "Building with the profile ${MKW_PGO_PROFILE} (sha ${MKW_PGO_PROFILE_SHA})")
+endif()
