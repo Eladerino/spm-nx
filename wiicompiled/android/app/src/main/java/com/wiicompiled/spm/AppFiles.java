@@ -144,7 +144,13 @@ final class AppFiles {
                 + "\n[discord]\nenabled = false\n"
                 + "\n[paths]\n"
                 + "dvd_root = '" + game + "'\n";
-        writeText(config, text + keptSections(config));
+        final String kept = keptSections(config);
+        // Touch Tippi defaults on for the app: a phone aims the pointer with a finger, and
+        // the on-screen pad forwards empty-space drags for exactly this. Written only
+        // while no [input] table carries the choice; the overlay row writes it after
+        // that, and keptSections then keeps the player's own value like any other.
+        final String tippi = kept.contains("touch_tippi") ? "" : "\n[input]\ntouch_tippi = true\n";
+        writeText(config, text + kept + tippi);
     }
 
     /** Tables of the old Config.toml the app doesn't write (the game's own: keyboard keybinds...). */

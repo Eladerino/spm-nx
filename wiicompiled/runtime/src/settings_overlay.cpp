@@ -5377,14 +5377,16 @@ std::vector<OptRow> OptionsRows(int tab) {
             g_optResetPrompt = true;
             g_optResetChoice = 1;
         }, resetHelp});
-#if !defined(__SWITCH__)
+#if !defined(__SWITCH__) && !defined(__ANDROID__)
+        // Not on Android either: there is no F10 on a phone, and the app's own menu
+        // covers quitting (below). Android is a fullscreen single-window platform.
         rows.push_back({"Developer tools", "", [](int d) {
             if (d != 0) return;
             SetOptionsOpen(false);
             SetTopBarVisible(true);
         }, "Warps, items and flags, for testing. F10 closes it."});
 #endif
-#if !defined(__SWITCH__)
+#if !defined(__SWITCH__) && !defined(__ANDROID__)
         rows.push_back({"Quit to desktop", "", [](int d) {
             if (d != 0) return;
             g_optQuitPrompt = true;
@@ -5394,7 +5396,7 @@ std::vector<OptRow> OptionsRows(int tab) {
     } else if (tab == 1) {
         static constexpr const char* kModes[] = {"Windowed", "Fullscreen", "Exclusive fullscreen"};
         g_displayMode = static_cast<int>(aurora_get_display_mode());
-#if !defined(__SWITCH__)
+#if !defined(__SWITCH__) && !defined(__ANDROID__)
         rows.push_back({"Window", kModes[std::clamp(g_displayMode, 0, 2)], [](int d) {
             const int mode = d == 0 ? Cycle(g_displayMode, 1, 2) : Cycle(g_displayMode, d, 3);
             aurora_set_display_mode(static_cast<AuroraDisplayMode>(mode));
