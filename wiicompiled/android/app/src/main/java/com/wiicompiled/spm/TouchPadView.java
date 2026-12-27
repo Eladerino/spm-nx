@@ -43,14 +43,14 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
 
     private static final float[] OPACITY = {0.85f, 0.6f, 0.4f, 0.25f};
     /* What each button is called: the Wii Remote's own name, as the game's prompts show it, and what it does. */
-    private static final String[] NAME = {"", "2", "1", "A", "SHAKE", "swap", "swap", "−", "+", ""};
-    private static final String[] DOES = {"", "jump", "Pixl", "flip", "", "hero", "Pixl", "", "", ""};
+    private static final String[] NAME = {"", "2", "1", "A", "SHAKE", "", "", "−", "+", ""};
+    private static final String[] DOES = {"", "jump", "Pixl", "flip", "", "", "", "", "", ""};
     private static final String[] TOOLS = {"Smaller", "Bigger", "Hide / show", "Reset all", "Done"};
     private static final int INK = Color.rgb(70, 70, 74), WHITE = Color.WHITE, PICKED = Color.rgb(255, 224, 92);
     /* The Paper look: discs cut out of cream paper, one colour for each control, brown ink. */
     private static final int PAPER = Color.rgb(255, 248, 224), BROWN = Color.rgb(58, 40, 34), KNOB = Color.rgb(240, 132, 52);
     private static final int[] COLOUR = {0, Color.rgb(226, 72, 56), Color.rgb(56, 128, 214), Color.rgb(64, 164, 84),
-            Color.rgb(246, 184, 38), Color.rgb(150, 96, 196), Color.rgb(150, 96, 196), 0, 0, 0};
+            Color.rgb(246, 184, 38), SwapArt.HERO, SwapArt.PIXL, 0, 0, 0};
 
     private final Listener listener;
     private final PadModel pad = new PadModel(this, this);
@@ -59,6 +59,7 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG),
             text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final DashPathEffect dashes;
+    private final SwapArt art;
     private final RectF box = new RectF();
     private final Path arrow = new Path(), cut = new Path();
     private TouchSettings set = new TouchSettings();
@@ -76,6 +77,7 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         line.setStyle(Paint.Style.STROKE);
         text.setTextAlign(Paint.Align.CENTER);
         text.setTypeface(Typeface.create("sans-serif-rounded", Typeface.BOLD));
+        art = new SwapArt(dp);
         dashes = new DashPathEffect(new float[] {6 * dp, 5 * dp}, 0);
         setHapticFeedbackEnabled(true);
         setFocusable(false);
@@ -282,7 +284,33 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         c.drawText(s, x, at, text);
     }
 
+    private static boolean swaps(int i) { return i == PadModel.HERO || i == PadModel.PIXL; }
+
+    /** Everything drawn on `c` until restoreToCount is faded as one. */
+    private int layer(Canvas c, float x, float y, float w, float h, float a) {
+        final float room = 8 * dp;
+        box.set(x - w * 1.2f - room, y - h * 1.2f - room, x + w * 1.2f + room, y + h * 1.2f + room);
+        return c.saveLayerAlpha(box, Math.round(255 * a));
+    }
+
+    /** A swap button as two small cards, in either look. */
+    private void drawCards(Canvas c, int i, float strength, boolean dashed) {
+        final boolean held = !editing() && pad.held(i), paper = set.get(TouchSettings.LOOK) == 1, pixl = i == PadModel.PIXL;
+        final float r = Math.min(pad.halfW(i), pad.halfH(i));
+        final float x = pad.x(i) + (held && paper ? 2 * dp : 0), y = pad.y(i) + (held && paper ? 2.5f * dp : 0);
+        int layer = layer(c, x, y, r, r, strength);
+        art.cards(c, pixl, x, y, r, paper, held, dashed ? dashes : null);
+        c.restoreToCount(layer);
+        layer = layer(c, x, y, r, r, Math.min(1f, strength + 0.3f));
+        art.onCards(c, pixl, x, y, r, paper);
+        c.restoreToCount(layer);
+    }
+
     private void drawControl(Canvas c, int i, float strength, boolean dashed) {
+        if (swaps(i) && set.get(TouchSettings.SWAP_LOOK) == 1) {
+            drawCards(c, i, strength, dashed);
+            return;
+        }
         if (set.get(TouchSettings.LOOK) == 1) {
             drawPaper(c, i, strength, dashed);
             return;
@@ -313,9 +341,10 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         } else if (i == PadModel.MENU) {
             line.setStrokeWidth(Math.max(2f, h * 0.16f));
             for (int n = -1; n <= 1; ++n) c.drawLine(x - w * 0.42f, y + n * h * 0.34f, x + w * 0.42f, y + n * h * 0.34f, line);
-        } else if (i == PadModel.HERO || i == PadModel.PIXL) {
-            write(c, NAME[i], x, y - h * 0.27f, h * 0.44f, ink, held);
-            write(c, DOES[i], x, y + h * 0.27f, h * 0.44f, ink, held);
+        } else if (swaps(i)) {
+            final int layer = layer(c, x, y, w, h, ink);
+            art.ring(c, i == PadModel.PIXL, x, y, Math.min(w, h), false);
+            c.restoreToCount(layer);
         } else if (DOES[i].isEmpty()) {
             write(c, NAME[i], x, y, h * (NAME[i].length() > 1 ? 0.8f : 1.2f), ink, held);
         } else {
@@ -376,12 +405,6 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         return cut;
     }
 
-    private static int lighter(int colour, float by) {
-        return Color.rgb(Math.round(Color.red(colour) + (255 - Color.red(colour)) * by),
-                Math.round(Color.green(colour) + (255 - Color.green(colour)) * by),
-                Math.round(Color.blue(colour) + (255 - Color.blue(colour)) * by));
-    }
-
     /** One solid piece: its shadow, the cream paper and, inside it, `colour` (0: the paper alone). */
     private void piece(Canvas c, float x, float y, float rx, float ry, int colour, int seed, boolean held, boolean dashed) {
         if (!held) {
@@ -398,13 +421,13 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         line.setPathEffect(null);
         if (colour == 0) return;
         final float rim = Math.min(rx, ry) * 0.13f;
-        final int shown = held ? lighter(colour, 0.35f) : colour;
+        final int shown = held ? SwapArt.lighter(colour, 0.35f) : colour;
         cutOut(x, y, rx - rim, ry - rim, seed + 1);
         fill.setColor(shown);
         c.drawPath(cut, fill);
         c.save();
         c.clipPath(cut);
-        fill.setColor(lighter(shown, 0.22f));  // (the light falls on the top of it)
+        fill.setColor(SwapArt.lighter(shown, 0.22f));  // (the light falls on the top of it)
         c.drawRect(x - rx, y - ry, x + rx, y - ry * 0.14f, fill);
         c.restore();
     }
@@ -428,9 +451,7 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         float x = stick ? pad.stickCentreX() : pad.x(i), y = stick ? pad.stickCentreY() : pad.y(i);
         // The pieces are drawn solid on a layer of their own and the layer is faded as one, so the
         // Opacity setting never shows a shadow or a rim through the paper on top of it.
-        final float room = 8 * dp;
-        box.set(x - w * 1.2f - room, y - h * 1.2f - room, x + w * 1.2f + room, y + h * 1.2f + room);
-        final int layer = c.saveLayerAlpha(box, Math.round(255 * strength));
+        int layer = layer(c, x, y, w, h, strength);
         if (stick) drawPaperStick(c, x, y, w, dashed);
         else {
             // A pressed button goes down onto its shadow.
@@ -455,11 +476,12 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
                 c.drawLine(x - w * 0.4f, y, x + w * 0.4f, y, line);
                 if (i == PadModel.PLUS) c.drawLine(x, y - h * 0.4f, x, y + h * 0.4f, line);
             }
+        } else if (swaps(i)) {
+            layer = layer(c, x, y, w, h, ink);
+            art.ring(c, i == PadModel.PIXL, x, y, Math.min(w, h), true);
+            c.restoreToCount(layer);
         } else if (DOES[i].isEmpty()) {
             letters(c, NAME[i], x, y, h * 0.8f, ink);
-        } else if (i == PadModel.HERO || i == PadModel.PIXL) {
-            letters(c, NAME[i], x, y - h * 0.26f, h * 0.42f, ink);
-            letters(c, DOES[i], x, y + h * 0.26f, h * 0.42f, ink);
         } else {
             letters(c, NAME[i], x, y - h * 0.14f, h * 0.82f, ink);
             letters(c, DOES[i], x, y + h * 0.48f, h * 0.31f, ink);

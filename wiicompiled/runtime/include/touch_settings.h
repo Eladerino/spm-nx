@@ -27,6 +27,7 @@ enum Id : int {
     kTilt,        // tilting the phone steers the arcade games
     kLook,        // the buttons' look: 0 Plain, 1 Paper
     kMenuFull,    // the Options menu: 0 beside the game, 1 full screen
+    kSwapLook,    // the two swap buttons: 0 Icons, 1 Cards
     kCount
 };
 
@@ -52,6 +53,7 @@ inline constexpr std::array<Def, kCount> kDefs{{
     {"tilt", 1, 2},
     {"look", 0, 2},
     {"menu_full", 0, 2},
+    {"swap_look", 0, 2},
 }};
 
 // Any thread; read from Config.toml on the first call.

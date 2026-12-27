@@ -8,14 +8,15 @@ package com.wiicompiled.spm;
 final class TouchSettings {
     static final int CONTROLS = 0, MOVE_WITH = 1, OPACITY = 2, SIZE = 3, SWAP_SIDES = 4, VIBRATE = 5, STICK_SIZE = 6,
             STICK_PUSH = 7, STICK_DEAD = 8, STICK_FOLLOW = 9, STICK_HIDE = 10, SHAKE = 11, TILT = 12, LOOK = 13,
-            MENU_FULL = 14, COUNT = 15;
+            MENU_FULL = 14, SWAP_LOOK = 15, COUNT = 16;
 
     static final String[] KEY = {
         "controls", "move_with", "opacity", "size", "swap_sides", "vibrate", "stick_size", "stick_push", "stick_dead",
         "stick_follow", "stick_hide", "shake", "tilt", "look", "menu_full",
+        "swap_look",
     };
-    static final int[] DEFAULT = {0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 0, 2, 1, 0, 0};
-    static final int[] STEPS = {3, 3, 4, 4, 2, 2, 4, 3, 3, 2, 2, 4, 2, 2, 2};
+    static final int[] DEFAULT = {0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 0, 2, 1, 0, 0, 0};
+    static final int[] STEPS = {3, 3, 4, 4, 2, 2, 4, 3, 3, 2, 2, 4, 2, 2, 2, 2};
 
     /* CONTROLS */
     static final int AUTO = 0, ALWAYS = 1, OFF = 2;

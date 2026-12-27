@@ -5447,6 +5447,7 @@ void AddTouchRows(std::vector<OptRow>& rows, bool touchTippi) {
     if (Get(kMoveWith) == 0)
         ask("Stick area", Request::StickArea, "Set how much of the screen the floating stick listens to. The rest is free for aiming Tippi.");
     choice(kLook, "Button look", {"Plain", "Paper"}, "Plain: grey and see-through. Paper: coloured discs cut out of paper. Both follow Opacity.");
+    choice(kSwapLook, "Swap buttons' look", {"Icons", "Cards"}, "The buttons that change hero and Pixl. Icons: a person or a spark with two arrows round it. Cards: two small cards with a swap badge.");
     choice(kOpacity, "Opacity", {"85%", "60%", "40%", "25%"}, "How solid the buttons are drawn.");
     choice(kSize, "Button size", {"Small", "Normal", "Large", "Largest"}, "All the buttons at once. Move and resize buttons sizes them one by one.");
     toggle(kSwap, "Swap sides", "The stick on the right and the buttons on the left.");
