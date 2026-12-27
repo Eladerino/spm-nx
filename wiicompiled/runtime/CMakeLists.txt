@@ -10,6 +10,11 @@ if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 project(mkw_recompiled)
 
+# SPM: shared aurora/runtime sources include "spm_zfreezelazy.h", which lives in the
+# Switch tree's include dir. The header is platform-guarded (real declarations on
+# Switch, inert inline stubs elsewhere), so every frontend build needs the path.
+include_directories("${CMAKE_CURRENT_LIST_DIR}/../../switch/include")
+
 # The Switch build keeps devkitA64's GCC as CMake's compiler (it links with libnx's specs) and compiles
 # through clang (switch/cmake/SpmSwitch.cmake).
 if((NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang)$" AND NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")

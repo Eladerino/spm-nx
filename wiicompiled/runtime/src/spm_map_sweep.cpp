@@ -11,7 +11,9 @@ extern "C" int g_spmSweepDump;
 #include "mod_runtime.h"
 #include "ppc_runtime.h"
 #include "runtime_log.h"
+#if defined(__SWITCH__)
 #include <switch.h>
+#endif
 
 #include <dolphin/gx/GXAurora.h>
 
@@ -1001,6 +1003,7 @@ static void Gn2IntroWaitFix(uint32_t presentedFrames) {
     }
 }
 
+#if defined(__SWITCH__)
 // ---- [clocks] clock-regime printer -------------------------------------------------
 // One [clocks] line at boot and whenever the read-back regime changes, read from the
 // hardware via libnx clkrst -- the old pcvGetClockRate IPC only exists on firmware
@@ -1152,6 +1155,11 @@ void ClocksStep(uint32_t presentedFrames) {
         s_havePrinted = true;
     }
 }
+
+#else
+// Hosts/Android: no clkrst, no clock floor; the regime printer and floor are Switch-only.
+void ClocksStep(uint32_t) {}
+#endif
 
 void Tick(CpuContext* cpu, uint32_t presentedFrames) {
     TrackPlace(cpu, presentedFrames);
