@@ -1161,12 +1161,15 @@ void ClocksStep(uint32_t presentedFrames) {
 void ClocksStep(uint32_t) {}
 #endif
 
+void BootSkipStep(CpuContext* cpu, uint32_t presentedFrames);
+
 void Tick(CpuContext* cpu, uint32_t presentedFrames) {
     TrackPlace(cpu, presentedFrames);
     ClocksStep(presentedFrames);
     FrancisRevealFix(presentedFrames);
     Gn2IntroWaitFix(presentedFrames);
     RttLogStep(cpu, presentedFrames);
+    BootSkipStep(cpu, presentedFrames);
     Assert57SelfTest(cpu);
     CheatSelfTest(cpu);
     SaveAndCheatsStep(cpu);
@@ -1308,6 +1311,32 @@ void ReturnToTitle() {
         call.gpr[5] = 0;
         InvokeIndirectCpu(0x8017B3C8, &call);
     });
+}
+
+// ---- Boot skip -----------------------------------------------------------------------
+// At boot the game runs its logo sequence (Seq 0: the Wii Remote strap scene, the
+// sideways screen, the logos) and ends it by sending itself through SEQ_MAPCHANGE
+// to the title destination, the static "title" literal at kTitleMapName: the rttlog
+// probe captured the game's own boot transit passing exactly that pointer, and
+// ReturnToTitle above arrives by the same route. Fire that same call as soon as
+// the logo sequence is up, and the boot lands on the title in about a second: no
+// strap scene, no logos, nothing drawn over the game's own screens. The state
+// that convicted the November direct SEQ_TITLE jump (carried MarioWork flags from
+// live gameplay, left sitting in the file select's wait state) cannot exist here,
+// because nothing has played yet. One shot per process; if the sequence has
+// already moved on, the moment is gone and the boot runs its ordinary course.
+bool g_bootSkipFired = false;
+void BootSkipStep(CpuContext* cpu, uint32_t presentedFrames) {
+    if (!cpu || g_bootSkipFired || presentedFrames < 4) return;
+    uint32_t now = 0, after = 0;
+    if (!Memory::TryRead32(kNowSeq, now) || !Memory::TryRead32(kNextSeq, after) || now != 0 || after != 0) return;
+    g_bootSkipFired = true;
+    CpuContext call = *cpu;
+    call.gpr[3] = 3;  // seqSetSeq(SEQ_MAPCHANGE, "title", nullptr)
+    call.gpr[4] = kTitleMapName;
+    call.gpr[5] = 0;
+    InvokeIndirectCpu(0x8017B3C8, &call);
+    RT_LOGF(RT_TAG_RUNTIME, "[bootskip] logo sequence bypassed at frame %u\n", presentedFrames);
 }
 void SetGamePaused(bool paused) {
     static int s_savedLevel = -1;  // the level before the menu froze the game; -1 = not frozen

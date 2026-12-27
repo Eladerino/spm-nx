@@ -526,21 +526,6 @@ constexpr std::array<std::string_view, 3> kDisplayModeConfigNames = {
 };
 
 uint64_t g_presentedFrame = 0;
-std::atomic_bool g_strapInputAccepted = false;
-std::atomic_uint64_t g_startupDismissFrame = UINT64_MAX;
-constexpr uint64_t kStrapTransitionCoverFrames = 60;
-// The title card holds for a static few seconds before the press prompt can show, so
-// the arrival reads as a deliberate loading beat instead of
-// landing whenever the boot sequence happens to finish. A floor only: on a slow boot the
-// shader and sequence terms keep the cover up longer anyway, and an early press is still
-// accepted underneath, so the hold never makes the player wait past it.
-// The phone's cover has no card to read and starts by itself, so it holds for nothing.
-constexpr uint64_t kTitleCardMinHoldFrames = SPM_TOUCH_UI ? 0 : 180;
-std::atomic_bool g_bootShadersReady = false;
-bool g_bootShaderNotice = false;
-Clock::time_point g_bootShaderWaitStart{};
-constexpr uint32_t kBootShaderNoticeThreshold = 100;
-constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
 
 // Render heights: 1x is 480 lines in every aspect (DisplaySettings), the width follows the aspect.
 constexpr std::array<ResolutionItem, 12> kResolutions = {{
@@ -2096,386 +2081,6 @@ void DrawShaderCompilationStatus() {
     ImGui::PopStyleVar();
 }
 
-void DrawStartupScreen() {
-    if (!StartupScreenVisible()) {
-        return;
-    }
-
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->Pos, ImGuiCond_Always);
-    ImGui::SetNextWindowSize(viewport->Size, ImGuiCond_Always);
-    ImGui::SetNextWindowBgAlpha(1.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0, 0, 0, 255));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration |
-                                        ImGuiWindowFlags_NoFocusOnAppearing |
-                                        ImGuiWindowFlags_NoInputs |
-                                        ImGuiWindowFlags_NoMove |
-                                        ImGuiWindowFlags_NoNav |
-                                        ImGuiWindowFlags_NoSavedSettings |
-                                        ImGuiWindowFlags_NoBringToFrontOnFocus;
-    if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
-        // The credits, in the game's own fonts when the game folder is readable (it always is once
-        // the game can start), else in the overlay's font.
-#if SPM_TOUCH_UI
-        constexpr const char* kTitle = "Loading...";  // (no intro card: the setup screen has the credits)
-#else
-        constexpr const char* kTitle = "Made by JosiahG";
-        constexpr const char* kCredit =
-            "A Super Paper Mario PC recomp. Built on WiiCompiled's code.";
-        // At the bottom of the screen.
-        constexpr const char* kReport = "";
-#endif
-        // Super Paper Mario's own font, read from the game folder (font/papermarioset_US.bfn).
-        static const std::shared_ptr<GameLayout::Font> pmFont = GameLayout::LoadFont("papermarioset_US.bfn");
-        float startY = 0.0f;
-        float titleHeight = ImGui::GetTextLineHeight();
-        const bool gameFonts = GameLayout::FontReady(pmFont.get());
-        char shaderLine[96] = {};
-        if (g_bootShaderNotice && !g_bootShadersReady.load(std::memory_order_relaxed)) {
-            std::snprintf(shaderLine, sizeof(shaderLine), "Compiling shaders... %u to go",
-                          aurora_get_queued_pipeline_count());
-        }
-        if (gameFonts) {
-            // A chapter-card style cover: storybook sky, paper hills, the heroes around a tilted
-            // paper card, Tippi fluttering past. Sprites come from Play/startup/*.png.
-            // On a phone only the sky and the hills, over the boot screens the game can't skip.
-#if !SPM_TOUCH_UI
-            struct Sprite { ImTextureID id{}; float w = 0, h = 0; };
-            static std::unordered_map<std::string, Sprite> sprites;
-            auto Spr = [&](const char* name) -> const Sprite& {
-                auto it = sprites.find(name);
-                if (it != sprites.end()) return it->second;
-                Sprite sp;
-                uint32_t w = 0, h = 0;
-                const std::string file = name[0] == '@' ? std::string(name + 1) : std::string("startup/") + name + ".png";  // '@' = a path
-                if (uint8_t* rgba = aurora_load_png_rgba(file.c_str(), &w, &h)) {
-                    sp.id = aurora_imgui_add_texture(w, h, rgba);
-                    sp.w = float(w);
-                    sp.h = float(h);
-                    std::free(rgba);
-                }
-                return sprites.emplace(name, sp).first->second;
-            };
-#endif
-            ImDrawList* list = ImGui::GetWindowDrawList();
-            const GameLayout::View view = GameLayout::GameView();
-            const float t = static_cast<float>(ImGui::GetTime());
-            const ImVec2 o = viewport->Pos, sz = viewport->Size;
-            const float k = view.scale;
-            auto S = [&](float x, float y) { return ImVec2(view.centerX + x * k, view.centerY - y * k); };
-#if !SPM_TOUCH_UI
-            // Sprite of height `hgt` layout units centred at (x, y), tilted by `ang`, optionally mirrored.
-            auto Draw = [&](const char* name, float x, float y, float hgt, float ang, bool flip, uint32_t col = IM_COL32_WHITE) {
-                const Sprite& sp = Spr(name);
-                if (!sp.id || sp.h <= 0) return;
-                const float hw = hgt * sp.w / sp.h * 0.5f, hh = hgt * 0.5f;
-                const float c = std::cos(ang), sn = std::sin(ang);
-                auto P = [&](float dx, float dy) { return S(x + dx * c - dy * sn, y + dx * sn + dy * c); };
-                const float u0 = flip ? 1.f : 0.f, u1 = flip ? 0.f : 1.f;
-                list->AddImageQuad(sp.id, P(-hw, hh), P(hw, hh), P(hw, -hh), P(-hw, -hh), ImVec2(u0, 0), ImVec2(u1, 0),
-                                   ImVec2(u1, 1), ImVec2(u0, 1), col);
-            };
-            auto Shadow = [&](float x, float y, float w) {
-                const ImVec2 c = S(x, y);
-                ImVec2 pts[24];
-                for (int j = 0; j < 24; ++j)
-                    pts[j] = ImVec2(c.x + std::cos(j * 0.2618f) * w * k, c.y + std::sin(j * 0.2618f) * w * 0.18f * k);
-                list->AddConvexPolyFilled(pts, 24, IM_COL32(20, 50, 20, 90));
-            };
-#endif
-            // Sky, halftone dots, drifting paper clouds.
-            list->AddRectFilledMultiColor(o, ImVec2(o.x + sz.x, o.y + sz.y), IM_COL32(64, 150, 230, 255),
-                                          IM_COL32(64, 150, 230, 255), IM_COL32(170, 222, 255, 255),
-                                          IM_COL32(170, 222, 255, 255));
-            const float dot = std::max(6.0f, 14.0f * k);
-            for (float y = o.y + sz.y * 0.3f; y < o.y + sz.y; y += dot * 1.6f)
-                for (float x = o.x + std::fmod(y, dot * 1.6f); x < o.x + sz.x; x += dot * 1.6f)
-                    list->AddCircleFilled(ImVec2(x, y), dot * 0.2f * (y - o.y) / sz.y, IM_COL32(255, 255, 255, 55), 8);
-            for (int i = 0; i < 5; ++i) {
-                const float span = sz.x + 400.0f * k;
-                const float cx = o.x + std::fmod(i * span / 5.0f + t * (12.0f + i * 4.0f) * k, span) - 200.0f * k;
-                const float cy = o.y + sz.y * (0.08f + 0.06f * (i % 3));
-                const float r = (26.0f + 7.0f * (i % 2)) * k;
-                for (int j = 0; j < 3; ++j)
-                    list->AddCircleFilled(ImVec2(cx + (j - 1) * r * 1.1f + 3 * k, cy + (j == 1 ? -r * 0.35f : 0.f) + 3 * k), r, IM_COL32(40, 80, 140, 60), 24);
-                for (int j = 0; j < 3; ++j)
-                    list->AddCircleFilled(ImVec2(cx + (j - 1) * r * 1.1f, cy + (j == 1 ? -r * 0.35f : 0.f)), r, IM_COL32(255, 255, 255, 240), 24);
-            }
-            for (int i = 0; i < 9; ++i) {
-                const float r = (110.0f + 40.0f * (i % 3)) * k;
-                const ImVec2 c(o.x + sz.x * i / 8.0f, o.y + sz.y + r * 0.35f);
-                list->AddCircleFilled(c, r + 4 * k, IM_COL32(20, 40, 20, 255), 48);
-                list->AddCircleFilled(c, r, (i % 2) ? IM_COL32(86, 178, 74, 255) : IM_COL32(64, 150, 64, 255), 48);
-            }
-#if SPM_TOUCH_UI
-            {
-                // White with an ink edge, between the clouds and the hills.
-                const auto say = GameLayout::Utf16(kTitle);
-                for (int j = 0; j < 12; ++j) {
-                    const float a = j * 0.5236f;
-                    GameLayout::DrawText(list, view, *pmFont, say, std::cos(a) * 2.5f, std::sin(a) * 2.5f, 34.0f,
-                                         0x18120CFFu, 0x18120CFFu, 1.0f, 1, 1);
-                }
-                GameLayout::DrawText(list, view, *pmFont, say, 0.0f, 0.0f, 34.0f, 0xFFFFFFFFu, 0xFFFFFFFFu, 1.0f, 1, 1);
-                if (shaderLine[0] != '\0') {
-                    const float bw = 180.0f, by = -44.0f;
-                    list->AddRectFilled(S(-bw, by + 10), S(bw, by - 10), IM_COL32(24, 18, 12, 255), 5.0f * k);
-                    list->AddRectFilled(S(-bw + 4, by + 6), S(bw - 4, by - 6), IM_COL32(250, 240, 210, 255), 3.0f * k);
-                    const float sx = -bw + 4 + std::fmod(t * 0.6f, 1.0f) * (2 * bw - 58);
-                    list->AddRectFilled(S(sx, by + 6), S(sx + 50, by - 6), IM_COL32(255, 196, 40, 255), 3.0f * k);
-                    GameLayout::DrawText(list, view, *pmFont, GameLayout::Utf16(shaderLine), 0.0f, by - 26.0f, 15.0f,
-                                         0x3A2A18FFu, 0x3A2A18FFu, 1.0f, 1, 1);
-                }
-            }
-#else
-            // The card.
-            const float bob = std::sin(t * 1.6f) * 3.0f;
-            const float ang = -0.025f + std::sin(t * 0.9f) * 0.006f;
-            auto R = [&](float x, float y, float dx, float dy) {
-                const float c = std::cos(ang), sn = std::sin(ang);
-                return S(dx + x * c - y * sn, dy + bob + x * sn + y * c);
-            };
-            const float hw = 270.0f, hh = 140.0f, cardY = 20.0f;
-            auto Q = [&](float dx, float dy, uint32_t col) {
-                list->AddQuadFilled(R(-hw, cardY + hh, dx, dy), R(hw, cardY + hh, dx, dy), R(hw, cardY - hh, dx, dy), R(-hw, cardY - hh, dx, dy), col);
-            };
-            Q(12, -12, IM_COL32(0, 0, 0, 80));
-            Q(0, 0, IM_COL32(255, 252, 240, 255));
-            // Ruled lines, like a page from the Light Prognosticus.
-            for (int i = 0; i < 6; ++i) {
-                const float ly = cardY + hh - 50.0f - i * 40.0f;
-                list->AddLine(R(-hw + 20, ly, 0, 0), R(hw - 20, ly, 0, 0), IM_COL32(170, 200, 230, 110), 2.0f * k);
-            }
-            list->AddQuad(R(-hw, cardY + hh, 0, 0), R(hw, cardY + hh, 0, 0), R(hw, cardY - hh, 0, 0), R(-hw, cardY - hh, 0, 0), IM_COL32(24, 18, 12, 255), 6.0f * k);
-            list->AddTriangleFilled(R(hw - 40, cardY - hh, 0, 0), R(hw, cardY - hh + 40, 0, 0), R(hw - 40, cardY - hh + 40, 0, 0), IM_COL32(214, 206, 186, 255));
-            list->AddTriangle(R(hw - 40, cardY - hh, 0, 0), R(hw, cardY - hh + 40, 0, 0), R(hw - 40, cardY - hh + 40, 0, 0), IM_COL32(24, 18, 12, 255), 3.0f * k);
-            // Text, shrunk to fit inside the card.
-            const float maxW = 2 * hw - 70.0f;
-            auto Fit = [&](const std::u16string& u, float size) {
-                const float w = GameLayout::MeasureText(*pmFont, u, size);
-                return w > maxW ? size * maxW / w : size;
-            };
-            auto Outlined = [&](const char* text, float y, float size, uint32_t top, uint32_t bottom, float ink) {
-                const auto u = GameLayout::Utf16(text);
-                const float fs = Fit(u, size);
-                for (int j = 0; j < 12; ++j) {
-                    const float a = j * 0.5236f;
-                    GameLayout::DrawText(list, view, *pmFont, u, std::cos(a) * ink, y + bob + std::sin(a) * ink, fs,
-                                         0x18120CFFu, 0x18120CFFu, 1.0f, 1, 1);
-                }
-                GameLayout::DrawText(list, view, *pmFont, u, 0.0f, y + bob, fs, top, bottom, 1.0f, 1, 1);
-            };
-            Outlined("NEW SUPER PAPER BROS.", cardY + 88.0f, 40.0f, 0xFFF26BFFu, 0xFF9A1EFFu, 3.0f);
-            Outlined("Made by JosiahG", cardY + 32.0f, 48.0f, 0xFF5A4AFFu, 0xC81E1EFFu, 3.0f);
-            {
-                const auto u = GameLayout::Utf16(kCredit);
-                GameLayout::DrawText(list, view, *pmFont, u, 0.0f, cardY - 22.0f + bob, Fit(u, 17.0f), 0x3A2A18FFu,
-                                     0x3A2A18FFu, 1.0f, 1, 1);
-#if SPM_PORT_UI
-                // The port's own credit, under the original and in its ink.
-                const auto portCredit = GameLayout::Utf16(kPortCredit);
-                GameLayout::DrawText(list, view, *pmFont, portCredit, 0.0f, cardY - 44.0f + bob,
-                                     Fit(portCredit, 13.0f), 0x3A2A18FFu, 0x3A2A18FFu, 1.0f, 1, 1);
-#endif
-                // How to reach the settings, along the card's bottom edge.
-#if defined(__SWITCH__)
-                // No function keys on Switch: Options is the - hold the gamepad shim
-                // turns into F10, and F11's fullscreen toggle has no Switch meaning, so it is
-                // omitted rather than shown wrong.
-                const auto hint = GameLayout::Utf16("Hold - = Options");
-#else
-                const auto hint = GameLayout::Utf16("HOME or F10 = Options   F11 = fullscreen / window");
-#endif
-                GameLayout::DrawText(list, view, *pmFont, hint, 0.0f, cardY - hh + 16.0f + bob, Fit(hint, 12.0f),
-                                     0x6A5A48FFu, 0x6A5A48FFu, 1.0f, 1, 1);
-            }
-            if (shaderLine[0] != '\0') {
-                const float bw = 180.0f, by = cardY - 70.0f;
-                list->AddRectFilled(R(-bw, by + 10, 0, 0), R(bw, by - 10, 0, 0), IM_COL32(24, 18, 12, 255), 5.0f * k);
-                list->AddRectFilled(R(-bw + 4, by + 6, 0, 0), R(bw - 4, by - 6, 0, 0), IM_COL32(250, 240, 210, 255), 3.0f * k);
-                const float p = std::fmod(t * 0.6f, 1.0f);
-                const float sx = -bw + 4 + p * (2 * bw - 58);
-                list->AddRectFilled(R(sx, by + 6, 0, 0), R(sx + 50, by - 6, 0, 0), IM_COL32(255, 196, 40, 255), 3.0f * k);
-                const auto u = GameLayout::Utf16(shaderLine);
-                GameLayout::DrawText(list, view, *pmFont, u, 0.0f, by - 26.0f + bob, Fit(u, 15.0f), 0x3A2A18FFu, 0x3A2A18FFu,
-                                     1.0f, 1, 1);
-            } else {
-                const float pop = 1.0f + 0.06f * std::sin(t * 5.0f), py = cardY - 80.0f + bob;
-                // The start button of what the player is holding: the controller's own jump button (its icon), else
-                // the keyboard's jump key. Both are 2 on the Wii Remote, which the cover waits for (frame_input.cpp).
-#if defined(__SWITCH__)
-                // The cover waits for the Wii Remote's A or 2 (frame_input.cpp), which a pad
-                // sends through its Flip and Jump bindings. With the defaults that includes the
-                // printed A (SDL's east token, the per-button set's b.png), which is kept as the
-                // first choice so the shipped prompt never changes; after a remap that drops it,
-                // the prompt names the first Jump or Flip input that has art, else the first one
-                // in text, so it never asks for a button that no longer starts the game. Until
-                // the pad's style is known, or if the file is not on the card, the button is
-                // named in text instead, so the line never lays out a blank gap where the icon
-                // would sit.
-                // Before a pad has reported its style, assume the Switch's own buttons (the
-                // only style a Switch pad reports), so the icon is there from the first frame
-                // instead of the line starting as text and swapping to the icon later.
-                const int reportedStyle = aurora_button_icon_style();
-                const int padStyle = reportedStyle >= 0 ? reportedStyle : 2;
-                static const char* const kStyleDirs[3] = {"xbox", "playstation", "nintendo"};
-                std::string startToken;
-                if (padStyle >= 0 && padStyle < 3) {
-                    const controls_model::Bindings startBinds = BindingsFor(padStyle);
-                    std::vector<std::string> starts = startBinds[controls_model::kJump];
-                    for (const std::string& n : startBinds[controls_model::kFlip])
-                        if (!controls_model::Has(starts, n)) starts.push_back(n);
-                    if (controls_model::Has(starts, "b")) {
-                        startToken = "b";
-                    } else {
-                        for (const std::string& n : starts)
-                            if (!controls_model::ButtonIconFile(n).empty()) {
-                                startToken = n;
-                                break;
-                            }
-                        if (startToken.empty() && !starts.empty()) startToken = starts.front();
-                    }
-                }
-                const std::string startFile = controls_model::ButtonIconFile(startToken);
-                const auto aIconPath = padStyle >= 0 && padStyle < 3 && !startFile.empty()
-                    ? RuntimeConfigFile::ApplicationDataDirectory() / "button_icons" /
-                          kStyleDirs[padStyle] / "ui" / "buttons" / (startFile + ".png")
-                    : std::filesystem::path();
-                static std::filesystem::path aIconCheckedPath;
-                static bool aIconPresent = false;
-                if (aIconCheckedPath != aIconPath) {
-                    aIconPresent = !aIconPath.empty() && std::filesystem::exists(aIconPath);
-                    aIconCheckedPath = aIconPath;
-                }
-                const std::string icon = aIconPresent && !aIconPath.empty()
-                    ? "@" + RuntimeConfigFile::PathToUtf8(aIconPath)
-                    : std::string();
-                const std::string startLabel = startToken.empty() ? std::string("A") : GamepadBindingLabel(startToken, padStyle);
-                const auto press = GameLayout::Utf16(icon.empty() ? "Press " + startLabel + " to start!" : "Press");
-#else
-                const int padStyle = aurora_button_icon_style();
-                static const char* const kStyleDirs[3] = {"xbox", "playstation", "nintendo"};
-                const std::string icon = padStyle >= 0 && padStyle < 3
-                    ? "@" + RuntimeConfigFile::PathToUtf8(RuntimeConfigFile::ApplicationDataDirectory() / "button_icons" /
-                                                          kStyleDirs[padStyle] / "ui" / "jump.png")
-                    : std::string();
-                const auto press = GameLayout::Utf16(icon.empty() ? "Press " + Keybinds::KeyLabel(Keybinds::kJump) + " to start!" : "Press");
-#endif
-                const auto rest = GameLayout::Utf16("to start!");
-                const float fs = Fit(icon.empty() ? press : GameLayout::Utf16("Press A or 2 to start!"), 26.0f) * pop;
-                const float iconSize = 34.0f * pop, gap = 8.0f;
-                const float wPress = GameLayout::MeasureText(*pmFont, press, fs);
-                const float wRest = icon.empty() ? 0.0f : GameLayout::MeasureText(*pmFont, rest, fs);
-                float x = -(wPress + (icon.empty() ? 0.0f : gap + iconSize + gap + wRest)) * 0.5f;
-                const auto outlined = [&](const std::u16string& u, float at) {  // white outline, blue fill, like the title
-                    for (int j = 0; j < 12; ++j) {
-                        const float a = j * 0.5236f;
-                        GameLayout::DrawText(list, view, *pmFont, u, at + std::cos(a) * 2.5f, py + std::sin(a) * 2.5f, fs,
-                                             0xFFFFFFFFu, 0xFFFFFFFFu, 1.0f, 0, 1);
-                    }
-                    GameLayout::DrawText(list, view, *pmFont, u, at, py, fs, 0x3D8BFFFFu, 0x1A3FA0FFu, 1.0f, 0, 1);
-                };
-                if (g_strapInputAccepted.load(std::memory_order_relaxed)) {
-                    // Start was pressed; the game is finishing its boot underneath. Say so,
-                    // rather than keep asking for a press that has already been taken.
-                    const auto starting = GameLayout::Utf16("Starting...");
-                    outlined(starting, -GameLayout::MeasureText(*pmFont, starting, fs) * 0.5f);
-                } else {
-                    outlined(press, x);
-                    if (!icon.empty()) {
-                        x += wPress + gap;
-                        // The icon is a white disc with the letter knocked out, drawn for a dark
-                        // background: on the cream card it blends in, so an ink disc sits behind
-                        // it, a touch wider, the same treatment as the Controls panel's icons.
-                        list->AddCircleFilled(S(x + iconSize * 0.5f, py), iconSize * 0.54f * k, IM_COL32(24, 18, 12, 255));
-                        Draw(icon.c_str(), x + iconSize * 0.5f, py, iconSize, 0.0f, false);
-                        outlined(rest, x + iconSize + gap);
-                    }
-                }
-            }
-            // The heroes flank the card; Peach waves from the hills.
-            Shadow(-345.0f, -118.0f, 62.0f);
-            Draw("mario", -345.0f, -32.0f + std::abs(std::sin(t * 2.2f)) * 10.0f, 170.0f, -0.06f + std::sin(t * 2.2f) * 0.03f, false);
-            Shadow(345.0f, -118.0f, 58.0f);
-            Draw("luigi", 345.0f, -36.0f + std::abs(std::sin(t * 2.2f + 1.3f)) * 12.0f, 160.0f, 0.06f + std::sin(t * 2.2f + 1.3f) * 0.03f, false);
-            Draw("peach", -150.0f, -175.0f + std::sin(t * 1.4f) * 4.0f, 110.0f, std::sin(t * 1.4f) * 0.04f, false);
-            // Bowser stomps in from the bottom right, in front of the card.
-            Shadow(200.0f, -232.0f, 70.0f);
-            Draw("bowser", 200.0f, -160.0f + std::abs(std::sin(t * 1.3f)) * 6.0f, 150.0f, -0.04f + std::sin(t * 1.3f) * 0.03f, false);
-            Draw("pixl", 40.0f, -185.0f + std::sin(t * 2.6f) * 8.0f, 60.0f, std::sin(t * 1.9f) * 0.15f, false);
-            // Tippi loops around the card, trailing sparkles.
-            const float tx = std::sin(t * 0.7f) * 330.0f, ty = 200.0f + std::sin(t * 1.4f) * 30.0f;
-            for (int j = 1; j <= 5; ++j) {
-                const float tt = t - j * 0.12f;
-                Draw("sparkle", std::sin(tt * 0.7f) * 330.0f, 200.0f + std::sin(tt * 1.4f) * 30.0f, 34.0f - j * 4.0f, tt * 2.0f, false,
-                     IM_COL32(255, 255, 255, 220 - j * 35));
-            }
-            Draw("tippi", tx, ty + std::sin(t * 9.0f) * 3.0f, 64.0f, std::cos(t * 0.7f) * 0.25f, std::cos(t * 0.7f) < 0.0f);
-            // Twinkles scattered over the sky.
-            const float tw[6][2] = {{-330, 165}, {-210, 230}, {250, 235}, {360, 150}, {-60, 245}, {110, 175}};
-            for (int j = 0; j < 6; ++j) {
-                const float s2 = 0.5f + 0.5f * std::sin(t * 2.4f + j * 1.7f);
-                Draw("sparkle", tw[j][0], tw[j][1], 26.0f * s2 + 6.0f, t + j, false, IM_COL32(255, 255, 255, int(120 + 135 * s2)));
-            }
-#endif
-            startY = view.centerY + 200.0f * k;
-            titleHeight = 0.0f;
-        } else {
-            ImGui::SetWindowFontScale(1.25f);
-            const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
-            startY = std::max(0.0f, viewport->Size.y * 0.3f);
-            ImGui::SetCursorPos(ImVec2(std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f), startY));
-            ImT::TextUnformatted(kTitle);
-            ImGui::SetWindowFontScale(1.0f);
-#if SPM_TOUCH_UI
-            startY = ImGui::GetCursorPosY();
-#else
-            const float wrapWidth = std::min(viewport->Size.x - 48.0f, 640.0f);
-            ImGui::SetCursorPos(ImVec2((viewport->Size.x - wrapWidth) * 0.5f, startY + titleSize.y * 2.0f));
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrapWidth);
-            ImT::TextUnformatted(kCredit);
-            ImGui::PopTextWrapPos();
-#if SPM_PORT_UI
-            ImGui::SetCursorPosX((viewport->Size.x - wrapWidth) * 0.5f);
-            ImGui::TextUnformatted(kPortCredit);
-#endif
-            startY = ImGui::GetCursorPosY();
-            const ImVec2 reportSize = ImGui::CalcTextSize(kReport);
-            ImGui::SetCursorPos(ImVec2(std::max(0.0f, (viewport->Size.x - reportSize.x) * 0.5f),
-                                       viewport->Size.y - reportSize.y - 24.0f));
-            ImT::TextUnformatted(kReport);
-#endif
-            titleHeight = 0.0f;
-        }
-        const ImVec2 titleSize{0.0f, titleHeight};
-        if (!gameFonts && shaderLine[0] != '\0') {
-            ImGui::SetWindowFontScale(0.9f);
-            const float lineX = std::max(0.0f, (viewport->Size.x - ImGui::CalcTextSize(shaderLine).x) * 0.5f);
-            ImGui::SetCursorPos(ImVec2(lineX, startY + titleSize.y * 1.8f));
-            ImT::TextUnformatted(shaderLine);
-        }
-    }
-    ImGui::End();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
-}
-
-void UpdateBootShaderState() {
-    if (g_bootShadersReady.load(std::memory_order_relaxed)) {
-        return;
-    }
-    const auto now = Clock::now();
-    if (g_bootShaderWaitStart == Clock::time_point{}) {
-        g_bootShaderWaitStart = now;
-    }
-    const uint32_t queued = aurora_get_queued_pipeline_count();
-    g_bootShaderNotice |= queued > kBootShaderNoticeThreshold;
-    if (queued == 0 || now - g_bootShaderWaitStart > kBootShaderWaitLimit) {
-        g_bootShadersReady.store(true, std::memory_order_release);
-    }
-}
-
 void DrawExitPrompt() {
     constexpr const char* kTitle = "Exit";
     if (g_exitPromptOpen && !ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
@@ -3647,11 +3252,6 @@ void InitializeRuntimeSettings() noexcept {
     aurora_set_crt_vignette(g_crtVignette);
 #endif
     aurora_set_skip_unready_pipelines(g_skipUnreadyPipelines);
-    g_strapInputAccepted.store(false, std::memory_order_relaxed);
-    g_startupDismissFrame.store(UINT64_MAX, std::memory_order_relaxed);
-    g_bootShadersReady.store(false, std::memory_order_relaxed);
-    g_bootShaderNotice = false;
-    g_bootShaderWaitStart = {};
     PADBlockInput(false);
     InputBindings::SetInputBlocked(false);
 }
@@ -4846,7 +4446,7 @@ void SetFrameInterpolationMode(int mode) {
 
 void UpdateGameSpeed() {
     uint32_t speed = 1;
-    if (!g_optOpen && !g_radialOpen && !StartupScreenVisible() && g_fasterMenus) {
+    if (!g_optOpen && !g_radialOpen && g_fasterMenus) {
         const int seq = SpmMapSweep::Seq();
         if (seq == 3 || seq == 5 || SpmMapSweep::PauseMenuOpen()) speed = 2;  // map changes, file load, pause menu
     }
@@ -4927,7 +4527,7 @@ void SetOptionsOpen(bool open) {
 }
 
 void RequestOptionsToggle() {
-    if (StartupScreenVisible() || g_radialOpen || g_radialPending ||
+    if (g_radialOpen || g_radialPending ||
         Clock::now() - g_optLastToggle < std::chrono::milliseconds(250))
         return;
     g_optToggleRequest = true;
@@ -6413,7 +6013,7 @@ void DrawPaperNotice(const GameLayout::Font& font, const std::vector<std::string
 
 // On the title screen, while a newer release is out: where to install it.
 void DrawUpdateNotice() {
-    if (g_optOpen || StartupScreenVisible() || Updater::GetState() != Updater::State::Available || SpmMapSweep::Seq() != 1) return;
+    if (g_optOpen || Updater::GetState() != Updater::State::Available || SpmMapSweep::Seq() != 1) return;
     static const std::shared_ptr<GameLayout::Font> font = GameLayout::LoadFont("papermarioset_US.bfn");
     if (!GameLayout::FontReady(font.get())) return;
     DrawPaperNotice(*font, {"Update " + Updater::Latest() + " is out!  Hold Minus > Options > Game"}, -200.0f, 0.0f);
@@ -6490,7 +6090,6 @@ void DrawPrepareCard(const SpmPrepareGraphics::Status& pg, bool finished, double
 // after; and, once, on the title screen of an install that never ran it, where to find it.
 // The banners share the update notice's paper style.
 void DrawPrepareGraphicsNotice() {
-    if (StartupScreenVisible()) return;
     const SpmPrepareGraphics::Status pg = SpmPrepareGraphics::GetStatus();
 
     // F8: the sweep's last room must not be the picture the player comes back to. Run 1 left
@@ -6782,7 +6381,7 @@ std::vector<TouchSample> g_touchQueue;             // the app's UI thread fills 
 std::atomic<int> g_touchFingers{0};                // fingers on the glass while a menu has them
 std::atomic<float> g_touchInsetL{0.0f}, g_touchInsetR{0.0f};
 std::atomic<int> g_touchSwap{0};                   // 1 character, 2 Pixl: asked for by the on-screen buttons
-std::atomic<uint32_t> g_overlayState{4};           // OverlayBits(), for the app; the cover is up at first
+std::atomic<uint32_t> g_overlayState{0};           // OverlayBits(), for the app
 options_touch::Gestures g_optTouch;
 
 double TouchNow() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
@@ -6928,8 +6527,7 @@ void ProcessTouches() {
         std::lock_guard<std::mutex> lock(g_touchMutex);
         samples.swap(g_touchQueue);
     }
-    if (const int swap = g_touchSwap.exchange(0); swap != 0 && !g_optOpen && !g_radialOpen && !g_radialPending &&
-                                                  !StartupScreenVisible() && !g_rebind.active) {
+    if (const int swap = g_touchSwap.exchange(0); swap != 0 && !g_optOpen && !g_radialOpen && !g_radialPending && !g_rebind.active) {
         if (g_stickClickRadial) BeginRadial(swap == 2, 0);
         else if (swap == 2) SpmMapSweep::CyclePixl();
         else SpmMapSweep::CycleCharacter();
@@ -7480,14 +7078,7 @@ void Draw() noexcept {
     ApplyConfiguredMappings();
     PersistDisplayModeIfChanged();
     UpdateCursorAutoHide();
-    UpdateBootShaderState();
-#if SPM_TOUCH_UI
-    // Nothing to press on the phone's cover: the game is started for the player, straight to its title.
-    NotifyStrapInputAccepted();
-#endif
-    if (!StartupScreenVisible()) {
-        DrawShaderCompilationStatus();
-    }
+    DrawShaderCompilationStatus();
     NetplayUi::Draw();
     RebindSelfTest();
     if (g_optToggleRequest.exchange(false)) SetOptionsOpen(!g_optOpen);
@@ -7509,10 +7100,9 @@ void Draw() noexcept {
     DrawOptionsMenu();
     DrawUpdateNotice();
     DrawPrepareGraphicsNotice();
-    DrawStartupScreen();
 #if SPM_TOUCH_UI
     g_overlayState = (g_optOpen ? 1u : 0u) | (g_radialOpen || g_radialPending ? 2u : 0u) |
-                     (StartupScreenVisible() ? 4u : 0u) | (SpmPrepareGraphics::GetStatus().running ? 8u : 0u);
+                     (SpmPrepareGraphics::GetStatus().running ? 8u : 0u);
 #endif
 }
 
@@ -7538,39 +7128,6 @@ void MenuButton() noexcept {
 void QuickSwap(bool pixl) noexcept { g_touchSwap = pixl ? 2 : 1; }
 uint32_t OverlayState() noexcept { return g_overlayState.load(); }
 #endif
-
-bool StartupScreenVisible() noexcept {
-    // The cover also stays up through the game's own boot sequence (Seq 0, the Wii Remote
-    // strap/sideways screen): on Switch that screen is meaningless, so the card covers it and
-    // lifts onto the title screen instead (decided Nov 1). The press that dismisses
-    // the card is not swallowed (frame_input only notifies), so the game still gets the A/2
-    // press it waits for and advances underneath.
-    return !g_strapInputAccepted.load(std::memory_order_acquire) ||
-           !g_bootShadersReady.load(std::memory_order_acquire) ||
-           g_presentedFrame < g_startupDismissFrame.load(std::memory_order_relaxed) ||
-           g_presentedFrame < kTitleCardMinHoldFrames ||
-           SpmMapSweep::Seq() == 0;
-}
-
-void NotifyStrapInputAccepted() noexcept {
-    bool expected = false;
-    if (g_strapInputAccepted.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-        g_startupDismissFrame.store(g_presentedFrame + kStrapTransitionCoverFrames,
-                                    std::memory_order_release);
-    }
-}
-
-uint32_t StartupAutoPressBits() noexcept {
-    // The cover's start press reaches the game, but the game's logo sequence (Seq 0) only
-    // skips a stage on a press made while that stage is listening, one stage per press. A
-    // single A therefore did nothing visible: the cover stayed up and the boot ran on to
-    // its own timeout. Once the player has pressed start, tap A and 2 for the game (four
-    // frames down, four up, so each tap is a fresh press) until the sequence reaches the
-    // title. The taps stop the moment Seq leaves 0, so the title screen never sees one.
-    if (!g_strapInputAccepted.load(std::memory_order_acquire) || SpmMapSweep::Seq() != 0) return 0;
-    constexpr uint32_t kWpadA = 0x0800u, kWpadTwo = 0x0100u;
-    return (g_presentedFrame / 4) % 2 == 0 ? (kWpadA | kWpadTwo) : 0u;
-}
 
 void AdvancePresentedFrame() noexcept { ++g_presentedFrame; }
 uint64_t PresentedFrames() noexcept { return g_presentedFrame; }

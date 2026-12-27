@@ -843,7 +843,7 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
         const bool shouldSubmit = frameActive && (shouldPresentXfb || shouldPresentBlack);
 
         if (shouldSubmit) {
-            if (!RuntimeFrontend::Active() && (!isBlack || settings_overlay::StartupScreenVisible())) {
+            if (!RuntimeFrontend::Active() && !isBlack) {
                 // Normal presentation: draw overlay on top of GX content
                 settings_overlay::Draw();
             }
