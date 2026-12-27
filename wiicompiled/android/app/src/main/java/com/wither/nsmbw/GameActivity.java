@@ -20,14 +20,18 @@ import org.libsdl.app.SDLActivity;
 
 /**
  * The game: SDL's activity running libmain.so (the translated game, its runtime, SDL and Dawn,
- * linked into one library), with the on-screen remote and the phone's motion on top.
+ * linked into one library), with the on-screen pad and the phone's motion on top.
  */
 public final class GameActivity extends SDLActivity
-        implements TouchControlsView.Listener, MotionInput.Listener {
+        implements TouchPadView.Listener, MotionInput.Listener {
     private static final String TAG = "NSMBW";
 
     /** Player 1's on-screen remote and motion (runtime/src/android/android_bridge.cpp). */
     static native void nativeSetTouchState(int buttons, boolean shake, float tilt);
+
+    /** Player 1's on-screen pad as a virtual Nintendo gamepad, and a pointer finger. */
+    static native void nativeSetTouchPadState(int buttons, float stickX, float stickY, float leftTrigger, float rightTrigger);
+    static native void nativeSetTouchPointer(float x, float y, boolean down);
 
     /** The Display menu: aspect, render scale (480 lines per 1x), FPS counter (DisplaySettings). */
     static native void nativeApplyDisplaySettings(int aspect, float renderScale, boolean showFps);
@@ -52,11 +56,12 @@ public final class GameActivity extends SDLActivity
 
     private AppSettings settings;
     private boolean bootWidescreen;  // the game reads 4:3 versus widescreen once, when it starts
-    private TouchControlsView touch;
+    private TouchPadView touch;
     private MotionInput motion;
     private boolean nativeReady;
-    private int touchButtons;
-    private boolean touchShake, motionShake;
+    private int padButtons;
+    private float padStickX, padStickY, padLeftTrigger, padRightTrigger, padTilt;
+    private boolean motionShake;
     private float motionTilt;
 
     @Override
@@ -87,7 +92,7 @@ public final class GameActivity extends SDLActivity
         }
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        touch = new TouchControlsView(this);
+        touch = new TouchPadView(this);
         touch.setListener(this);
         applyControlSettings();
         addContentView(touch, new ViewGroup.LayoutParams(
@@ -237,10 +242,25 @@ public final class GameActivity extends SDLActivity
     // --- input ---------------------------------------------------------------------------------
 
     @Override
-    public void onTouchInput(int buttons, boolean shake) {
-        touchButtons = buttons;
-        touchShake = shake;
+    public void onTouchPad(int buttons, float stickX, float stickY, float leftTrigger, float rightTrigger, float tilt) {
+        padButtons = buttons;
+        padStickX = stickX;
+        padStickY = stickY;
+        padLeftTrigger = leftTrigger;
+        padRightTrigger = rightTrigger;
+        padTilt = tilt;
         pushInput();
+    }
+
+    @Override
+    public void onPointer(float x, float y, boolean down) {
+        if (!nativeReady) return;
+        try {
+            nativeSetTouchPointer(x, y, down);
+        } catch (UnsatisfiedLinkError e) {
+            nativeReady = false;
+            Log.e(TAG, "touch input bridge missing from libmain.so", e);
+        }
     }
 
     @Override
@@ -253,7 +273,8 @@ public final class GameActivity extends SDLActivity
     private void pushInput() {
         if (!nativeReady) return;
         try {
-            nativeSetTouchState(touchButtons, touchShake || motionShake, motionTilt);
+            nativeSetTouchPadState(padButtons, padStickX, padStickY, padLeftTrigger, padRightTrigger);
+            nativeSetTouchState(0, motionShake, padTilt != 0 ? padTilt : motionTilt);
         } catch (UnsatisfiedLinkError e) {
             nativeReady = false;
             Log.e(TAG, "touch input bridge missing from libmain.so", e);

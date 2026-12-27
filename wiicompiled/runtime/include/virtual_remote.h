@@ -39,6 +39,16 @@ enum TouchButton : uint32_t {
     kTouchOne = 0x010, kTouchTwo = 0x020, kTouchA = 0x040, kTouchPlus = 0x080, kTouchMinus = 0x100,
 };
 void SetTouchState(uint32_t touchButtons, bool shake, float tilt);
+// The Android on-screen pad: a virtual Nintendo gamepad. Buttons are positional
+// SDL gamepad bits (bit i = SDL_GamepadButton i) and the left stick and triggers
+// are normalised, all resolved through the Nintendo pad layout, so the on-screen
+// pad answers to the same [gamepad] bindings, prompts and icons as a connected
+// Nintendo pad. Stick axes are SDL-shaped (x right, y down).
+void SetTouchPadState(uint32_t buttons, float stickX, float stickY, float leftTrigger, float rightTrigger);
+// A touchscreen finger steering the pointer, fed by the Android on-screen
+// controls (whose touches land on the app's control layer, where SDL cannot
+// see them): normalised surface fractions, taken by the TouchTippi path.
+void SetTouchPointer(float x, float y, bool down);
 // In one of SPM's arcade minigames (maps mg*), where the left stick also tilts the remote and an
 // aimed pointer stays up.
 bool InArcade();

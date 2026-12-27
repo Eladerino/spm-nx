@@ -95,6 +95,18 @@ std::atomic<bool> g_touchShake{false};
 std::atomic<bool> g_touchShakeSinceRead{false};
 std::atomic<float> g_touchTilt{0.0f};
 
+// The Android on-screen pad (SetTouchPadState) and pointer finger (SetTouchPointer),
+// written by the Android UI thread, read on the guest thread, like the touch state above.
+std::atomic<uint32_t> g_touchPadButtons{0};
+std::atomic<uint32_t> g_touchPadButtonsSinceRead{0};
+std::atomic<float> g_touchPadStickX{0.0f};
+std::atomic<float> g_touchPadStickY{0.0f};
+std::atomic<float> g_touchPadLeftTrigger{0.0f};
+std::atomic<float> g_touchPadRightTrigger{0.0f};
+std::atomic<bool> g_touchPointerDown{false};
+std::atomic<float> g_touchPointerX{0.0f};
+std::atomic<float> g_touchPointerY{0.0f};
+
 
 std::mutex g_mutex;
 std::array<PADStatus, PAD_MAX_CONTROLLERS> g_pads{};
@@ -407,6 +419,40 @@ bool PadInputHeld(SDL_Gamepad* gamepad, const PadInput& input) {
     return (input.sign == 0 ? value : value * static_cast<float>(input.sign)) > 0.5f;
 }
 
+// The prompt letters follow the same bindings the prompts' actions answer to: feed the
+// texture compositor the primary input of every action for the style in use, taken from
+// the layout the read is built from (itself parsed from the Config.toml [gamepad]
+// values the Controls panel resolves at draw time, so the two can never disagree).
+// SDL's own string tables name the inputs, in the grammar the config stores. A null
+// layout (no pad seen yet) still sets the icon style, which is how the prompts fall
+// back to the game's Wii Remote icons.
+void ApplyPadPromptStyle(const PadLayout* layout, int style) {
+    if (layout != nullptr) {
+        std::array<std::string, Keybinds::kActionCount> owned;
+        std::array<const char*, Keybinds::kActionCount> names{};
+        for (int action = 0; action < Keybinds::kActionCount; ++action) {
+            if ((*layout)[action].empty()) {
+                continue;
+            }
+            const PadInput& input = (*layout)[action].front();
+            if (input.axis) {
+                const char* base = SDL_GetGamepadStringForAxis(static_cast<SDL_GamepadAxis>(input.id));
+                if (base == nullptr) {
+                    continue;
+                }
+                owned[action] = base;
+                if (input.sign != 0) {
+                    owned[action] += input.sign < 0 ? '-' : '+';
+                }
+                names[action] = owned[action].c_str();
+            } else {
+                names[action] = SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(input.id));
+            }
+        }
+        aurora_set_gamepad_bindings(style, names.data(), static_cast<int>(names.size()));
+    }
+    aurora_set_button_icon_style(style);
+}
 Intent GamepadIntent() {
     Intent intent;
     const auto layouts = CurrentPadLayouts();  // one snapshot for the whole read; bad entries logged as it was built
@@ -504,37 +550,9 @@ Intent GamepadIntent() {
     SDL_free(ids);
     if (firstStyle < 0) s_lastPressedStyle = -1;
     const int appliedStyle = s_lastPressedStyle >= 0 ? s_lastPressedStyle : firstStyle;
-    // The prompt letters follow the same bindings the prompts' actions answer to: feed the
-    // texture compositor the primary input of every action for the style in use, taken from
-    // the layouts this read is built from (themselves parsed from the Config.toml [gamepad]
-    // values the Controls panel resolves at draw time, so the two can never disagree).
-    // SDL's own string tables name the inputs, in the grammar the config stores.
-    if (appliedStyle >= 0) {
-        const PadLayout& layout = (*layouts)[appliedStyle];
-        std::array<std::string, Keybinds::kActionCount> owned;
-        std::array<const char*, Keybinds::kActionCount> names{};
-        for (int action = 0; action < Keybinds::kActionCount; ++action) {
-            if (layout[action].empty()) {
-                continue;
-            }
-            const PadInput& input = layout[action].front();
-            if (input.axis) {
-                const char* base = SDL_GetGamepadStringForAxis(static_cast<SDL_GamepadAxis>(input.id));
-                if (base == nullptr) {
-                    continue;
-                }
-                owned[action] = base;
-                if (input.sign != 0) {
-                    owned[action] += input.sign < 0 ? '-' : '+';
-                }
-                names[action] = owned[action].c_str();
-            } else {
-                names[action] = SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(input.id));
-            }
-        }
-        aurora_set_gamepad_bindings(appliedStyle, names.data(), static_cast<int>(names.size()));
-    }
-    aurora_set_button_icon_style(appliedStyle);
+    // The prompt letters follow the same bindings the prompts' actions answer to
+    // (ApplyPadPromptStyle, above).
+    ApplyPadPromptStyle(appliedStyle >= 0 ? &(*layouts)[appliedStyle] : nullptr, appliedStyle);
     return intent;
 }
 
@@ -555,6 +573,69 @@ Intent TouchIntent() {
     intent.shake = g_touchShake.load(std::memory_order_relaxed) ||
                    g_touchShakeSinceRead.exchange(false, std::memory_order_relaxed);
     intent.tilt = std::clamp(g_touchTilt.load(std::memory_order_relaxed), -1.0f, 1.0f);
+    return intent;
+}
+// The Android on-screen pad, set through SetTouchPadState: a virtual Nintendo gamepad,
+// resolved through the Nintendo layout exactly as GamepadIntent resolves a connected
+// pad, so its buttons answer to the same bindings and draw the same prompts.
+Intent TouchPadIntent() {
+    Intent intent;
+    const uint32_t buttons = g_touchPadButtons.load(std::memory_order_relaxed) |
+                             g_touchPadButtonsSinceRead.exchange(0, std::memory_order_relaxed);
+    const float stickX = g_touchPadStickX.load(std::memory_order_relaxed);
+    const float stickY = g_touchPadStickY.load(std::memory_order_relaxed);
+    const float leftTrigger = g_touchPadLeftTrigger.load(std::memory_order_relaxed);
+    const float rightTrigger = g_touchPadRightTrigger.load(std::memory_order_relaxed);
+    if (buttons == 0 && stickX == 0.0f && stickY == 0.0f && leftTrigger == 0.0f && rightTrigger == 0.0f) {
+        return intent;
+    }
+    const auto layouts = CurrentPadLayouts();
+    const PadLayout& layout = (*layouts)[kNintendo];
+    const auto held = [&](int action) {
+        for (const PadInput& input : layout[action]) {
+            if (input.axis) {
+                float value = 0.0f;
+                switch (input.id) {
+                case SDL_GAMEPAD_AXIS_LEFTX: value = stickX; break;
+                case SDL_GAMEPAD_AXIS_LEFTY: value = stickY; break;
+                case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: value = leftTrigger; break;
+                case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: value = rightTrigger; break;
+                default: break;
+                }
+                if ((input.sign == 0 ? value : value * static_cast<float>(input.sign)) > 0.5f) return true;
+            } else if (input.id >= 0 && input.id < 32 && (buttons & (1u << input.id)) != 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+    using namespace Keybinds;
+    if (held(kLeft)) intent.buttons |= kScreenLeft;
+    if (held(kRight)) intent.buttons |= kScreenRight;
+    if (held(kUp)) intent.buttons |= kScreenUp;
+    if (held(kDown)) intent.buttons |= kScreenDown;
+    // The left stick is the remote's D-pad, in eight directions (same sectors as the pad route).
+    const float sx = stickX;
+    const float sy = -stickY;  // +y up
+    constexpr float kStickMin = kStickThreshold / 127.0f;
+    if (sx * sx + sy * sy >= kStickMin * kStickMin) {
+        if (std::fabs(sx) >= kDiagonalSlope * std::fabs(sy)) intent.buttons |= sx < 0 ? kScreenLeft : kScreenRight;
+        if (std::fabs(sy) >= kDiagonalSlope * std::fabs(sx)) intent.buttons |= sy < 0 ? kScreenDown : kScreenUp;
+    }
+    if (held(kJump)) intent.buttons |= kWpadTwo;
+    if (held(kRun)) intent.buttons |= kWpadOne;
+    if (held(Keybinds::kA)) intent.buttons |= kWpadA;
+    if (held(kPlus)) intent.buttons |= kWpadPlus;
+    if (held(kMinus)) intent.buttons |= kWpadMinus;
+    intent.shake = held(kShake);
+    const float tilt = (held(kTiltRight) ? 1.0f : 0.0f) - (held(kTiltLeft) ? 1.0f : 0.0f);
+    if (tilt != 0.0f) intent.tilt = tilt;
+    // Tilt Island and the other arcade games steer by tilting the remote: there the left stick tilts it too.
+    else if (std::fabs(sx) >= kTiltDeadZone && InArcade()) intent.tilt = std::clamp(sx, -1.0f, 1.0f);
+    if (intent.buttons != 0 || intent.shake || intent.tilt != 0.0f) {
+        // The pad in use drives the prompts: Nintendo letters and icons, from the same layout.
+        ApplyPadPromptStyle(&layout, kNintendo);
+    }
     return intent;
 }
 
@@ -656,6 +737,22 @@ void SetTouchState(uint32_t touchButtons, bool shake, float tilt) {
         g_touchShakeSinceRead.store(true, std::memory_order_relaxed);
     }
     g_touchTilt.store(std::isfinite(tilt) ? tilt : 0.0f, std::memory_order_relaxed);
+}
+void SetTouchPadState(uint32_t buttons, float stickX, float stickY, float leftTrigger, float rightTrigger) {
+    g_touchPadButtons.store(buttons, std::memory_order_relaxed);
+    g_touchPadButtonsSinceRead.fetch_or(buttons, std::memory_order_relaxed);
+    g_touchPadStickX.store(std::isfinite(stickX) ? std::clamp(stickX, -1.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+    g_touchPadStickY.store(std::isfinite(stickY) ? std::clamp(stickY, -1.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+    g_touchPadLeftTrigger.store(std::isfinite(leftTrigger) ? std::clamp(leftTrigger, 0.0f, 1.0f) : 0.0f,
+                                std::memory_order_relaxed);
+    g_touchPadRightTrigger.store(std::isfinite(rightTrigger) ? std::clamp(rightTrigger, 0.0f, 1.0f) : 0.0f,
+                                 std::memory_order_relaxed);
+}
+
+void SetTouchPointer(float x, float y, bool down) {
+    g_touchPointerX.store(std::isfinite(x) ? std::clamp(x, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+    g_touchPointerY.store(std::isfinite(y) ? std::clamp(y, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+    g_touchPointerDown.store(down, std::memory_order_relaxed);
 }
 
 bool Present(uint32_t chan) {
@@ -811,8 +908,15 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     } else {
         bool fingerDown = false;
         float fingerX = 0.0f, fingerY = 0.0f;
+        // A finger the Android on-screen controls feed directly (SetTouchPointer) steers
+        // first: those touches land on the app's control layer, so SDL never sees them.
+        if (g_touchPointerDown.load(std::memory_order_relaxed)) {
+            fingerDown = true;
+            fingerX = g_touchPointerX.load(std::memory_order_relaxed);
+            fingerY = g_touchPointerY.load(std::memory_order_relaxed);
+        }
         int deviceCount = 0;
-        SDL_TouchID* devices = SDL_GetTouchDevices(&deviceCount);
+        SDL_TouchID* devices = fingerDown ? nullptr : SDL_GetTouchDevices(&deviceCount);
         for (int d = 0; devices != nullptr && d < deviceCount && !fingerDown; ++d) {
             int fingerCount = 0;
             SDL_Finger** fingers = SDL_GetTouchFingers(devices[d], &fingerCount);
@@ -938,6 +1042,9 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         if (pads.buttons != 0 || pads.shake || pads.tilt != 0.0f) g_lastInputWasPad = true;
         merge(pads);
         merge(TouchIntent());
+        const Intent touchPad = TouchPadIntent();
+        if (touchPad.buttons != 0 || touchPad.shake || touchPad.tilt != 0.0f) g_lastInputWasPad = true;
+        merge(touchPad);
     }
     // No InputBlocked() check here: the startup cover must still see A/2, and frame_input.cpp / kpad.cpp blank the
     // game's copy after that check.

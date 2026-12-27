@@ -55,6 +55,22 @@ JNIEXPORT void JNICALL Java_com_wither_nsmbw_GameActivity_nativeSetTouchState(
     VirtualRemote::SetTouchState(static_cast<uint32_t>(buttons), shake == JNI_TRUE, tilt);
 }
 
+// GameActivity.nativeSetTouchPadState: the on-screen pad as a virtual Nintendo gamepad
+// (VirtualRemote::SetTouchPadState). Called from the UI thread on every change.
+JNIEXPORT void JNICALL Java_com_wither_nsmbw_GameActivity_nativeSetTouchPadState(
+    JNIEnv*, jclass, jint buttons, jfloat stickX, jfloat stickY, jfloat leftTrigger, jfloat rightTrigger)
+{
+    VirtualRemote::SetTouchPadState(static_cast<uint32_t>(buttons), stickX, stickY, leftTrigger, rightTrigger);
+}
+
+// GameActivity.nativeSetTouchPointer: a finger steering Tippi's pointer from the on-screen
+// controls (VirtualRemote::SetTouchPointer), as fractions of the screen.
+JNIEXPORT void JNICALL Java_com_wither_nsmbw_GameActivity_nativeSetTouchPointer(
+    JNIEnv*, jclass, jfloat x, jfloat y, jboolean down)
+{
+    VirtualRemote::SetTouchPointer(x, y, down == JNI_TRUE);
+}
+
 // GameActivity.nativeApplyDisplaySettings: the Display menu. The aspect (0 original 4:3, 1 16:9,
 // 2 fill the screen) and the render scale (480 lines per 1x) apply at the next frame; 4:3 versus a
 // widescreen mode only at the next start, since the game reads it at boot.
