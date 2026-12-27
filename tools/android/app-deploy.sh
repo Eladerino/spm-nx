@@ -21,5 +21,5 @@ if [ -n "$NO_INSTALL" ]; then
   cp "$APK" "$OUT"; echo "PASS app-package: $OUT"; exit 0
 fi
 "${ADB[@]}" install -r "$APK" >>"$LOG" 2>&1 || { tail -3 "$LOG"; exit 1; }
-"${ADB[@]}" shell am start -n $ID/com.wither.nsmbw.LauncherActivity >>"$LOG" 2>&1
+"${ADB[@]}" shell am start -n $ID/com.wiicompiled.spm.LauncherActivity >>"$LOG" 2>&1
 echo "PASS app-deploy: installed and started $ID (log $LOG)"

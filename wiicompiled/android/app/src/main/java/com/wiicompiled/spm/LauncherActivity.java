@@ -1,4 +1,4 @@
-package com.wither.nsmbw;
+package com.wiicompiled.spm;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -90,7 +90,7 @@ public final class LauncherActivity extends Activity {
         final LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        final TextView title = text("NSMBW", 34);
+        final TextView title = text("Super Paper Mario", 34);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setGravity(Gravity.START);
         header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -168,7 +168,7 @@ public final class LauncherActivity extends Activity {
         importZip.setOnClickListener(v -> pickZip());
         column.addView(importZip);
 
-        final TextView version = text("NSMBW " + versionText(), 13);
+        final TextView version = text("Super Paper Mario " + versionText(), 13);
         version.setTextColor(Color.rgb(120, 128, 136));
         version.setPadding(0, dp(24), 0, 0);
         column.addView(version);
@@ -230,7 +230,7 @@ public final class LauncherActivity extends Activity {
         section(column, "Stuck on a step?", "The GitHub page covers the supported game, the steps above "
                 + "and common problems.");
         column.addView(link("Setup Guide on GitHub", v -> openWeb(PROJECT_URL + "#getting-the-game-files")));
-        final TextView version = text("NSMBW " + versionText(), 13);
+        final TextView version = text("Super Paper Mario " + versionText(), 13);
         version.setGravity(Gravity.START);
         version.setTextColor(Color.rgb(170, 178, 186));
         version.setPadding(0, dp(16), 0, 0);

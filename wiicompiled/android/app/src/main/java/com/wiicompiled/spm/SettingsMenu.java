@@ -1,4 +1,4 @@
-package com.wither.nsmbw;
+package com.wiicompiled.spm;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -12,7 +12,7 @@ import android.util.Log;
  * while playing, and the app keeps those choices.
  */
 final class SettingsMenu {
-    private static final String TAG = "NSMBW";
+    private static final String TAG = "SPM";
 
     private final Activity activity;
     private final AppSettings settings;

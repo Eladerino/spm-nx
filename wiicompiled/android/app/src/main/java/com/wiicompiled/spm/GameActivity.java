@@ -1,4 +1,4 @@
-package com.wither.nsmbw;
+package com.wiicompiled.spm;
 
 import android.app.AlertDialog;
 import android.content.Context;
@@ -24,7 +24,7 @@ import org.libsdl.app.SDLActivity;
  */
 public final class GameActivity extends SDLActivity
         implements TouchPadView.Listener, MotionInput.Listener {
-    private static final String TAG = "NSMBW";
+    private static final String TAG = "SPM";
 
     /** Player 1's on-screen remote and motion (runtime/src/android/android_bridge.cpp). */
     static native void nativeSetTouchState(int buttons, boolean shake, float tilt);
@@ -86,7 +86,7 @@ public final class GameActivity extends SDLActivity
         // LAN rooms are found with broadcasts, which many Wi-Fi drivers drop unless an app holds this.
         final WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         if (wifi != null) {
-            multicastLock = wifi.createMulticastLock("nsmbw-lan");
+            multicastLock = wifi.createMulticastLock("spm-lan");
             multicastLock.setReferenceCounted(false);
             multicastLock.acquire();
         }
@@ -312,7 +312,7 @@ public final class GameActivity extends SDLActivity
         if (inSession) items.add("Leave LAN Game");
         items.add("Quit Game");
         new AlertDialog.Builder(this)
-                .setTitle("New Super Mario Bros. Wii")
+                .setTitle("Super Paper Mario")
                 .setItems(items.toArray(new String[0]), (dialog, which) -> {
                     final String item = items.get(which);
                     if (item.equals("Start Menu")) openStartMenu(inSession);

@@ -1,4 +1,4 @@
-package com.wither.nsmbw;
+package com.wiicompiled.spm;
 
 import android.content.Context;
 import android.content.pm.PackageInfo;
@@ -23,7 +23,7 @@ import java.util.Locale;
  * finds them through WIICOMPILED_RUNTIME_DIR.</li>
  * <li>User data (Config.toml, NAND with the saves, caches, logs) and the player's game data
  * (game/files, game/sys) live in the app's external files directory,
- * Android/data/com.wither.nsmbw/files, which a PC can reach over USB; WIICOMPILED_DATA_DIR.</li>
+ * Android/data/com.wiicompiled.spm/files, which a PC can reach over USB; WIICOMPILED_DATA_DIR.</li>
  * </ul>
  */
 final class AppFiles {
@@ -168,7 +168,7 @@ final class AppFiles {
                 if (keep) kept.append(line).append('\n');
             }
         } catch (IOException e) {
-            android.util.Log.w("NSMBW", "could not read the old Config.toml", e);
+            android.util.Log.w("SPM", "could not read the old Config.toml", e);
         }
         return kept.toString();
     }

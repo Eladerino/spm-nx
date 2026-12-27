@@ -3,17 +3,16 @@ plugins {
 }
 
 android {
-    namespace 'com.wither.nsmbw'
+    namespace 'com.wiicompiled.spm'
     compileSdk 34
 
     defaultConfig {
-        // Its own id, so it installs beside the NSMBW port; the Java package (JNI names) stays.
         applicationId 'com.wiicompiled.spm'
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
         minSdk 30
         targetSdk 34
-        versionCode 15
-        versionName '0.1.1'
+        versionCode 16
+        versionName '0.5.6'
         ndk {
             abiFilters 'arm64-v8a'
         }

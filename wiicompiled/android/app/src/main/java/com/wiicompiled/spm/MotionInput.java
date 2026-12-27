@@ -1,4 +1,4 @@
-package com.wither.nsmbw;
+package com.wiicompiled.spm;
 
 import android.app.Activity;
 import android.content.Context;
