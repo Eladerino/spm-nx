@@ -1,4 +1,5 @@
 #include "gpu.hpp"
+#include "crt_filter.hpp"
 
 #include <array>
 #include <algorithm>
@@ -61,7 +62,7 @@ TextureWithSampler g_frameBufferResolved;
 TextureWithSampler g_depthBuffer;
 
 // EFB -> XFB copy pipeline
-static wgpu::BindGroupLayout g_CopyBindGroupLayout;
+wgpu::BindGroupLayout g_CopyBindGroupLayout;
 wgpu::RenderPipeline g_CopyPipeline;
 wgpu::BindGroup g_CopyBindGroup;
 static bool g_presentSourceOverrideActive = false;
@@ -1082,6 +1083,9 @@ void shutdown() {
   serialize_pipeline_caches();
   clear_present_source_override();
   g_initialized.store(false, std::memory_order_release);
+#if !defined(__SWITCH__)
+  shutdown_crt_filter();
+#endif
   g_CopyBindGroupLayout = {};
   g_CopyPipeline = {};
   g_CopyBindGroup = {};

@@ -1,13 +1,18 @@
 package com.wiicompiled.spm;
 
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -31,6 +36,23 @@ public final class LogShareProvider extends ContentProvider {
 
     static Uri uri(Context context) {
         return new Uri.Builder().scheme("content").authority(context.getPackageName() + ".logs").appendPath(NAME).build();
+    }
+
+    /** Packs the logs and opens the share sheet: from Options, and from the start screen for a game that won't start. */
+    static void share(Activity activity) {
+        try {
+            if (pack(activity) == null) {
+                Toast.makeText(activity, "No logs yet", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            final Uri uri = uri(activity);
+            final Intent send = new Intent(Intent.ACTION_SEND).setType("application/zip")
+                    .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newRawUri("logs", uri));
+            activity.startActivity(Intent.createChooser(send, "Share logs"));
+        } catch (IOException | ActivityNotFoundException e) {
+            Toast.makeText(activity, "Could not share the logs: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private static File zip(Context context) { return new File(context.getCacheDir(), NAME); }

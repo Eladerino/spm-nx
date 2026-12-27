@@ -16,6 +16,7 @@
 #include "gx/fifo.hpp"
 #include "gx/shader_info.hpp"
 #include "imgui.hpp"
+#include "webgpu/crt_filter.hpp"
 #include "webgpu/gpu.hpp"
 #include "webgpu/metalfx.hpp"
 #include <webgpu/webgpu_cpp.h>
@@ -499,6 +500,10 @@ bool write_bmp(const char* path, const uint8_t* pixels, uint32_t width, uint32_t
   }
   return out.good();
 }
+
+// Options > Display > CRT filter and Vignette (aurora_set_crt_filter), read where the picture is presented.
+std::atomic<int> g_crtFilterLevel{0};
+std::atomic<int> g_crtVignetteLevel{0};
 
 #ifdef AURORA_ENABLE_GX
 // GPU
@@ -1467,8 +1472,22 @@ wgpu::BindGroup encode_presentation_snapshot(wgpu::CommandEncoder& encoder,
         .colorAttachmentCount = attachments.size(),
         .colorAttachments = attachments.data(),
     };
+#if defined(__SWITCH__)
+    [[maybe_unused]] const bool crt = false;  // (the deko3d present filters the finished image: switch/deko)
+#else
+    const bool crt = webgpu::prepare_crt_filter(g_crtFilterLevel.load(std::memory_order_relaxed),
+                                                g_crtVignetteLevel.load(std::memory_order_relaxed), viewport,
+                                                image.texture.size.height);
+#endif
     const auto pass = encoder.BeginRenderPass(&renderPassDescriptor);
-    pass.SetPipeline(webgpu::g_CopyPipeline);
+#if !defined(__SWITCH__)
+    if (crt) {
+      webgpu::bind_crt_filter(pass);
+    } else
+#endif
+    {
+      pass.SetPipeline(webgpu::g_CopyPipeline);
+    }
     pass.SetBindGroup(0, presentBindGroup, 0, nullptr);
     pass.SetViewport(viewport.left, viewport.top, viewport.width, viewport.height,
                      viewport.znear, viewport.zfar);
@@ -1922,8 +1941,9 @@ void record_frame_telemetry() {
 // the producer's first drain of the next frame waited for all of it (the perftimer's sealedwait tracked
 // encode one for one), so the game thread lost that time every frame. Overlapped, the producer waits
 // only for the seal and the next frame's preparation, and the encode runs on the worker's core while
-// the guest computes. The other platforms keep upstream's behaviour.
-#if defined(__SWITCH__)
+// the guest computes. A phone's cores are as uneven, so the Android app does the same; the PC keeps
+// upstream's behaviour.
+#if defined(__SWITCH__) || defined(__ANDROID__)
 constexpr bool kOverlapEncodeEveryFrame = true;
 #else
 constexpr bool kOverlapEncodeEveryFrame = false;
@@ -2412,24 +2432,22 @@ void aurora_set_pause_on_focus_lost(bool value) { aurora::g_config.pauseOnFocusL
 void aurora_set_disable_copy_filter(bool disabled) { aurora::g_config.disableCopyFilter = disabled; }
 
 namespace {
-std::atomic<int> g_crtFilterLevel{0};
-std::atomic<int> g_crtVignetteLevel{0};
 int clamp_crt_level(int level) { return level < 0 ? 0 : level > 4 ? 4 : level; }
 }  // namespace
 void aurora_set_crt_filter(int level) {
-  g_crtFilterLevel.store(clamp_crt_level(level));
+  aurora::g_crtFilterLevel.store(clamp_crt_level(level));
 #if defined(__SWITCH__)
-  aurora_switch_dk_set_crt_filter(g_crtFilterLevel.load());
+  aurora_switch_dk_set_crt_filter(aurora::g_crtFilterLevel.load());
 #endif
 }
-int aurora_get_crt_filter() { return g_crtFilterLevel.load(); }
+int aurora_get_crt_filter() { return aurora::g_crtFilterLevel.load(); }
 void aurora_set_crt_vignette(int level) {
-  g_crtVignetteLevel.store(clamp_crt_level(level));
+  aurora::g_crtVignetteLevel.store(clamp_crt_level(level));
 #if defined(__SWITCH__)
-  aurora_switch_dk_set_crt_vignette(g_crtVignetteLevel.load());
+  aurora_switch_dk_set_crt_vignette(aurora::g_crtVignetteLevel.load());
 #endif
 }
-int aurora_get_crt_vignette() { return g_crtVignetteLevel.load(); }
+int aurora_get_crt_vignette() { return aurora::g_crtVignetteLevel.load(); }
 bool aurora_get_disable_copy_filter() { return aurora::g_config.disableCopyFilter; }
 void aurora_set_background_input(bool value) {
   aurora::g_config.allowJoystickBackgroundEvents = value;

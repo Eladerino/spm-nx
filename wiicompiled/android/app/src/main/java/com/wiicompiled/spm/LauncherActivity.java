@@ -228,6 +228,9 @@ public final class LauncherActivity extends Activity {
                 + "buttons' size, place and look, the stick, the shake and the vibration.");
         section(column, "Stuck on a step?", "The GitHub page covers the supported game, the steps above "
                 + "and common problems.");
+        section(column, "The game won't start?", "Share Logs packs the last runs' logs into a zip to send. "
+                + "No save or game file goes in it.");
+        column.addView(link("Share Logs", v -> LogShareProvider.share(this)));
         column.addView(link("Project page on GitHub", v -> openWeb(PROJECT_URL)));
         final TextView version = text("Super Paper Mario " + versionText(), 13);
         version.setGravity(Gravity.START);

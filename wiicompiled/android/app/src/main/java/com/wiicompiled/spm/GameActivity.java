@@ -2,7 +2,6 @@ package com.wiicompiled.spm;
 
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
-import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.hardware.input.InputManager;
@@ -23,9 +22,6 @@ import android.view.WindowManager;
 import android.widget.Toast;
 
 import org.libsdl.app.SDLActivity;
-
-import java.io.File;
-import java.io.IOException;
 
 /**
  * The game: SDL's activity running libmain.so (the translated game, its runtime, SDL and Dawn,
@@ -134,7 +130,7 @@ public final class GameActivity extends SDLActivity
             case TouchSettings.ASK_STICK_AREA: pad.edit(PadModel.EDIT_AREA); break;
             case TouchSettings.ASK_QUIT: openLauncher(false); break;
             case TouchSettings.ASK_RESTART: openLauncher(true); break;
-            case TouchSettings.ASK_SHARE_LOGS: shareLogs(); break;
+            case TouchSettings.ASK_SHARE_LOGS: LogShareProvider.share(this); break;
             case TouchSettings.ASK_ADD_MOD: pick(REQUEST_MOD); break;
             case TouchSettings.ASK_ADD_CHEATS: pick(REQUEST_CHEATS); break;
             default: break;
@@ -151,23 +147,6 @@ public final class GameActivity extends SDLActivity
 
     /** Called from the game thread (AndroidBridge::RestartGame). */
     void restartForSession() { runOnUiThread(() -> openLauncher(true)); }
-
-    private void shareLogs() {
-        try {
-            final File zip = LogShareProvider.pack(this);
-            if (zip == null) {
-                Toast.makeText(this, "No logs yet", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            final Uri uri = LogShareProvider.uri(this);
-            final Intent send = new Intent(Intent.ACTION_SEND).setType("application/zip")
-                    .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            send.setClipData(ClipData.newRawUri("logs", uri));
-            startActivity(Intent.createChooser(send, "Share logs"));
-        } catch (IOException | ActivityNotFoundException e) {
-            Toast.makeText(this, "Could not share the logs: " + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
-    }
 
     private void pick(int request) {
         final Intent open = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
