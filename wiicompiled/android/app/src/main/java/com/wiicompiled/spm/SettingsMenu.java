@@ -3,17 +3,13 @@ package com.wiicompiled.spm;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.util.DisplayMetrics;
-import android.util.Log;
 
 /**
- * The app's settings (Display and Controls), on the start menu. They are saved to the app's
- * preferences and written to Config.toml before every start; the game's own settings window (the
- * gear on the save file screen and the pause menus) changes resolution, aspect and the FPS counter
- * while playing, and the app keeps those choices.
+ * The start screen's settings: the few that matter before the game is up (a picture the phone can
+ * draw, controls that can reach the rest). They are Config.toml's, the same the game's own Options
+ * menu shows (AppSettings), so a change in either place is a change in both.
  */
 final class SettingsMenu {
-    private static final String TAG = "SPM";
-
     private final Activity activity;
     private final AppSettings settings;
 
@@ -38,21 +34,11 @@ final class SettingsMenu {
                 .show();
     }
 
-    private void save() {
-        try {
-            AppFiles.writeConfig(activity, settings);
-        } catch (Exception e) {
-            Log.e(TAG, "could not save the settings", e);
-        }
-    }
-
     private void showDisplayMenu() {
         final String[] items = {
             "Aspect Ratio: " + aspectLabel(settings.aspectMode()),
             "Render Resolution: " + AppSettings.resolutionLabel(settings.resolutionScale()),
             "FPS Counter: " + (settings.showFps() ? "On" : "Off"),
-            "Frametime Graph: " + (settings.frameGraph() ? "On" : "Off"),
-            "Spinning Coins: " + (settings.spinningCoins() ? "On" : "Off"),
             "Graphics Compatibility: " + gpuCompatLabel(settings.gpuCompat()),
         };
         new AlertDialog.Builder(activity)
@@ -60,9 +46,7 @@ final class SettingsMenu {
                 .setItems(items, (dialog, which) -> {
                     if (which == 0) showAspectChoice();
                     else if (which == 1) showResolutionChoice();
-                    else if (which == 2) { settings.setShowFps(!settings.showFps()); save(); showDisplayMenu(); }
-                    else if (which == 3) { settings.setFrameGraph(!settings.frameGraph()); save(); showDisplayMenu(); }
-                    else if (which == 4) { settings.setSpinningCoins(!settings.spinningCoins()); save(); showDisplayMenu(); }
+                    else if (which == 2) { settings.setShowFps(!settings.showFps()); showDisplayMenu(); }
                     else showGpuCompatChoice();
                 })
                 .setNegativeButton("Back", (dialog, which) -> showMain())
@@ -89,7 +73,6 @@ final class SettingsMenu {
                 .setTitle("Graphics Compatibility")
                 .setSingleChoiceItems(labels, settings.gpuCompat(), (dialog, which) -> {
                     settings.setGpuCompat(which);
-                    save();
                     dialog.dismiss();
                     showDisplayMenu();
                 })
@@ -111,7 +94,6 @@ final class SettingsMenu {
                 .setTitle("Aspect Ratio")
                 .setSingleChoiceItems(labels, settings.aspectMode(), (dialog, which) -> {
                     settings.setAspectMode(which);
-                    save();
                     dialog.dismiss();
                     showDisplayMenu();
                 })
@@ -137,7 +119,7 @@ final class SettingsMenu {
         final float[] scales = AppSettings.RESOLUTION_SCALES;
         final String[] labels = new String[scales.length];
         final float aspect = renderAspect();
-        int selected = 3;
+        int selected = 4;
         for (int i = 0; i < scales.length; ++i) {
             if (scales[i] <= 0f) {
                 final DisplayMetrics m = activity.getResources().getDisplayMetrics();
@@ -154,7 +136,6 @@ final class SettingsMenu {
                 .setTitle("Render Resolution")
                 .setSingleChoiceItems(labels, selected, (dialog, which) -> {
                     settings.setResolutionScale(scales[which]);
-                    save();
                     dialog.dismiss();
                     showDisplayMenu();
                 })
@@ -162,28 +143,21 @@ final class SettingsMenu {
                 .show();
     }
 
+    private static final String[] CONTROLS = {"Auto", "Always", "Off"};
+    private static final String[] MOVE_WITH = {"Floating stick", "Fixed stick", "D-pad"};
+    private static final String[] SHAKE = {"Off", "Light", "Normal", "Firm"};
+    private static final String[] ON_OFF = {"Off", "On"};
+
     private void showControlsMenu() {
-        final String[] items = {
-            "Touch Controls: " + (settings.touchControls() ? "On" : "Off"),
-            "Touch Control Opacity: " + Math.round(settings.touchOpacity() * 100) + "%",
-            "Tilt (turn the phone): " + (settings.motionTilt() ? "On" : "Off"),
-            "Shake (jolt the phone): " + (settings.motionShake() ? "On" : "Off"),
-            "Vibration: " + (settings.haptics() ? "On" : "Off"),
-        };
+        final int[] ids = {TouchSettings.CONTROLS, TouchSettings.MOVE_WITH, TouchSettings.SHAKE, TouchSettings.TILT, TouchSettings.VIBRATE};
+        final String[] names = {"On-Screen Controls", "Move With", "Shake the Phone", "Tilt the Phone", "Vibration"};
+        final String[][] values = {CONTROLS, MOVE_WITH, SHAKE, ON_OFF, ON_OFF};
+        final String[] items = new String[ids.length];
+        for (int i = 0; i < ids.length; ++i) items[i] = names[i] + ": " + values[i][settings.touch(ids[i])];
         new AlertDialog.Builder(activity)
-                .setTitle("Controls")
+                .setTitle("Controls (the rest is in the game's Options)")
                 .setItems(items, (dialog, which) -> {
-                    switch (which) {
-                        case 0: settings.setTouchControls(!settings.touchControls()); break;
-                        case 1: {
-                            final float next = settings.touchOpacity() >= 0.95f ? 0.2f : settings.touchOpacity() + 0.2f;
-                            settings.setTouchOpacity(Math.min(1f, next));
-                            break;
-                        }
-                        case 2: settings.setMotionTilt(!settings.motionTilt()); break;
-                        case 3: settings.setMotionShake(!settings.motionShake()); break;
-                        default: settings.setHaptics(!settings.haptics()); break;
-                    }
+                    settings.stepTouch(ids[which]);
                     showControlsMenu();
                 })
                 .setNegativeButton("Back", (dialog, which) -> showMain())

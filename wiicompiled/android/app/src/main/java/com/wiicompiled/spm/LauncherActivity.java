@@ -45,12 +45,12 @@ import java.util.zip.ZipInputStream;
 public final class LauncherActivity extends Activity {
     private static final int REQUEST_IMPORT = 1;
     private static final int REQUEST_ZIP = 2;
-    /** Set by GameActivity.restartForSession: open the game again once its old process is gone. */
+    /** Set by the game when it wants a fresh start: open it again once its old process is gone. */
     static final String EXTRA_RESTART_GAME = "restartGame";
-    /** Set by the game's "Start Menu": show this screen even with Skip Start Menu on. */
+    /** Set by the game's Quit game: show this screen even with Skip Start Menu on. */
     static final String EXTRA_SHOW_START_MENU = "showStartMenu";
 
-    static final String PROJECT_URL = "https://github.com/WitherBlitz/NSMB-Wii-Multiplayer-Recompilation";
+    static final String PROJECT_URL = "https://github.com/Eladerino/spm-nx";
 
     private static final String DOLPHIN_STEPS =
             "Use your own USA Super Paper Mario (R8PE01, revision 0). Easiest: in Dolphin on a "
@@ -71,7 +71,7 @@ public final class LauncherActivity extends Activity {
         super.onCreate(savedInstanceState);
         settings = new AppSettings(this);
         // Skip Start Menu: straight into the game, unless the game sent the player here or is
-        // restarting itself into a LAN session.
+        // restarting itself.
         final Intent launch = getIntent();
         final boolean asked = launch != null && (launch.getBooleanExtra(EXTRA_SHOW_START_MENU, false)
                 || launch.getBooleanExtra(EXTRA_RESTART_GAME, false));
@@ -117,7 +117,7 @@ public final class LauncherActivity extends Activity {
         });
         column.addView(skip);
         final TextView skipHelp = text("On: opening the app goes straight into the game. "
-                + "In the game, the phone's Back gesture and Start Menu bring you back here.", 13);
+                + "In the game, Options (the menu button or Back) has Quit game, which brings you back here.", 13);
         skipHelp.setTextColor(Color.rgb(170, 178, 186));
         skipHelp.setPadding(0, dp(4), 0, 0);
         column.addView(skipHelp);
@@ -127,11 +127,7 @@ public final class LauncherActivity extends Activity {
         settingsButton.setOnClickListener(v -> SettingsMenu.show(this));
         column.addView(settingsButton);
 
-        final Button devices = button("Tailscale & LAN Devices");
-        devices.setOnClickListener(v -> DevicesDialog.show(this));
-        column.addView(devices);
-
-        // How to get the game files, the same steps KartPad gives, until a game is imported.
+        // How to get the game files, until a game is imported.
         final LinearLayout stepsBox = new LinearLayout(this);
         stepsBox.setOrientation(LinearLayout.VERTICAL);
         stepsBox.setPadding(0, dp(24), 0, 0);
@@ -185,13 +181,13 @@ public final class LauncherActivity extends Activity {
         restartGameIfAsked(intent);
     }
 
-    /** Network play: the game asked to be started again into a LAN session. */
+    /** The game asked to be started again (a new mod, a setting that needs it). */
     private void restartGameIfAsked(Intent intent) {
         if (intent == null || !intent.getBooleanExtra(EXTRA_RESTART_GAME, false)) {
             return;
         }
         intent.removeExtra(EXTRA_RESTART_GAME);
-        status.setText("Starting the LAN game...");
+        status.setText("Starting the game again...");
         main.postDelayed(() -> startActivity(new Intent(this, GameActivity.class)), 700);
     }
 
@@ -219,17 +215,20 @@ public final class LauncherActivity extends Activity {
         steps.setVisibility(present && problem == null ? View.GONE : View.VISIBLE);
     }
 
-    /** Getting Started, laid out like KartPad's. */
+    /** Getting Started. */
     private void showHelp() {
         final LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setPadding(dp(24), dp(16), dp(24), dp(16));
         section(column, "1. Import Super Paper Mario", DOLPHIN_STEPS);
-        section(column, "2. Play", "Tap Play. For LAN play, move up to the Couch button at the top right of the save file screen and switch it to LAN; "
-                + "every player imports their own game.");
+        section(column, "2. Play", "Tap Play. On the screen: the stick is under your left thumb, 2 jumps, 1 uses your Pixl, "
+                + "A flips, and SHAKE (or shaking the phone) is the Wii Remote's shake. Drag anywhere clear of "
+                + "the buttons to aim Tippi. A controller works too.");
+        section(column, "3. Make it yours", "In the game, the menu button or Back opens Options. Controls has the "
+                + "buttons' size, place and look, the stick, the shake and the vibration.");
         section(column, "Stuck on a step?", "The GitHub page covers the supported game, the steps above "
                 + "and common problems.");
-        column.addView(link("Setup Guide on GitHub", v -> openWeb(PROJECT_URL + "#getting-the-game-files")));
+        column.addView(link("Project page on GitHub", v -> openWeb(PROJECT_URL)));
         final TextView version = text("Super Paper Mario " + versionText(), 13);
         version.setGravity(Gravity.START);
         version.setTextColor(Color.rgb(170, 178, 186));

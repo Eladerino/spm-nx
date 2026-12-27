@@ -12,7 +12,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 
 /**
  * Where the game's files live on the phone.
@@ -114,69 +113,69 @@ final class AppFiles {
         writeText(stampFile, stamp);
     }
 
+    static File configFile(Context context) { return new File(dataDir(context), "Config.toml"); }
+
     /**
-     * Writes Config.toml from the settings before every start. The runtime reads it once at boot;
-     * changes made while playing go through JNI as well and are saved here the next time.
+     * Before every start: where the game's files are, and the few choices that suit a phone, for a
+     * player who has made none. Everything else in Config.toml is the player's and stays.
      */
-    static void writeConfig(Context context, AppSettings settings) throws IOException {
-        final File config = new File(dataDir(context), "Config.toml");
-        final String game = gameDir(context).getAbsolutePath().replace('\\', '/');
-        final String text = "# Written by the app before every start; change settings in the game menu.\n"
-                + "\n[video]\n"
-                + "aspect_mode = " + settings.aspectMode() + "\n"
-                + "gpu_compat = " + settings.gpuCompat() + "\n"
-                + "resolution_multiplier = " + String.format(Locale.ROOT, "%.2f", settings.resolutionScale()) + "\n"
-                + "frame_interpolation_fps = 0\n"
-                + "graphics_api = \"auto\"\n"
-                + "skip_unready_pipelines = true\n"
-                + "disable_copy_filter = true\n"
-                + "show_fps = " + settings.showFps() + "\n"
-                + "spinning_coins = " + settings.spinningCoins() + "\n"
-                + "frame_graph = " + settings.frameGraph() + "\n"
-                + "texture_replacements = false\n"
-                + "texture_dumps = false\n"
-                + "\n[audio]\n"
-                + "volume = 1.0\n"
-                + "muted = false\n"
-                + "attenuate_music_when_media_plays = false\n"
-                + "mix_worker = true\n"
-                + "\n[network]\nenabled = false\n"
-                + "\n[discord]\nenabled = false\n"
-                + "\n[paths]\n"
-                + "dvd_root = '" + game + "'\n";
-        final String kept = keptSections(config);
-        // Touch Tippi defaults on for the app: a phone aims the pointer with a finger, and
-        // the on-screen pad forwards empty-space drags for exactly this. Written only
-        // while no [input] table carries the choice; the overlay row writes it after
-        // that, and keptSections then keeps the player's own value like any other.
-        final String tippi = kept.contains("touch_tippi") ? "" : "\n[input]\ntouch_tippi = true\n";
-        writeText(config, text + kept + tippi);
+    static void prepareConfig(Context context) throws IOException {
+        final ConfigToml config = new ConfigToml(configFile(context));
+        config.set("paths", "dvd_root", "'" + gameDir(context).getAbsolutePath() + "'");
+        config.ensure("video", "aspect_mode", String.valueOf(AppSettings.ASPECT_FILL));
+        config.ensure("video", "resolution_multiplier", "1.50");
+        config.ensure("audio", "mix_worker", "true");
+        config.set("network", "enabled", "false");
+        config.set("discord", "enabled", "false");
+        config.save();
     }
 
-    /** Tables of the old Config.toml the app doesn't write (the game's own: keyboard keybinds...). */
-    private static final java.util.Set<String> APP_TABLES =
-            new java.util.HashSet<>(java.util.Arrays.asList("video", "audio", "network", "discord", "paths"));
-
-    private static String keptSections(File config) {
-        if (!config.isFile()) return "";
-        final StringBuilder kept = new StringBuilder();
-        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(
-                new java.io.FileInputStream(config), java.nio.charset.StandardCharsets.UTF_8))) {
-            boolean keep = false;
-            String line;
-            while ((line = in.readLine()) != null) {
-                final String trimmed = line.trim();
-                if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-                    final String name = trimmed.substring(1, trimmed.length() - 1).trim();
-                    keep = !APP_TABLES.contains(name);
-                    if (keep) kept.append('\n');
-                }
-                if (keep) kept.append(line).append('\n');
+    /** The Developer page's Clear shader cache leaves this for the next start: the caches can't go while in use. */
+    static void clearShaderCacheIfAsked(Context context) {
+        final File asked = new File(dataDir(context), "shader_cache.clear");
+        if (!asked.exists()) return;
+        final File cache = new File(dataDir(context), "Cache");
+        for (String db : new String[] {"pipeline_cache.db", "dawn_cache.db"}) {
+            for (String part : new String[] {"", "-wal", "-shm", "-journal"}) {
+                final File file = new File(cache, db + part);
+                if (file.exists() && !file.delete()) android.util.Log.w("SPM", "could not delete " + file.getName());
             }
-        } catch (IOException e) {
-            android.util.Log.w("SPM", "could not read the old Config.toml", e);
         }
-        return kept.toString();
+        if (!asked.delete()) android.util.Log.w("SPM", "could not delete " + asked.getName());
+    }
+
+    /**
+     * A picked document copied into `folder` of the game's data (mods, cheats) under its own name.
+     * Null when it arrived, else why not.
+     */
+    static String addFile(Context context, android.net.Uri document, String folder, String ending) {
+        String name = null;
+        try (android.database.Cursor c = context.getContentResolver().query(document,
+                new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) name = c.getString(0);
+        } catch (RuntimeException e) {
+            android.util.Log.w("SPM", "no name for the picked file", e);
+        }
+        name = name == null ? "" : name.replaceAll("[/\\\\:*?\"<>|\\p{Cntrl}]", "_");
+        if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(ending) || name.length() == ending.length()) {
+            return "That isn't a " + ending + " file.";
+        }
+        final File dir = new File(dataDir(context), folder);
+        final File part = new File(dir, name + ".part");
+        try {
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + folder);
+            try (InputStream in = context.getContentResolver().openInputStream(document);
+                 OutputStream out = new FileOutputStream(part)) {
+                if (in == null) throw new IOException("it can't be opened");
+                copy(in, out);
+            }
+            if (!part.renameTo(new File(dir, name))) throw new IOException("it can't be put in " + folder);
+            return null;
+        } catch (IOException | RuntimeException e) {
+            //noinspection ResultOfMethodCallIgnored
+            part.delete();
+            return "Could not add " + name + ": " + e.getMessage();
+        }
     }
 
     private static String apkStamp(Context context) {

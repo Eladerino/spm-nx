@@ -2,8 +2,17 @@ package com.wiicompiled.spm;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.Log;
 
-/** Player settings, kept in one SharedPreferences file shared by the launcher and the game. */
+import java.io.File;
+import java.io.IOException;
+import java.util.Locale;
+
+/**
+ * The start screen's side of the settings. They live in Config.toml with the rest of the game's
+ * (ConfigToml), so the start screen and the game's Options menu always show the same thing; only
+ * Skip Start Menu, which the game knows nothing of, is the app's own.
+ */
 final class AppSettings {
     static final int ASPECT_4_3 = 0;
     static final int ASPECT_16_9 = 1;
@@ -14,53 +23,67 @@ final class AppSettings {
     static final int GPU_COMPAT_ON = 1;
     static final int GPU_COMPAT_OFF = 2;
 
-    /** Render scales offered in the menu; 1x renders 480 lines, whatever the aspect; 0 the screen's own. */
-    static final float[] RESOLUTION_SCALES = {0f, 0.5f, 0.75f, 1f, 1.5f, 2f, 3f, 4f};
+    /** Render scales the game takes; 1x renders 480 lines, whatever the aspect; 0 the screen's own. */
+    static final float[] RESOLUTION_SCALES = {0f, 0.5f, 0.75f, 1f, 1.5f, 2f, 2.25f, 3f, 4f};
+    static final float RESOLUTION_DEFAULT = 1.5f;
 
-    private static final String FILE = "settings";
     private final SharedPreferences prefs;
+    private final File file;
 
     AppSettings(Context context) {
-        // Both processes (launcher and :game) read it. Writes use commit(): the game process is
-        // ended right after its menu closes, which would drop a pending apply().
-        prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+        prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        file = AppFiles.configFile(context);
     }
 
-    int aspectMode() { return prefs.getInt("aspect_mode", ASPECT_FILL); }
-    void setAspectMode(int mode) { prefs.edit().putInt("aspect_mode", mode).commit(); }
+    private interface Reader<T> { T read(ConfigToml config); }
 
-    float resolutionScale() { return prefs.getFloat("resolution_scale", 1f); }
-    void setResolutionScale(float scale) { prefs.edit().putFloat("resolution_scale", scale).commit(); }
+    private <T> T read(Reader<T> reader, T otherwise) {
+        try {
+            return reader.read(new ConfigToml(file));
+        } catch (IOException e) {
+            Log.w("SPM", "could not read Config.toml", e);
+            return otherwise;
+        }
+    }
 
-    int gpuCompat() { return prefs.getInt("gpu_compat", GPU_COMPAT_AUTO); }
-    void setGpuCompat(int mode) { prefs.edit().putInt("gpu_compat", mode).commit(); }
+    private void write(String table, String key, String value) {
+        try {
+            final ConfigToml config = new ConfigToml(file);
+            config.set(table, key, value);
+            config.save();
+        } catch (IOException e) {
+            Log.w("SPM", "could not save Config.toml", e);
+        }
+    }
 
-    boolean showFps() { return prefs.getBoolean("show_fps", false); }
-    void setShowFps(boolean show) { prefs.edit().putBoolean("show_fps", show).commit(); }
-    boolean spinningCoins() { return prefs.getBoolean("spinning_coins", true); }
-    void setSpinningCoins(boolean on) { prefs.edit().putBoolean("spinning_coins", on).commit(); }
+    int aspectMode() { return read(c -> c.getInt("video", "aspect_mode", ASPECT_FILL), ASPECT_FILL); }
+    void setAspectMode(int mode) { write("video", "aspect_mode", String.valueOf(mode)); }
 
-    boolean frameGraph() { return prefs.getBoolean("frame_graph", false); }
-    void setFrameGraph(boolean on) { prefs.edit().putBoolean("frame_graph", on).commit(); }
+    float resolutionScale() {
+        return read(c -> c.getFloat("video", "resolution_multiplier", RESOLUTION_DEFAULT), RESOLUTION_DEFAULT);
+    }
+    void setResolutionScale(float scale) {
+        write("video", "resolution_multiplier", String.format(Locale.ROOT, "%.2f", scale));
+    }
 
-    boolean touchControls() { return prefs.getBoolean("touch_controls", true); }
-    void setTouchControls(boolean on) { prefs.edit().putBoolean("touch_controls", on).commit(); }
+    int gpuCompat() { return read(c -> c.getInt("video", "gpu_compat", GPU_COMPAT_AUTO), GPU_COMPAT_AUTO); }
+    void setGpuCompat(int mode) { write("video", "gpu_compat", String.valueOf(mode)); }
 
-    float touchOpacity() { return prefs.getFloat("touch_opacity", 0.6f); }
-    void setTouchOpacity(float opacity) { prefs.edit().putFloat("touch_opacity", opacity).commit(); }
+    boolean showFps() { return read(c -> c.getBoolean("video", "show_fps", false), false); }
+    void setShowFps(boolean show) { write("video", "show_fps", String.valueOf(show)); }
 
-    boolean motionTilt() { return prefs.getBoolean("motion_tilt", true); }
-    void setMotionTilt(boolean on) { prefs.edit().putBoolean("motion_tilt", on).commit(); }
+    /** One of the on-screen controls' settings (TouchSettings). */
+    int touch(int id) {
+        final int at = read(c -> c.getInt("touch", TouchSettings.KEY[id], TouchSettings.DEFAULT[id]), TouchSettings.DEFAULT[id]);
+        return Math.max(0, Math.min(TouchSettings.STEPS[id] - 1, at));
+    }
+    void stepTouch(int id) {
+        write("touch", TouchSettings.KEY[id], String.valueOf((touch(id) + 1) % TouchSettings.STEPS[id]));
+    }
 
-    boolean motionShake() { return prefs.getBoolean("motion_shake", true); }
-    void setMotionShake(boolean on) { prefs.edit().putBoolean("motion_shake", on).commit(); }
-
-    boolean haptics() { return prefs.getBoolean("haptics", true); }
-    void setHaptics(boolean on) { prefs.edit().putBoolean("haptics", on).commit(); }
-
-    /** Open the game straight away when the app starts; the in-game menu leads back here. */
+    /** Open the game straight away when the app starts; the game's Quit game leads back here. */
     boolean skipStartMenu() { return prefs.getBoolean("skip_start_menu", false); }
-    void setSkipStartMenu(boolean on) { prefs.edit().putBoolean("skip_start_menu", on).commit(); }
+    void setSkipStartMenu(boolean on) { prefs.edit().putBoolean("skip_start_menu", on).apply(); }
 
     /** "2× (960p)": the scale and the number of lines it renders, as the menu shows it. */
     static String resolutionLabel(float scale) {

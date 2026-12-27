@@ -10,12 +10,9 @@
     <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
 
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- LAN play: UDP between devices, and a multicast lock so the Wi-Fi driver hands the app the
-         broadcast packets rooms are discovered with. -->
+    <!-- The update check. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <application
         android:allowBackup="false"
@@ -45,5 +42,13 @@
             android:preferMinimalPostProcessing="true"
             android:theme="@style/GameTheme"
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation" />
+
+        <!-- Share logs. It runs beside the game, which packs what it serves. -->
+        <provider
+            android:name=".LogShareProvider"
+            android:authorities="${applicationId}.logs"
+            android:exported="false"
+            android:grantUriPermissions="true"
+            android:process=":game" />
     </application>
 </manifest>

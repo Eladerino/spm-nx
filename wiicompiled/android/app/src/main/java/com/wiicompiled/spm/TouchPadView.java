@@ -1,498 +1,372 @@
+/*
+ * GPL-3.0. The on-screen controls' layout editor, joystick area and floating joystick are Dan's
+ * design, from Phantom Tracks (DsPad.java), used with his leave and credited in the README; how
+ * they are drawn and fed here follows JSRF Encore's TouchPadView.java.
+ */
 package com.wiicompiled.spm;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.DashPathEffect;
+import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
-import android.util.SparseIntArray;
+import android.graphics.Typeface;
+import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 
+import java.util.Arrays;
+
 /**
- * The on-screen gamepad, presented as a Nintendo pad: a left stick and cross-pad under the
- * left thumb, the X/Y/A/B diamond under the right one, L/ZL and R/ZR along the top edge,
- * - and + in the middle. It reports positional gamepad state (SDL gamepad buttons and
- * axes), which the runtime resolves through its Nintendo pad layout, so the pad answers
- * to the same bindings, prompts and button icons as a connected Nintendo controller.
- *
- * <p>What a pad cannot do gets its own control: SHAKE (the R/ZR shake binding, as one
- * wide button), TILT L / TILT R (the remote's tilt channel), and the pointer: a finger
- * that lands on empty space steers Tippi's pointer while it drags, and a short tap off
- * the controls is passed on as a tap, as before.
- *
- * <p>Every finger is tracked on its own. Buttons are pressed by whatever is under the
- * finger and follow it as it slides, so a thumb can roll across the diamond; the stick
- * and the cross-pad are captured by the finger that lands on them and keep steering
- * until it lifts. The menu button only opens when a press both starts and ends on it.
+ * The on-screen Wii Remote, over the game: PadModel decides what every finger does, this draws it
+ * and hands it the fingers. While one of the game's own menus takes touches (the Options menu, the
+ * swap ring, the start screen) nothing is drawn and every finger goes to that menu.
  */
-final class TouchPadView extends View {
-    /** Positional bits as the native side expects them (bit i = SDL_GamepadButton i). */
-    static final int SOUTH = 1 << 0;    // the diamond's bottom button (Nintendo B)
-    static final int EAST = 1 << 1;     // right (Nintendo A)
-    static final int WEST = 1 << 2;     // left (Nintendo Y)
-    static final int NORTH = 1 << 3;    // top (Nintendo X)
-    static final int BACK = 1 << 4;     // -
-    static final int START = 1 << 6;    // +
-    static final int L = 1 << 9;
-    static final int R = 1 << 10;
-    static final int DPAD_UP = 1 << 11, DPAD_DOWN = 1 << 12, DPAD_LEFT = 1 << 13, DPAD_RIGHT = 1 << 14;
-    /** Local extras, folded into the reported state by update(). */
-    private static final int ZL = 1 << 20, ZR = 1 << 21;          // the trigger axes
-    private static final int SHAKE = 1 << 22;                      // R and ZR together
-    private static final int TILT_LEFT = 1 << 23, TILT_RIGHT = 1 << 24;
-    private static final int MENU = 1 << 25;
-
-    private static final int MODE_BUTTONS = 1;  // the finger presses whatever control it is over
-    private static final int MODE_STICK = 2;    // the finger holds the stick until lifted
-    private static final int MODE_PAD = 3;      // the finger steers the cross-pad until lifted
-    private static final int MODE_POINTER = 4;  // the finger steers the pointer (and may be a tap)
-    private static final int MODE_MENU = 5;     // the press started on the menu button
-
+final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
     interface Listener {
-        /** The pad's state whenever it changes: positional buttons, stick and triggers (-1..1, 0..1), tilt buttons. */
-        void onTouchPad(int buttons, float stickX, float stickY, float leftTrigger, float rightTrigger, float tilt);
-        void onMenu();
-        /** A tap on the game while its menus are up (menu mode), as fractions of the view. */
-        void onTap(float x, float y);
-        /** A finger steering the pointer: fractions of the view, down while it drags. */
-        void onPointer(float x, float y, boolean down);
+        /** PadModel's bits (VirtualRemote::TouchButton), SHAKE, and how far the stick is pushed across. */
+        void onPad(int buttons, boolean shake, float stickX);
+        void onAim(float x, float y, boolean down);
+        void onMenuButton();
+        void onSwap(boolean pixl);
+        /** A finger while a menu is up. phase: 0 down, 1 move, 2 up, 3 cancelled. */
+        void onMenuTouch(int id, int phase, float x, float y);
+        void onInsets(float left, float right);
     }
 
-    private static final class Button {
-        final int bit;
-        final String label;
-        final float reach;  // hit radius as a multiple of the drawn radius
-        float x, y, r;
-        Button(int bit, String label, float reach) { this.bit = bit; this.label = label; this.reach = reach; }
-        boolean hit(float px, float py) {
-            final float dx = px - x, dy = py - y, radius = r * reach;
-            return dx * dx + dy * dy <= radius * radius;
-        }
-    }
+    private static final float[] OPACITY = {0.85f, 0.6f, 0.4f, 0.25f};
+    /* What each button is called: the Wii Remote's own name, as the game's prompts show it, and what it does. */
+    private static final String[] NAME = {"", "2", "1", "A", "SHAKE", "swap", "swap", "−", "+", ""};
+    private static final String[] DOES = {"", "jump", "Pixl", "flip", "", "hero", "Pixl", "", "", ""};
+    private static final String[] TOOLS = {"Smaller", "Bigger", "Hide / show", "Reset all", "Done"};
+    private static final int INK = Color.rgb(70, 70, 74), WHITE = Color.WHITE, PICKED = Color.rgb(255, 224, 92);
 
-    private static final class Pill {
-        final int bit;
-        final String label;
-        final RectF rect = new RectF();
-        Pill(int bit, String label) { this.bit = bit; this.label = label; }
-        boolean hit(float px, float py) {
-            return px >= rect.left - rect.height() * 0.2f && px <= rect.right + rect.height() * 0.2f
-                    && py >= rect.top - rect.height() * 0.35f && py <= rect.bottom + rect.height() * 0.35f;
-        }
-    }
-
-    private final Button[] buttons = {
-        new Button(NORTH, "X", 1.3f), new Button(WEST, "Y", 1.3f),
-        new Button(EAST, "A", 1.3f), new Button(SOUTH, "B", 1.3f),
-        new Button(BACK, "−", 1.35f), new Button(START, "+", 1.35f),
-    };
-    private final Pill[] pills = {
-        new Pill(L, "L"), new Pill(ZL, "ZL"), new Pill(R, "R"), new Pill(ZR, "ZR"),
-        new Pill(SHAKE, "SHAKE"), new Pill(TILT_LEFT, "TILT L"), new Pill(TILT_RIGHT, "TILT R"),
-        new Pill(MENU, "MENU"),
-    };
-    private float stickX, stickY, stickBaseR, stickTravel, stickKnobR;
-    private float padX, padY, padR;
-    private final SparseIntArray pointerModes = new SparseIntArray();  // pointer id -> MODE_*
-    private final SparseIntArray pointerBits = new SparseIntArray();   // pointer id -> bits it holds
-    private final android.util.SparseArray<float[]> tapStarts = new android.util.SparseArray<>();
-    private final android.util.SparseLongArray tapTimes = new android.util.SparseLongArray();
-    private int stickPointer = -1;
-    private float stickVecX, stickVecY;  // the stick's current throw, -1..1, y down
-    private int sentButtons;
-    private float sentStickX, sentStickY, sentLeftTrigger, sentRightTrigger, sentTilt;
-    private Listener listener;
-    private float opacity = 0.6f;
-    private boolean controlsVisible = true;
-    private boolean menuMode;  // the game's menus are up: no pad, taps go to the game
-    private boolean haptics = true;
-
-    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Listener listener;
+    private final PadModel pad = new PadModel(this, this);
+    private final SharedPreferences layouts;
+    private final float dp;
+    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG),
+            text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final DashPathEffect dashes;
+    private final RectF box = new RectF();
     private final Path arrow = new Path();
-    private final RectF rect = new RectF();
+    private TouchSettings set = new TouchSettings();
+    private boolean menu;
+    private float insetL, insetR;
+    private int sentButtons;
+    private boolean sentShake;
+    private float sentStick;
 
-    TouchPadView(Context context) {
+    TouchPadView(Context context, Listener listener) {
         super(context);
-        stroke.setStyle(Paint.Style.STROKE);
+        this.listener = listener;
+        dp = context.getResources().getDisplayMetrics().density;
+        layouts = context.getSharedPreferences("touch_layout", Context.MODE_PRIVATE);
+        line.setStyle(Paint.Style.STROKE);
         text.setTextAlign(Paint.Align.CENTER);
-        text.setFakeBoldText(true);
+        text.setTypeface(Typeface.create("sans-serif-rounded", Typeface.BOLD));
+        dashes = new DashPathEffect(new float[] {6 * dp, 5 * dp}, 0);
+        setHapticFeedbackEnabled(true);
         setFocusable(false);
     }
 
-    void setListener(Listener listener) { this.listener = listener; }
+    // ---- what the activity sets --------------------------------------------------------------
 
-    void setOpacity(float opacity) { this.opacity = opacity; invalidate(); }
-
-    void setHaptics(boolean haptics) { this.haptics = haptics; }
-
-    /** Hidden controls still leave the menu button, so the settings stay reachable. */
-    void setControlsVisible(boolean visible) {
-        controlsVisible = visible;
-        release();
-        invalidate();
+    void settings(TouchSettings s) {
+        set = s;
+        pad.settings(s);
+        changed();
     }
 
-    /**
-     * Menu mode, while the game's own menus are up (title, file select, player count, LAN menus):
-     * the pad is hidden apart from the menu button, and a tap on the game is passed on as one.
-     */
-    void setMenuMode(boolean on) {
-        if (menuMode == on) return;
-        menuMode = on;
-        release();
-        invalidate();
+    /** False: only the menu button (a controller is connected, or the controls are off). */
+    void showControls(boolean show) {
+        pad.showControls(show);
+        changed();
     }
 
-    private boolean showsControls() { return controlsVisible && !menuMode; }
+    /** One of the game's menus takes every touch, or has gone again. */
+    void setMenu(boolean up) {
+        if (up == menu) return;
+        menu = up;
+        release();
+    }
 
-    /** Lets go of everything, e.g. when the app loses focus or a menu opens. */
+    void edit(int mode) {
+        text.setTextSize(15 * dp);
+        final float[] widths = new float[TOOLS.length];
+        for (int t = 0; t < TOOLS.length; ++t) widths[t] = text.measureText(TOOLS[t]) + 32 * dp;
+        pad.edit(mode);
+        pad.toolSizes(widths, 48 * dp);
+        changed();
+    }
+
+    boolean editing() { return pad.mode() != PadModel.PLAY; }
+
+    /** Back while editing: Done. */
+    void stopEditing() { edit(PadModel.PLAY); }
+
+    /** Lets go of everything (a dialog, a menu or another app took the screen). */
     void release() {
-        for (int i = 0; i < pointerModes.size(); ++i) {
-            if (pointerModes.valueAt(i) == MODE_POINTER && !menuMode && listener != null) {
-                listener.onPointer(0, 0, false);
-            }
-        }
-        pointerModes.clear();
-        pointerBits.clear();
-        stickPointer = -1;
-        stickVecX = 0;
-        stickVecY = 0;
-        update();
+        pad.release();
+        changed();
     }
 
-    @Override
-    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-        super.onSizeChanged(w, h, oldw, oldh);
-        layoutControls(w, h);
+    // ---- PadModel's side ---------------------------------------------------------------------
+
+    @Override public void buzz() {
+        if (set.on(TouchSettings.VIBRATE)) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
     }
+    @Override public void menu() { listener.onMenuButton(); }
+    @Override public void swap(boolean pixl) { listener.onSwap(pixl); }
+    @Override public void aim(float x, float y, boolean down) { listener.onAim(x, y, down); }
+    @Override public void editorClosed() { invalidate(); }
+
+    @Override public String get(String key) { return layouts.getString(key, null); }
+    @Override public void put(String key, String value) {
+        if (value == null) layouts.edit().remove(key).apply();
+        else layouts.edit().putString(key, value).apply();
+    }
+
+    private final Runnable shakeOver = this::changed;
+
+    /** Tells the game what is held now, and draws it. */
+    private void changed() {
+        final int buttons = pad.buttons();
+        final boolean shake = pad.shaking(SystemClock.uptimeMillis());
+        final float x = pad.stickX();
+        if (buttons != sentButtons || shake != sentShake || x != sentStick) {
+            sentButtons = buttons;
+            sentShake = shake;
+            sentStick = x;
+            listener.onPad(buttons, shake, x);
+        }
+        removeCallbacks(shakeOver);
+        if (shake && !pad.held(PadModel.SHAKE)) postDelayed(shakeOver, 20);
+        invalidate();
+    }
+
+    // ---- the view ----------------------------------------------------------------------------
 
     @Override
     public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-        layoutControls(getWidth(), getHeight());
+        final Insets cut = insets.getInsets(WindowInsets.Type.displayCutout());
+        if (cut.left != insetL || cut.right != insetR) {
+            insetL = cut.left;
+            insetR = cut.right;
+            layout(getWidth(), getHeight());
+        }
         return super.onApplyWindowInsets(insets);
     }
 
-    private void layoutControls(int w, int h) {
-        if (w == 0 || h == 0) return;
-        // Keep the thumbs' controls clear of a camera cutout on either short edge.
-        float left = 0, right = 0;
-        final WindowInsets insets = getRootWindowInsets();
-        if (insets != null && insets.getDisplayCutout() != null) {
-            left = insets.getDisplayCutout().getSafeInsetLeft();
-            right = insets.getDisplayCutout().getSafeInsetRight();
-        }
-        final float u = h;  // everything scales with the short side
-        stickBaseR = 0.125f * u;
-        stickTravel = 0.082f * u;
-        stickKnobR = 0.052f * u;
-        stickX = left + 0.20f * u;
-        stickY = 0.36f * u;
-        padR = 0.105f * u;
-        padX = left + 0.20f * u;
-        padY = 0.75f * u;
-        final float fx = w - right - 0.20f * u, fy = 0.58f * u, off = 0.10f * u, fr = 0.058f * u;
-        place(NORTH, fx, fy - off, fr);
-        place(WEST, fx - off, fy, fr);
-        place(EAST, fx + off, fy, fr);
-        place(SOUTH, fx, fy + off, fr);
-        place(BACK, w / 2f - 0.115f * u, 0.065f * u, 0.030f * u);
-        place(START, w / 2f + 0.045f * u, 0.065f * u, 0.030f * u);
-        placePill(L, left + 0.13f * u, 0.062f * u, 0.15f * u, 0.048f * u);
-        placePill(ZL, left + 0.325f * u, 0.062f * u, 0.11f * u, 0.048f * u);
-        placePill(R, w - right - 0.13f * u, 0.062f * u, 0.15f * u, 0.048f * u);
-        placePill(ZR, w - right - 0.325f * u, 0.062f * u, 0.11f * u, 0.048f * u);
-        placePill(SHAKE, fx, 0.86f * u, 0.19f * u, 0.052f * u);
-        placePill(TILT_LEFT, w / 2f - 0.105f * u, 0.90f * u, 0.115f * u, 0.048f * u);
-        placePill(TILT_RIGHT, w / 2f + 0.105f * u, 0.90f * u, 0.115f * u, 0.048f * u);
-        placePill(MENU, w / 2f + 0.175f * u, 0.065f * u, 0.095f * u, 0.048f * u);
-        invalidate();
+    @Override
+    protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+        layout(w, h);
     }
 
-    private void place(int bit, float x, float y, float r) {
-        for (Button b : buttons) {
-            if (b.bit == bit) { b.x = x; b.y = y; b.r = r; }
-        }
-    }
-
-    private void placePill(int bit, float cx, float cy, float w, float h) {
-        for (Pill p : pills) {
-            if (p.bit == bit) p.rect.set(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
-        }
-    }
-
-    private Pill pill(int bit) {
-        for (Pill p : pills) {
-            if (p.bit == bit) return p;
-        }
-        return null;
+    private void layout(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        pad.resize(w, h, dp, insetL, insetR);
+        listener.onInsets(insetL / w, insetR / w);
+        // A thumb that starts at the edge is on the stick, not the system's Back gesture (Android
+        // lets an app keep 200 dp of each side).
+        final int top = (int) (h - 200 * dp);
+        setSystemGestureExclusionRects(Arrays.asList(new Rect(0, top, w / 4, h), new Rect(w - w / 4, top, w, h)));
+        changed();
     }
 
     @Override
+    @SuppressWarnings("ClickableViewAccessibility")
     public boolean onTouchEvent(MotionEvent e) {
-        final int action = e.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            final int i = e.getActionIndex();
-            tapStarts.put(e.getPointerId(i), new float[] {e.getX(i), e.getY(i)});
-            tapTimes.put(e.getPointerId(i), e.getEventTime());
-            press(e.getPointerId(i), e.getX(i), e.getY(i));
-        } else if (action == MotionEvent.ACTION_MOVE) {
-            for (int i = 0; i < e.getPointerCount(); ++i) {
-                slide(e.getPointerId(i), e.getX(i), e.getY(i));
+        final int action = e.getActionMasked(), i = e.getActionIndex();
+        final long now = e.getEventTime();
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (action == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e);
+                if (menu) menuTouch(e, i, 0);
+                else pad.down(e.getPointerId(i), e.getX(i), e.getY(i), now);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                for (int p = 0; p < e.getPointerCount(); ++p) {
+                    if (menu) menuTouch(e, p, 1);
+                    else pad.move(e.getPointerId(p), e.getX(p), e.getY(p), now);
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP: {
+                // A palm the system took back is no press.
+                final boolean cancelled = (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
+                if (menu) menuTouch(e, i, cancelled ? 3 : 2);
+                else pad.up(e.getPointerId(i), e.getX(i), e.getY(i), cancelled);
+                break;
             }
-        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
-                || action == MotionEvent.ACTION_CANCEL) {
-            final int i = e.getActionIndex();
-            final int id = e.getPointerId(i);
-            final int mode = pointerModes.get(id, 0);
-            final boolean openMenu = mode == MODE_MENU && pill(MENU).hit(e.getX(i), e.getY(i));
-            final float[] start = tapStarts.get(id);
-            if (mode == MODE_POINTER && start != null && listener != null
-                    && Math.hypot(e.getX(i) - start[0], e.getY(i) - start[1]) < 0.06f * getHeight()
-                    && e.getEventTime() - tapTimes.get(id) < 800 && getWidth() > 0 && getHeight() > 0) {
-                listener.onTap(e.getX(i) / getWidth(), e.getY(i) / getHeight());
-            }
-            if (mode == MODE_POINTER && !menuMode && listener != null) {
-                listener.onPointer(e.getX(i) / getWidth(), e.getY(i) / getHeight(), false);
-            }
-            if (mode == MODE_STICK) {
-                stickPointer = -1;
-                stickVecX = 0;
-                stickVecY = 0;
-            }
-            tapStarts.remove(id);
-            tapTimes.delete(id);
-            pointerModes.delete(id);
-            pointerBits.delete(id);
-            if (openMenu && listener != null) {
-                listener.onMenu();
-            }
+            case MotionEvent.ACTION_CANCEL:
+                for (int p = 0; p < e.getPointerCount(); ++p) {
+                    if (menu) menuTouch(e, p, 3);
+                    else pad.up(e.getPointerId(p), e.getX(p), e.getY(p), true);
+                }
+                break;
+            default:
+                return super.onTouchEvent(e);
         }
-        update();
+        changed();
         return true;
     }
 
-    private void press(int id, float x, float y) {
-        if (pill(MENU).hit(x, y)) {
-            pointerModes.put(id, MODE_MENU);
-            pointerBits.put(id, MENU);
-        } else if (!showsControls()) {
-            pointerModes.put(id, MODE_POINTER);
-            pointerBits.put(id, 0);
-        } else if (onStick(x, y)) {
-            pointerModes.put(id, MODE_STICK);
-            pointerBits.put(id, 0);
-            stickPointer = id;
-            steerStick(x, y);
-        } else if (onPad(x, y)) {
-            pointerModes.put(id, MODE_PAD);
-            pointerBits.put(id, padDirection(x, y));
-        } else {
-            final int bits = controlsAt(x, y);
-            if (bits != 0) {
-                pointerModes.put(id, MODE_BUTTONS);
-                pointerBits.put(id, bits);
-            } else {
-                pointerModes.put(id, MODE_POINTER);
-                pointerBits.put(id, 0);
-                if (listener != null) listener.onPointer(x / getWidth(), y / getHeight(), true);
-            }
-        }
+    private void menuTouch(MotionEvent e, int i, int phase) {
+        listener.onMenuTouch(e.getPointerId(i), phase, e.getX(i) / Math.max(1, getWidth()), e.getY(i) / Math.max(1, getHeight()));
     }
 
-    private void slide(int id, float x, float y) {
-        final int mode = pointerModes.get(id, 0);
-        if (mode == MODE_STICK) {
-            steerStick(x, y);
-        } else if (mode == MODE_PAD) {
-            pointerBits.put(id, padDirection(x, y));
-        } else if (mode == MODE_BUTTONS) {
-            if (onPad(x, y)) {
-                pointerModes.put(id, MODE_PAD);
-                pointerBits.put(id, padDirection(x, y));
-            } else {
-                pointerBits.put(id, controlsAt(x, y));
-            }
-        } else if (mode == MODE_POINTER) {
-            if (!menuMode && listener != null && getWidth() > 0 && getHeight() > 0) {
-                listener.onPointer(x / getWidth(), y / getHeight(), true);
-            }
-        } else if (mode == MODE_MENU) {
-            pointerBits.put(id, pill(MENU).hit(x, y) ? MENU : 0);
-        }
-    }
-
-    private void steerStick(float x, float y) {
-        float dx = (x - stickX) / stickTravel, dy = (y - stickY) / stickTravel;
-        final float len = (float) Math.hypot(dx, dy);
-        if (len > 1) { dx /= len; dy /= len; }
-        stickVecX = dx;
-        stickVecY = dy;
-    }
-
-    private boolean onStick(float x, float y) {
-        final float dx = x - stickX, dy = y - stickY, reach = stickBaseR * 1.25f;
-        return dx * dx + dy * dy <= reach * reach;
-    }
-
-    private boolean onPad(float x, float y) {
-        final float dx = x - padX, dy = y - padY, reach = padR * 1.26f;
-        return dx * dx + dy * dy <= reach * reach;
-    }
-
-    /** Every round button and pill under the point; never the menu. */
-    private int controlsAt(float x, float y) {
-        if (!showsControls()) return 0;
-        int bits = 0;
-        for (Button b : buttons) {
-            if (b.hit(x, y)) bits |= b.bit;
-        }
-        for (Pill p : pills) {
-            if (p.bit != MENU && p.hit(x, y)) bits |= p.bit;
-        }
-        return bits;
-    }
-
-    /** Eight-way: a direction counts within 67.5 degrees of its axis, so diagonals press two. */
-    private int padDirection(float x, float y) {
-        final float dx = x - padX, dy = y - padY;
-        if (dx * dx + dy * dy < (0.22f * padR) * (0.22f * padR)) return 0;
-        int bits = 0;
-        final float slope = 0.4142136f;  // tan(22.5 degrees)
-        if (Math.abs(dx) >= slope * Math.abs(dy)) bits |= dx < 0 ? DPAD_LEFT : DPAD_RIGHT;
-        if (Math.abs(dy) >= slope * Math.abs(dx)) bits |= dy < 0 ? DPAD_UP : DPAD_DOWN;
-        return bits;
-    }
-
-    /** Recompute the pad's state from every finger and report it when it changed. */
-    private void update() {
-        int bits = 0;
-        for (int i = 0; i < pointerBits.size(); ++i) {
-            bits |= pointerBits.valueAt(i);
-        }
-        final int outButtons = (bits & 0x7FFF) | ((bits & SHAKE) != 0 ? R : 0);
-        final float lt = (bits & ZL) != 0 ? 1f : 0f;
-        final float rt = (bits & ZR) != 0 || (bits & SHAKE) != 0 ? 1f : 0f;
-        final float tilt = ((bits & TILT_RIGHT) != 0 ? 1f : 0f) - ((bits & TILT_LEFT) != 0 ? 1f : 0f);
-        final float sx = stickPointer >= 0 ? stickVecX : 0f;
-        final float sy = stickPointer >= 0 ? stickVecY : 0f;
-        if (outButtons == sentButtons && sx == sentStickX && sy == sentStickY
-                && lt == sentLeftTrigger && rt == sentRightTrigger && tilt == sentTilt) {
-            invalidate();
-            return;
-        }
-        final int pressed = outButtons & ~sentButtons;
-        sentButtons = outButtons;
-        sentStickX = sx;
-        sentStickY = sy;
-        sentLeftTrigger = lt;
-        sentRightTrigger = rt;
-        sentTilt = tilt;
-        if (pressed != 0 && haptics) {
-            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        }
-        if (listener != null) {
-            listener.onTouchPad(outButtons, sx, sy, lt, rt, tilt);
-        }
-        invalidate();
-    }
-
-    private int heldBits() {
-        int bits = 0;
-        for (int i = 0; i < pointerBits.size(); ++i) {
-            bits |= pointerBits.valueAt(i);
-        }
-        return bits;
-    }
+    // ---- drawing -----------------------------------------------------------------------------
 
     @Override
-    protected void onDraw(Canvas canvas) {
-        final int base = Math.round(255 * opacity);
-        final int held = heldBits();
-        if (showsControls()) {
-            drawStick(canvas, base);
-            drawPad(canvas, base);
-            for (Button b : buttons) {
-                drawButton(canvas, b, base, (held & b.bit) != 0);
-            }
-            for (Pill p : pills) {
-                drawPill(canvas, p, base, (held & p.bit) != 0);
-            }
+    protected void onDraw(Canvas c) {
+        if (menu) return;
+        final int mode = pad.mode();
+        if (mode == PadModel.EDIT_AREA) {
+            drawArea(c);
+            return;
+        }
+        final boolean edit = mode == PadModel.EDIT_LAYOUT;
+        if (edit) c.drawColor(Color.argb(110, 0, 0, 0));
+        final float strength = edit ? 1f : OPACITY[set.get(TouchSettings.OPACITY)];
+        for (int i = 0; i < PadModel.COUNT; ++i) {
+            if (edit) drawControl(c, i, pad.hidden(i) ? 0.4f : strength, pad.hidden(i));
+            else if (pad.shown(i)) drawControl(c, i, strength, false);
+        }
+        if (!edit) return;
+        final int picked = pad.picked();
+        if (picked >= 0) {
+            line.setPathEffect(null);
+            line.setColor(PICKED);
+            line.setStrokeWidth(3 * dp);
+            final float rx = pad.halfW(picked) + 6 * dp, ry = pad.halfH(picked) + 6 * dp, r = Math.min(rx, ry);
+            box.set(pad.x(picked) - rx, pad.y(picked) - ry, pad.x(picked) + rx, pad.y(picked) + ry);
+            c.drawRoundRect(box, r, r, line);
+        }
+        if (pad.dragging()) return;  // (the tools step aside, so a button can go anywhere)
+        drawTools(c, PadModel.T_SMALLER, picked < 0 ? "Drag a button to move it, or tap it to pick it."
+                : "Drag to move it. Pinch, or tap Smaller and Bigger, to size it.");
+    }
+
+    private static int fade(int colour, float a) {
+        return Color.argb(Math.round(255 * Math.max(0f, Math.min(1f, a))), Color.red(colour), Color.green(colour), Color.blue(colour));
+    }
+
+    private void write(Canvas c, String s, float x, float y, float size, float a) {
+        text.setTextSize(size);
+        final float at = y - (text.ascent() + text.descent()) / 2f;
+        text.setStyle(Paint.Style.STROKE);  // (an edge, so it reads over a white picture too)
+        text.setStrokeWidth(size * 0.16f);
+        text.setColor(fade(Color.BLACK, a * 0.6f));
+        c.drawText(s, x, at, text);
+        text.setStyle(Paint.Style.FILL);
+        text.setColor(fade(WHITE, a));
+        c.drawText(s, x, at, text);
+    }
+
+    private void drawControl(Canvas c, int i, float strength, boolean dashed) {
+        final boolean held = !editing() && pad.held(i);
+        // Letters and rings stay readable where the plate is faint.
+        final float ink = Math.min(1f, strength + 0.3f);
+        final float w = pad.halfW(i), h = pad.halfH(i);
+        final float x = i == PadModel.STICK ? pad.stickCentreX() : pad.x(i), y = i == PadModel.STICK ? pad.stickCentreY() : pad.y(i);
+        fill.setColor(fade(held && i != PadModel.STICK ? WHITE : INK, strength * (held ? 0.75f : 0.6f)));
+        line.setColor(fade(WHITE, ink));
+        line.setStrokeWidth(2 * dp);
+        line.setPathEffect(dashed ? dashes : null);
+        if (i == PadModel.STICK && pad.dpad()) {
+            drawDpad(c, x, y, w, ink);
         } else {
-            drawPill(canvas, pill(MENU), base, (held & MENU) != 0);
+            box.set(x - w, y - h, x + w, y + h);
+            final float r = Math.min(w, h);
+            c.drawRoundRect(box, r, r, fill);
+            c.drawRoundRect(box, r, r, line);
+        }
+        line.setPathEffect(null);
+        if (i == PadModel.STICK) {
+            if (pad.dpad()) return;
+            final float kx = x + pad.stickX() * w * 0.75f, ky = y + pad.stickY() * w * 0.75f;
+            fill.setColor(fade(WHITE, strength + 0.1f));
+            c.drawCircle(kx, ky, w * 0.46f, fill);
+        } else if (i == PadModel.MENU) {
+            line.setStrokeWidth(Math.max(2f, h * 0.16f));
+            for (int n = -1; n <= 1; ++n) c.drawLine(x - w * 0.42f, y + n * h * 0.34f, x + w * 0.42f, y + n * h * 0.34f, line);
+        } else if (i == PadModel.HERO || i == PadModel.PIXL) {
+            write(c, NAME[i], x, y - h * 0.27f, h * 0.44f, ink);
+            write(c, DOES[i], x, y + h * 0.27f, h * 0.44f, ink);
+        } else if (DOES[i].isEmpty()) {
+            write(c, NAME[i], x, y, h * (NAME[i].length() > 1 ? 0.8f : 1.2f), ink);
+        } else {
+            write(c, NAME[i], x, y - h * 0.14f, h * 0.8f, ink);
+            write(c, DOES[i], x, y + h * 0.5f, h * 0.32f, ink);
         }
     }
 
-    private void drawButton(Canvas canvas, Button b, int base, boolean down) {
-        fill.setColor(Color.argb(down ? base * 3 / 4 : base / 3, 255, 255, 255));
-        canvas.drawCircle(b.x, b.y, b.r, fill);
-        stroke.setStrokeWidth(Math.max(2f, b.r * 0.06f));
-        stroke.setColor(Color.argb(base, 255, 255, 255));
-        canvas.drawCircle(b.x, b.y, b.r, stroke);
-        text.setColor(Color.argb(Math.min(255, base + 60), down ? 30 : 255, down ? 30 : 255, down ? 30 : 255));
-        text.setTextSize(b.label.length() > 2 ? b.r * 0.42f : b.r * 0.9f);
-        canvas.drawText(b.label, b.x, b.y - (text.descent() + text.ascent()) / 2, text);
-    }
-
-    private void drawPill(Canvas canvas, Pill p, int base, boolean down) {
-        fill.setColor(Color.argb(down ? base * 3 / 4 : base / 3, 255, 255, 255));
-        final float radius = p.rect.height() / 2;
-        canvas.drawRoundRect(p.rect, radius, radius, fill);
-        stroke.setStrokeWidth(Math.max(2f, p.rect.height() * 0.05f));
-        stroke.setColor(Color.argb(base, 255, 255, 255));
-        canvas.drawRoundRect(p.rect, radius, radius, stroke);
-        text.setColor(Color.argb(Math.min(255, base + 60), down ? 30 : 255, down ? 30 : 255, down ? 30 : 255));
-        text.setTextSize(p.rect.height() * 0.42f);
-        canvas.drawText(p.label, p.rect.centerX(), p.rect.centerY() - (text.descent() + text.ascent()) / 2, text);
-    }
-
-    private void drawStick(Canvas canvas, int base) {
-        fill.setColor(Color.argb(base / 3, 255, 255, 255));
-        canvas.drawCircle(stickX, stickY, stickBaseR, fill);
-        stroke.setStrokeWidth(Math.max(2f, stickBaseR * 0.03f));
-        stroke.setColor(Color.argb(base, 255, 255, 255));
-        canvas.drawCircle(stickX, stickY, stickBaseR, stroke);
-        final boolean down = stickPointer >= 0;
-        final float kx = stickX + stickVecX * stickTravel, ky = stickY + stickVecY * stickTravel;
-        fill.setColor(Color.argb(down ? base * 3 / 4 : base / 2, 255, 255, 255));
-        canvas.drawCircle(kx, ky, stickKnobR, fill);
-        stroke.setColor(Color.argb(base, 255, 255, 255));
-        canvas.drawCircle(kx, ky, stickKnobR, stroke);
-    }
-
-    private void drawPad(Canvas canvas, int base) {
-        final float arm = padR * 0.36f;  // half the width of each bar
-        fill.setColor(Color.argb(base / 3, 255, 255, 255));
-        stroke.setStrokeWidth(Math.max(2f, padR * 0.025f));
-        stroke.setColor(Color.argb(base, 255, 255, 255));
-        rect.set(padX - padR, padY - arm, padX + padR, padY + arm);
-        canvas.drawRoundRect(rect, arm * 0.4f, arm * 0.4f, fill);
-        canvas.drawRoundRect(rect, arm * 0.4f, arm * 0.4f, stroke);
-        rect.set(padX - arm, padY - padR, padX + arm, padY + padR);
-        canvas.drawRoundRect(rect, arm * 0.4f, arm * 0.4f, fill);
-        canvas.drawRoundRect(rect, arm * 0.4f, arm * 0.4f, stroke);
-        drawArrow(canvas, base, DPAD_LEFT, -1, 0);
-        drawArrow(canvas, base, DPAD_RIGHT, 1, 0);
-        drawArrow(canvas, base, DPAD_UP, 0, -1);
-        drawArrow(canvas, base, DPAD_DOWN, 0, 1);
-    }
-
-    private void drawArrow(Canvas canvas, int base, int bit, int ux, int uy) {
-        final boolean down = (heldBits() & bit) != 0;
-        final float tipX = padX + ux * padR * 0.86f, tipY = padY + uy * padR * 0.86f;
-        final float backX = padX + ux * padR * 0.56f, backY = padY + uy * padR * 0.56f;
-        final float half = padR * 0.16f;
-        arrow.reset();
-        arrow.moveTo(tipX, tipY);
-        arrow.lineTo(backX - uy * half, backY - ux * half);
-        arrow.lineTo(backX + uy * half, backY + ux * half);
+    private void drawDpad(Canvas c, float x, float y, float r, float ink) {
+        final int held = pad.dpadHeld();
+        final int[] bits = {PadModel.RIGHT, PadModel.DOWN, PadModel.LEFT, PadModel.UP};
+        final float arm = r * 0.36f;
+        arrow.rewind();
+        arrow.moveTo(x - arm, y - r);
+        final float[][] corners = {{arm, -r}, {arm, -arm}, {r, -arm}, {r, arm}, {arm, arm}, {arm, r}, {-arm, r}, {-arm, arm},
+                {-r, arm}, {-r, -arm}, {-arm, -arm}};
+        for (float[] p : corners) arrow.lineTo(x + p[0], y + p[1]);
         arrow.close();
-        fill.setColor(Color.argb(down ? Math.min(255, base + 80) : base, 255, 255, 255));
-        canvas.drawPath(arrow, fill);
+        c.drawPath(arrow, fill);
+        c.drawPath(arrow, line);
+        for (int way = 0; way < 4; ++way) {
+            c.save();
+            c.rotate(way * 90, x, y);
+            arrow.rewind();
+            arrow.moveTo(x + r * 0.84f, y);
+            arrow.lineTo(x + r * 0.58f, y - r * 0.18f);
+            arrow.lineTo(x + r * 0.58f, y + r * 0.18f);
+            arrow.close();
+            fill.setColor(fade((held & bits[way]) != 0 ? PICKED : WHITE, ink));
+            c.drawPath(arrow, fill);
+            c.restore();
+        }
     }
+
+    private void drawArea(Canvas c) {
+        c.drawColor(Color.argb(110, 0, 0, 0));
+        final float[] a = pad.areaBox();
+        fill.setColor(fade(PICKED, 0.28f));
+        c.drawRect(a[0], a[1], a[2], a[3], fill);
+        final float grip = 20 * dp, middle = (a[1] + a[3]) / 2f;
+        fill.setColor(PICKED);
+        for (float x : new float[] {a[0], a[2]}) {
+            c.drawRect(x - 2 * dp, a[1], x + 2 * dp, a[3], fill);
+            c.drawCircle(Math.max(grip, Math.min(getWidth() - grip, x)), middle, grip, fill);
+        }
+        drawTools(c, PadModel.T_RESET, "Drag the two edges. The stick starts wherever your thumb lands between them.");
+    }
+
+    private void drawTools(Canvas c, int first, String say) {
+        final float[] top = pad.tool(first);
+        write(c, say, getWidth() / 2f, top[1] - 18 * dp, 15 * dp, 1f);
+        for (int t = first; t < TOOLS.length; ++t) {
+            final float[] r = pad.tool(t);
+            final boolean idle = first == PadModel.T_SMALLER && t <= PadModel.T_HIDE
+                    && (pad.picked() < 0 || (t == PadModel.T_HIDE && pad.picked() == PadModel.MENU));
+            box.set(r[0], r[1], r[2], r[3]);
+            fill.setColor(pad.toolHeld() == t ? Color.rgb(110, 110, 120) : Color.rgb(48, 48, 56));
+            fill.setAlpha(idle ? 110 : 235);
+            c.drawRoundRect(box, 12 * dp, 12 * dp, fill);
+            // Narrow screens squeeze the buttons: their words shrink with them.
+            text.setTextSize(15 * dp);
+            final float fit = Math.min(1f, (r[2] - r[0] - 12 * dp) / text.measureText(TOOLS[t]));
+            write(c, TOOLS[t], box.centerX(), box.centerY(), 15 * dp * fit, idle ? 0.4f : 1f);
+        }
+    }
+
 }

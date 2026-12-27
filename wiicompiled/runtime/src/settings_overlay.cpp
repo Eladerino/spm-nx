@@ -5437,7 +5437,7 @@ void AddTouchRows(std::vector<OptRow>& rows, bool touchTippi) {
     rows.push_back(SectionHeading("Phone motion"));
     choice(kShake, "Shake the phone", {"Off", "Light", "Normal", "Firm"},
            "Shaking the phone shakes the Wii Remote: stylish moves, action prompts and breaking free. Light needs the least, Firm the most. The SHAKE button always works.");
-    toggle(kTilt, "Tilt the phone", "In the arcade games that steer by tilting, turn the phone like a steering wheel.");
+    toggle(kTilt, "Tilt the phone", "Turn the phone like a steering wheel to tilt the Wii Remote: some arcade games steer that way, and some prompts ask for it.");
 }
 #endif
 
@@ -6061,7 +6061,8 @@ std::vector<OptRow> OptionsRows(int tab) {
 #endif
         rows.push_back({"Flush logs", "", [](int d) {
             if (d == 0) swdk::diag_flush_all("menu");
-        }, "Writes buffered diagnostic output to stderr.log now, plus the timers' partial window if they are on."});
+        }, SPM_TOUCH_UI ? "Writes buffered diagnostic output to the log now, plus the timers' partial window if they are on."
+                        : "Writes buffered diagnostic output to stderr.log now, plus the timers' partial window if they are on."});
         rows.push_back({"Mark log", "", [](int d) {
             if (d != 0) return;
             // diag_cmd_poll's mark, verbatim format: the line, then the flush.
