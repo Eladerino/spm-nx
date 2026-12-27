@@ -6,6 +6,7 @@
 // build them once with -fsanitize=thread as well.
 
 #include "gx_worker.h"
+#include "spm_zfreezelazy.h"
 
 #include <atomic>
 #include <chrono>
@@ -34,6 +35,12 @@ extern "C" uint64_t spm_vi_retrace_total() { return 12345; }
 extern "C" bool spm_gameplay_present() { return false; }
 extern "C" void spm_vi_retrace_stats(uint64_t* a, uint64_t* b, uint64_t* c) { *a = *b = *c = 0; }
 extern "C" void AuroraGxSetSink(bool) {}
+#if SPM_ZFREEZE_LAZY
+extern "C" void aurora_zfl_snapshot(uint64_t* a, uint64_t* b, uint64_t* c, uint64_t* d, uint64_t* e, uint64_t* f,
+                                    uint64_t* g, uint64_t* h) {
+    *a = *b = *c = *d = *e = *f = *g = *h = 0;
+}
+#endif
 
 namespace {
 

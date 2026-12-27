@@ -14,7 +14,15 @@
 
 #include <cstdint>
 
-#if defined(__SWITCH__)
+// The Switch and the phone run it; elsewhere command_processor.cpp keeps the eager transform, since
+// the read points below would never run the deferred math.
+#if defined(__SWITCH__) || defined(__ANDROID__)
+#define SPM_ZFREEZE_LAZY 1
+#else
+#define SPM_ZFREEZE_LAZY 0
+#endif
+
+#if SPM_ZFREEZE_LAZY
 extern "C" void aurora_zfl_set_lazy(bool on);  // dk_diag zfreezelazy (default on)
 extern "C" void aurora_zfl_materialize();      // run pending lazy records before consuming the plane
 extern "C" void aurora_zfl_clear();            // drop pending records (a restore/reset superseded them)
@@ -22,7 +30,7 @@ extern "C" void aurora_zfl_snapshot(uint64_t* records, uint64_t* resFailures, ui
                                     uint64_t* matSolves, uint64_t* collapses, uint64_t* collapseSolves,
                                     uint64_t* writes, uint64_t* ringHighWater);
 #else
-// Hosts: the mechanism is inert.
+// Other hosts: the mechanism is off (s_zflLazy starts false), so these have nothing to do.
 inline void aurora_zfl_set_lazy(bool) {}
 inline void aurora_zfl_materialize() {}
 inline void aurora_zfl_clear() {}

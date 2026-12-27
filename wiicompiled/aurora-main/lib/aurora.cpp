@@ -84,6 +84,11 @@ std::atomic<uint64_t> g_presentScheduleIntervalNanos{0};
 std::atomic<bool> g_metalfxRequested{false};
 std::atomic<bool> g_metalfxSupported{false};
 std::atomic<AuroraMetalFXStatus> g_metalfxStatus{AURORA_METALFX_DISABLED};
+#ifdef AURORA_ENABLE_GX
+// Held around every queue submit and write. Not in the unnamed namespace below: webgpu/crt_filter.cpp
+// takes it too.
+std::mutex g_queueSubmitMutex;
+#endif
 
 namespace {
 Module Log("aurora");
@@ -512,7 +517,6 @@ using webgpu::g_instance;
 using webgpu::g_queue;
 using webgpu::g_surface;
 std::recursive_mutex g_rendererGpuMutex;
-std::mutex g_queueSubmitMutex;
 // Surface ownership, held apart from the renderer mutex: a presentation slot touches the surface,
 // its image and the queue, nothing recorded. Lock order is surface then renderer.
 std::mutex g_surfaceMutex;

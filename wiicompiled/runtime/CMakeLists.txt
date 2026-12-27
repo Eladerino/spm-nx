@@ -12,7 +12,7 @@ project(mkw_recompiled)
 
 # SPM: shared aurora/runtime sources include "spm_zfreezelazy.h", which lives in the
 # Switch tree's include dir. The header is platform-guarded (real declarations on
-# Switch, inert inline stubs elsewhere), so every frontend build needs the path.
+# Switch and Android, inline stubs elsewhere), so every frontend build needs the path.
 include_directories("${CMAKE_CURRENT_LIST_DIR}/../../switch/include")
 
 # The Switch build keeps devkitA64's GCC as CMake's compiler (it links with libnx's specs) and compiles
@@ -450,7 +450,8 @@ if(NOT MKW_PLATFORM_SWITCH)
     add_executable(mkw_gx_worker_tests
         "${CMAKE_CURRENT_LIST_DIR}/tests/gx_worker_tests.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/src/hle/gx/gx_worker.cpp")
-    target_include_directories(mkw_gx_worker_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
+    target_include_directories(mkw_gx_worker_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include"
+        "${CMAKE_CURRENT_LIST_DIR}/../aurora-main/include")
     target_compile_features(mkw_gx_worker_tests PRIVATE cxx_std_20)
     set_target_properties(mkw_gx_worker_tests PROPERTIES UNITY_BUILD OFF)
     add_test(NAME mkw_gx_worker_tests COMMAND mkw_gx_worker_tests)

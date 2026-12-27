@@ -2817,7 +2817,7 @@ static ZflStash s_zflRing[kZflRingSize];
 static u32 s_zflRingHead = 0;   // index of the oldest pending stash
 static u32 s_zflRingCount = 0;  // stashes pending
 static Vec4<float> s_zflPendingBase{0.f, 0.f, 0.f, 0.f};  // the plane current when the oldest stash was recorded
-static std::atomic<bool> s_zflLazy{true};
+static std::atomic<bool> s_zflLazy{SPM_ZFREEZE_LAZY != 0};  // off where the read points are stubs (spm_zfreezelazy.h)
 static std::atomic<uint64_t> s_zflRecords{0};
 static std::atomic<uint64_t> s_zflResFailures{0};
 static std::atomic<uint64_t> s_zflMaterializations{0};
@@ -2956,7 +2956,7 @@ static void update_zfreeze_reference(GXPrimitive prim, GXVtxFmt fmt, const u8* v
   g_gxState.zFreezePlane = plane;
 }
 
-#if defined(__SWITCH__)
+#if SPM_ZFREEZE_LAZY
 extern "C" void aurora_zfl_set_lazy(bool on) {
   // Turning lazy off mid-run: the eager path resumes from the live plane,
   // so any pending ring is materialized first.
