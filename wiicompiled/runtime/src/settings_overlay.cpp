@@ -432,7 +432,7 @@ uint32_t g_appliedSpeed = 1;
 void RequestOptionsToggle();
 bool g_rumbleEnabled = RuntimeConfigFile::RumbleEnabled(true);
 int g_controllerPort = 0;
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
 float g_resolutionScale = RuntimeConfigFile::ResolutionMultiplier(1.5f);
 #else
 float g_resolutionScale = RuntimeConfigFile::ResolutionMultiplier(1.0f);
@@ -5271,7 +5271,7 @@ void ResetAllSettings() {
     RuntimeConfigFile::SetLanguage("en");
 #endif
     // Display. The resolution default is the one g_resolutionScale initialises with.
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     SetResolutionScale(1.5f);
 #else
     SetResolutionScale(1.0f);
