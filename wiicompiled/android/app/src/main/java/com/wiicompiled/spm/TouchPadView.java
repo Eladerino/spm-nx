@@ -261,15 +261,20 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         return Color.argb(Math.round(255 * Math.max(0f, Math.min(1f, a))), Color.red(colour), Color.green(colour), Color.blue(colour));
     }
 
-    private void write(Canvas c, String s, float x, float y, float size, float a) {
+    private void write(Canvas c, String s, float x, float y, float size, float a) { write(c, s, x, y, size, a, false); }
+
+    /** `dark`: ink on a lit button, where white would vanish. */
+    private void write(Canvas c, String s, float x, float y, float size, float a, boolean dark) {
         text.setTextSize(size);
         final float at = y - (text.ascent() + text.descent()) / 2f;
-        text.setStyle(Paint.Style.STROKE);  // (an edge, so it reads over a white picture too)
-        text.setStrokeWidth(size * 0.16f);
-        text.setColor(fade(Color.BLACK, a * 0.6f));
-        c.drawText(s, x, at, text);
+        if (!dark) {
+            text.setStyle(Paint.Style.STROKE);  // (an edge, so it reads over a white picture too)
+            text.setStrokeWidth(size * 0.16f);
+            text.setColor(fade(Color.BLACK, a * 0.6f));
+            c.drawText(s, x, at, text);
+        }
         text.setStyle(Paint.Style.FILL);
-        text.setColor(fade(WHITE, a));
+        text.setColor(fade(dark ? Color.BLACK : WHITE, a));
         c.drawText(s, x, at, text);
     }
 
@@ -301,13 +306,13 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
             line.setStrokeWidth(Math.max(2f, h * 0.16f));
             for (int n = -1; n <= 1; ++n) c.drawLine(x - w * 0.42f, y + n * h * 0.34f, x + w * 0.42f, y + n * h * 0.34f, line);
         } else if (i == PadModel.HERO || i == PadModel.PIXL) {
-            write(c, NAME[i], x, y - h * 0.27f, h * 0.44f, ink);
-            write(c, DOES[i], x, y + h * 0.27f, h * 0.44f, ink);
+            write(c, NAME[i], x, y - h * 0.27f, h * 0.44f, ink, held);
+            write(c, DOES[i], x, y + h * 0.27f, h * 0.44f, ink, held);
         } else if (DOES[i].isEmpty()) {
-            write(c, NAME[i], x, y, h * (NAME[i].length() > 1 ? 0.8f : 1.2f), ink);
+            write(c, NAME[i], x, y, h * (NAME[i].length() > 1 ? 0.8f : 1.2f), ink, held);
         } else {
-            write(c, NAME[i], x, y - h * 0.14f, h * 0.8f, ink);
-            write(c, DOES[i], x, y + h * 0.5f, h * 0.32f, ink);
+            write(c, NAME[i], x, y - h * 0.14f, h * 0.8f, ink, held);
+            write(c, DOES[i], x, y + h * 0.5f, h * 0.32f, ink, held);
         }
     }
 
@@ -353,7 +358,12 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
 
     private void drawTools(Canvas c, int first, String say) {
         final float[] top = pad.tool(first);
-        write(c, say, getWidth() / 2f, top[1] - 18 * dp, 15 * dp, 1f);
+        text.setTextSize(15 * dp);
+        final float w = text.measureText(say) / 2f + 14 * dp, y = top[1] - 22 * dp;
+        box.set(getWidth() / 2f - w, y - 14 * dp, getWidth() / 2f + w, y + 14 * dp);
+        fill.setColor(Color.argb(200, 24, 24, 30));
+        c.drawRoundRect(box, 14 * dp, 14 * dp, fill);
+        write(c, say, getWidth() / 2f, y, 15 * dp, 1f);
         for (int t = first; t < TOOLS.length; ++t) {
             final float[] r = pad.tool(t);
             final boolean idle = first == PadModel.T_SMALLER && t <= PadModel.T_HIDE
