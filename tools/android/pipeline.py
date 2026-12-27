@@ -75,6 +75,25 @@ def stage(name, inputs, action, outputs):
         raise SystemExit(1)
 
 
+def clang_major(ndk):
+    clang = next((ndk / 'toolchains/llvm/prebuilt').glob('*/bin/clang'))
+    return subprocess.check_output([str(clang), '--version'], text=True).split('clang version ')[1].split('.')[0]
+
+
+def write_capture_manifest(ndk):
+    """What the recording build is, in build-switch.sh's own manifest format, for the folder its files go into."""
+    out = STATE / 'pgo-capture'
+    out.mkdir(parents=True, exist_ok=True)
+    git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True).stdout.strip()
+    (out / 'manifest.txt').write_text(
+        '# SPM profile manifest, written by tools/android/pipeline.py --pgo-capture; --pgo checks it.\n'
+        f'region=R8PE01-USA\ncommit={git("rev-parse", "HEAD")}\ntree_dirty={int(bool(git("status", "--porcelain")))}\n'
+        f'clang_major={clang_major(ndk)}\nscope=game+runtime+aurora\nplatform=android\n'
+        f'shards_fingerprint={digest(WC / "generated/build_shards/shards.cmake")}\n')
+    print(f'recording build: after the session, copy the phone\'s Android/data/com.wiicompiled.spm/files/pgo/'
+          f'spm-*.profraw into {out}, then build with --pgo {out}', flush=True)
+
+
 def merge_profile(folder, ndk):
     """The profile to build with, merged by the NDK's own llvm-profdata, once its manifest says it fits here."""
     manifest = folder / 'manifest.txt'
@@ -82,8 +101,7 @@ def merge_profile(folder, ndk):
         raise SystemExit(f'--pgo: no manifest.txt in {folder}: a profile of unknown origin is not used')
     said = dict(line.split('=', 1) for line in manifest.read_text().splitlines() if '=' in line and not line.startswith('#'))
     tools = next((ndk / 'toolchains/llvm/prebuilt').glob('*/bin'))
-    version = subprocess.check_output([str(tools / 'clang'), '--version'], text=True)
-    major = version.split('clang version ')[1].split('.')[0]
+    major = clang_major(ndk)
     if said.get('region') != 'R8PE01-USA' or 'game+runtime' not in said.get('scope', ''):
         raise SystemExit(f'--pgo: that profile is for {said.get("region")}, {said.get("scope")}, not the whole USA game')
     if said.get('clang_major') != major:
@@ -126,8 +144,9 @@ def main():
                         help='local dawn-android-aarch64.tar.gz; Aurora downloads its pinned build otherwise')
     parser.add_argument('--core', action='store_true', help='Build/verify the libretro target instead of the standalone runtime')
     parser.add_argument('--jobs', type=int, default=4)
-    parser.add_argument('--pgo', type=Path, help='folder with the Switch capture build\'s manifest.txt and its '
-                        '.profraw files or merged spm.profdata: build the app with that profile')
+    parser.add_argument('--pgo', type=Path, help='folder with a capture build\'s manifest.txt (Android\'s or the Switch\'s) '
+                        'and its .profraw files or merged spm.profdata: build the app with that profile')
+    parser.add_argument('--pgo-capture', action='store_true', help='build the slow app that records a profile as it is played')
     parser.add_argument('--arch', default='armv8-a', help='ISA floor: armv8-a, or armv8.2-a for devices that have it')
     args = parser.parse_args()
     os.environ.update(DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_CLI_HOME=str(ROOT / 'toolchain/dotnet-home'))
@@ -141,8 +160,10 @@ def main():
     build = WC / (('native-build/android' if args.core else 'native-build/android-app') + suffix)
     configure_stage = ('configure' if args.core else 'configure-app') + suffix
     selected = lambda s: args.stage in (s, 'all')
-    if args.pgo and args.core:
-        raise SystemExit('--pgo is for the standalone app')
+    if (args.pgo or args.pgo_capture) and args.core:
+        raise SystemExit('--pgo and --pgo-capture are for the standalone app')
+    if args.pgo and args.pgo_capture:
+        raise SystemExit('--pgo-capture records a profile and --pgo uses one: pick one')
     profile = merge_profile(args.pgo, args.ndk) if args.pgo and (selected('configure') or selected('build')) else None
     if selected('prepare-inputs'):
         def prepare(log):
@@ -224,7 +245,7 @@ def main():
             *([f'-DAURORA_DAWN_PACKAGE_URL={args.dawn}', f'-DAURORA_DAWN_PACKAGE_URL_HASH=SHA256={DAWN}'] if args.dawn else []),
             f'-DMKW_TRANSLATED_COMPILE_JOBS={args.jobs}', f'-DMKW_BUILD_LIBRETRO={"ON" if args.core else "OFF"}', '-DAURORA_ENABLE_CARD=OFF',
             # (always named: a build without --pgo must not keep the last one's from the cache)
-            f'-DMKW_PGO_PROFILE={profile or ""}']
+            f'-DMKW_PGO_PROFILE={profile or ""}', f'-DMKW_PGO_CAPTURE={"ON" if args.pgo_capture else "OFF"}']
         stage(configure_stage, {'command': list(map(str, configure)), 'ndk': tree(args.ndk / 'source.properties', args.ndk / 'build/cmake/android.toolchain.cmake', next((args.ndk / 'toolchains/llvm/prebuilt').glob('*/bin/clang'))),
                             'cmake': tree(WC / 'runtime/CMakeLists.txt', WC / 'runtime/cmake', WC / 'aurora-main/cmake', WC / 'aurora-main/CMakeLists.txt', WC / 'aurora-main/extern/CMakeLists.txt'),
                             'shards': digest(WC / 'generated/build_shards/shards.cmake'),
@@ -236,6 +257,8 @@ def main():
         stage(('core-build' if args.core else 'build') + suffix, {'source': tree(WC / 'runtime', WC / 'aurora-main', WC / 'generated'),
                         'target': target, 'configure': digest(STATE / (configure_stage + '.json')), 'ndk': tree(args.ndk / 'source.properties', args.ndk / 'build/cmake/android.toolchain.cmake', next((args.ndk / 'toolchains/llvm/prebuilt').glob('*/bin/clang')))},
               lambda log: build_and_check(build, target, args.jobs, profile, log), [product])
+        if args.pgo_capture:
+            write_capture_manifest(args.ndk)
     if selected('verify'):
         binary = product
         readelf = next((args.ndk / 'toolchains/llvm/prebuilt').glob('*/bin/llvm-readelf'))

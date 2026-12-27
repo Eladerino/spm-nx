@@ -136,12 +136,21 @@ Credits names everyone instead.
 `tools/button-art`, which needs Pillow and ImageMagick. `pipeline.py translate` runs the Switch
 build's five patches (`switch/scripts/patch-*.py`) over the translated code.
 
-`pipeline.py all --pgo DIR` builds the app with a trained profile. DIR is the `pgo/` folder the Switch
-capture build fills (`switch/README.md`, "Profile-guided optimization"): `manifest.txt` with the
-`.profraw` files, or the merged `spm.profdata`. The same profile serves both, since the translated game
-is the same source and Clang matches the counts by function, not by CPU; the NDK's Clang must be the
-major version the manifest names. After the build, the fit check fails it if over a quarter of the
-profile no longer matches. Keep the profile off GitHub, as `.gitignore` does.
+**A trained profile (optional).** As on the Switch, in two builds:
+
+```
+python3 tools/android/pipeline.py all --pgo-capture     # an app that records a profile as it is played
+python3 tools/android/pipeline.py all --pgo DIR         # the normal app, built with it
+```
+
+The recording app is slow and its frame rates mean nothing. Play a session that covers what the game
+does: a few chapters' maps, a fight, menus, Tippi, a flip in and out of 3D. It writes its counts to
+`Android/data/com.wiicompiled.spm/files/pgo/` once a minute. Copy its `.profraw` files into the folder
+the pipeline names (`build-logs/android/pgo-capture`, with the `manifest.txt` it wrote there) and give
+that folder to `--pgo`. The same source must be built both times. DIR may also be the `pgo/` folder a
+Switch capture build filled (`switch/README.md`, "Profile-guided optimization"): Clang matches the counts
+by function, not by CPU. The NDK's Clang must be the major version the manifest names, and the build
+fails if over a quarter of the profile no longer matches. Keep profiles off GitHub.
 
 ### Playing
 

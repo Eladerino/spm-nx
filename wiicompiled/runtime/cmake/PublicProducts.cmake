@@ -456,11 +456,35 @@ foreach(target IN LISTS MKW_ALL_BUILD_TARGETS)
     endif()
 endforeach()
 
-# Android with a trained profile (tools/android/pipeline.py --pgo). The profile is the Switch capture
-# build's: Clang keys each function's counts by its name and the shape of its code, not by the CPU, and
-# the translated game is the same source on both. Same targets and options as the Switch's use build
-# (switch/cmake/SpmSwitch.cmake); the pipeline checks where the profile came from and how much of it fits.
+# Android and a trained profile, in the Switch's two halves (switch/cmake/SpmSwitch.cmake), with its
+# targets and options: MKW_PGO_CAPTURE builds an app that records one while it is played
+# (runtime/src/spm_pgo_capture.cpp), MKW_PGO_PROFILE builds the normal app with it. A Switch capture
+# build's profile works too: Clang keys each function's counts by its name and the shape of its code,
+# not by the CPU, and the translated game is the same source on both. tools/android/pipeline.py
+# --pgo-capture and --pgo drive these and check where a profile came from and how much of it fits.
+set(MKW_PGO_TARGETS mkw_base_shared mkw_base_sensitive mkw_retro_sensitive
+    mkw_retro_rewind_functions mkw_runtime_common WiiCompiled RetroRewind
+    aurora_core aurora_gx aurora_pad aurora_si aurora_mtx aurora_vi aurora_main)
+option(MKW_PGO_CAPTURE "Android: record a profile while the game is played (slow)" OFF)
 set(MKW_PGO_PROFILE "" CACHE FILEPATH "Android: merged .profdata to build with")
+if(MKW_PLATFORM_ANDROID AND MKW_PGO_CAPTURE)
+    if(MKW_PGO_PROFILE)
+        message(FATAL_ERROR "MKW_PGO_CAPTURE records a profile and MKW_PGO_PROFILE uses one: pick one")
+    endif()
+    foreach(target IN LISTS MKW_PGO_TARGETS)
+        if(TARGET ${target})
+            # Counter promotion goes superlinear on the translated loop nests.
+            target_compile_options(${target} PRIVATE
+                "$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-generate>"
+                "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-mllvm -disable-vp=true>"
+                "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-mllvm -static-func-full-module-prefix=false>"
+                "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-mllvm -do-counter-promotion=false>")
+        endif()
+    endforeach()
+    target_compile_definitions(mkw_runtime_common PRIVATE MKW_PGO_CAPTURE)
+    target_link_options(WiiCompiled PRIVATE -fprofile-generate)  # the NDK's profile runtime
+    message(STATUS "Profile-recording build: slow, for one session of play")
+endif()
 if(MKW_PLATFORM_ANDROID AND MKW_PGO_PROFILE)
     if(NOT EXISTS "${MKW_PGO_PROFILE}")
         message(FATAL_ERROR "MKW_PGO_PROFILE does not exist: ${MKW_PGO_PROFILE}")
@@ -469,9 +493,7 @@ if(MKW_PLATFORM_ANDROID AND MKW_PGO_PROFILE)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MKW_PGO_PROFILE}")
     file(SHA256 "${MKW_PGO_PROFILE}" MKW_PGO_PROFILE_SHA)
     string(SUBSTRING "${MKW_PGO_PROFILE_SHA}" 0 16 MKW_PGO_PROFILE_SHA)
-    foreach(target IN ITEMS mkw_base_shared mkw_base_sensitive mkw_retro_sensitive
-            mkw_retro_rewind_functions mkw_runtime_common WiiCompiled RetroRewind
-            aurora_core aurora_gx aurora_pad aurora_si aurora_mtx aurora_vi aurora_main)
+    foreach(target IN LISTS MKW_PGO_TARGETS)
         if(TARGET ${target})
             target_compile_options(${target} PRIVATE
                 "$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-use=${MKW_PGO_PROFILE}>"
