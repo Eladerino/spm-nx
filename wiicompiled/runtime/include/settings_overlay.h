@@ -16,6 +16,12 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
 // The L3/R3 radial is up: the sticks aim the ring, so the emulated IR
 // pointer (virtual_remote.cpp) must not be aimed by them meanwhile.
 bool RadialMenuOpen() noexcept;
+bool BootSequenceRunning() noexcept;
+void NotifyStrapInputAccepted() noexcept;
+// WPAD bits to add to the game's input this read: while the boot sequence
+// runs under the black overlay, A and 2 are tapped for the game until its
+// logo sequence hands over to the title (see the .cpp).
+uint32_t StartupAutoPressBits() noexcept;
 void AdvancePresentedFrame() noexcept;
 uint64_t PresentedFrames() noexcept;
 #if SPM_TOUCH_UI

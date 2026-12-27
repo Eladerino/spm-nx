@@ -526,6 +526,7 @@ constexpr std::array<std::string_view, 3> kDisplayModeConfigNames = {
 };
 
 uint64_t g_presentedFrame = 0;
+std::atomic_bool g_strapInputAccepted = false;
 
 // Render heights: 1x is 480 lines in every aspect (DisplaySettings), the width follows the aspect.
 constexpr std::array<ResolutionItem, 12> kResolutions = {{
@@ -7078,6 +7079,11 @@ void Draw() noexcept {
     ApplyConfiguredMappings();
     PersistDisplayModeIfChanged();
     UpdateCursorAutoHide();
+#if SPM_TOUCH_UI
+    // Nothing to press under the phone's black overlay: the game is started
+    // for the player, straight through its boot sequence.
+    NotifyStrapInputAccepted();
+#endif
     // While the boot sequence runs, hold the picture black: the strap screen
     // underneath is not shown, and the boot skip fires as soon as the pipeline
     // queue settles. The shader status line below still draws over the black.
@@ -7135,6 +7141,25 @@ void MenuButton() noexcept {
 void QuickSwap(bool pixl) noexcept { g_touchSwap = pixl ? 2 : 1; }
 uint32_t OverlayState() noexcept { return g_overlayState.load(); }
 #endif
+
+bool BootSequenceRunning() noexcept { return SpmMapSweep::Seq() == 0; }
+
+void NotifyStrapInputAccepted() noexcept {
+    g_strapInputAccepted.store(true, std::memory_order_release);
+}
+
+uint32_t StartupAutoPressBits() noexcept {
+    // The game's logo sequence (Seq 0) only skips a stage on a press made while
+    // that stage is listening, one stage per press. A single A therefore does
+    // nothing visible: the sequence runs on to its own timeouts. Once the start
+    // press has been accepted, tap A and 2 for the game (four frames down, four
+    // up, so each tap is a fresh press) until the sequence reaches the title.
+    // The taps stop the moment Seq leaves 0, so the title screen never sees
+    // one. The whole sequence runs under the black overlay in Draw().
+    if (!g_strapInputAccepted.load(std::memory_order_acquire) || SpmMapSweep::Seq() != 0) return 0;
+    constexpr uint32_t kWpadA = 0x0800u, kWpadTwo = 0x0100u;
+    return (g_presentedFrame / 4) % 2 == 0 ? (kWpadA | kWpadTwo) : 0u;
+}
 
 void AdvancePresentedFrame() noexcept { ++g_presentedFrame; }
 uint64_t PresentedFrames() noexcept { return g_presentedFrame; }

@@ -5,7 +5,6 @@ extern "C" int g_spmSweepDump;
 #include "spm_quick_cycle.h"
 #include "spm_gn2_intro_fix_pure.h"
 #include <aurora/aurora.h>
-#include <aurora/gfx.h>
 #include "spm_prepare_graphics.h"
 #include "abi_bridge.h"
 #include "memory.h"
@@ -1162,7 +1161,6 @@ void ClocksStep(uint32_t presentedFrames) {
 void ClocksStep(uint32_t) {}
 #endif
 
-void BootSkipStep(CpuContext* cpu, uint32_t presentedFrames);
 
 void Tick(CpuContext* cpu, uint32_t presentedFrames) {
     TrackPlace(cpu, presentedFrames);
@@ -1170,7 +1168,6 @@ void Tick(CpuContext* cpu, uint32_t presentedFrames) {
     FrancisRevealFix(presentedFrames);
     Gn2IntroWaitFix(presentedFrames);
     RttLogStep(cpu, presentedFrames);
-    BootSkipStep(cpu, presentedFrames);
     Assert57SelfTest(cpu);
     CheatSelfTest(cpu);
     SaveAndCheatsStep(cpu);
@@ -1326,29 +1323,6 @@ void ReturnToTitle() {
 // live gameplay, left sitting in the file select's wait state) cannot exist here,
 // because nothing has played yet. One shot per process; if the sequence has
 // already moved on, the moment is gone and the boot runs its ordinary course.
-bool g_bootSkipFired = false;
-void BootSkipStep(CpuContext* cpu, uint32_t presentedFrames) {
-    if (!cpu || g_bootSkipFired) return;
-    // The window family (dialogue boxes, name plates) is drawn once into kept
-    // scenes; if its pipelines are still compiling when a scene is first
-    // recorded, the art is baked out for the rest of the session. The logo
-    // sequence used to hide that wait. Hold the transit until the pipeline
-    // queue has spiked and drained, with a hard cap so the boot cannot hang.
-    static bool s_sawPipelineBurst = false;
-    const uint32_t queuedPipelines = aurora_get_queued_pipeline_count();
-    if (queuedPipelines > 0) s_sawPipelineBurst = true;
-    const bool pipelinesSettled = s_sawPipelineBurst && queuedPipelines == 0 && presentedFrames >= 120;
-    if (!pipelinesSettled && presentedFrames < 1800) return;
-    uint32_t now = 0, after = 0;
-    if (!Memory::TryRead32(kNowSeq, now) || !Memory::TryRead32(kNextSeq, after) || now != 0 || after != 0) return;
-    g_bootSkipFired = true;
-    CpuContext call = *cpu;
-    call.gpr[3] = 3;  // seqSetSeq(SEQ_MAPCHANGE, "title", nullptr)
-    call.gpr[4] = kTitleMapName;
-    call.gpr[5] = 0;
-    InvokeIndirectCpu(0x8017B3C8, &call);
-    RT_LOGF(RT_TAG_RUNTIME, "[bootskip] logo sequence bypassed at frame %u (pipelines %s)\n", presentedFrames, pipelinesSettled ? "settled" : "timed out");
-}
 void SetGamePaused(bool paused) {
     static int s_savedLevel = -1;  // the level before the menu froze the game; -1 = not frozen
     // Level 2 is what the game uses while an item-get plays (itemCollect): the world stops. It takes 0..2 only.

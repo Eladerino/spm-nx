@@ -316,6 +316,12 @@ bool ReadSample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
     }
     NetplayUi::FilterGameInput(chan, sample);
     settings_overlay::FilterMenuInput(chan, sample);
+    // The boot sequence (settings_overlay) waits for A or 2; the press itself never reaches the game.
+    constexpr uint32_t kWpadA = 0x0800u, kWpadTwo = 0x0100u;
+    if (settings_overlay::BootSequenceRunning() && (sample.hold & (kWpadA | kWpadTwo)) != 0) {
+        settings_overlay::NotifyStrapInputAccepted();
+    }
+    sample.hold |= settings_overlay::StartupAutoPressBits();
     // The Prepare sweep's flip press, added at the same place for the same reason: the menu
     // filter above zeroes the player's own buttons while a sweep runs, and a press added after
     // it is the only kind the game can still see.
