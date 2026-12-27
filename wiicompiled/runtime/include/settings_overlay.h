@@ -2,6 +2,7 @@
 
 #include <aurora/aurora.h>
 #include <aurora/event.h>
+#include "spm_port.h"
 #include "wii_remote_input.h"
 
 namespace settings_overlay {
@@ -21,6 +22,20 @@ void NotifyStrapInputAccepted() noexcept;
 // are tapped for the game until its logo sequence hands over to the title (see the .cpp).
 uint32_t StartupAutoPressBits() noexcept;
 void AdvancePresentedFrame() noexcept;
+uint64_t PresentedFrames() noexcept;
+#if SPM_TOUCH_UI
+// A phone's side of the menus, called from the app's UI thread (android_bridge.cpp).
+// A finger while a menu is up: phase 0 down, 1 move, 2 up, 3 cancelled; fractions of the screen.
+void TouchInput(int id, int phase, float x, float y) noexcept;
+// How far a camera cutout reaches in from the left and right, as fractions of the width.
+void SetTouchInsets(float left, float right) noexcept;
+// The on-screen menu button and the phone's Back: opens Options, or steps back out of it.
+void MenuButton() noexcept;
+// The on-screen swap buttons: the next character or Pixl, or the ring, as the row says.
+void QuickSwap(bool pixl) noexcept;
+// What is up, as bits: 1 Options, 2 the ring, 4 the start-up cover, 8 Prepare graphics running.
+uint32_t OverlayState() noexcept;
+#endif
 // Put host controllers back to a neutral state before the process ends.
 void ReleaseControllers() noexcept;
 // FPS counter on or off (the Android menu sets it through JNI); saved to Config.toml.

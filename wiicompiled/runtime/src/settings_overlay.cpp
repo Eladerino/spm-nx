@@ -8,6 +8,9 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "netplay/game_layout.h"
 #include "controls_model.h"
 #include "options_notebook.h"
+#include "options_touch.h"
+#include "spm_port.h"
+#include "touch_settings.h"
 #include "netplay_lobby.h"
 #include "netplay_ui.h"
 #include "settings_overlay.h"
@@ -56,6 +59,7 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include <utility>
 #include <cfloat>
 #include <functional>
+#include <mutex>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -93,7 +97,7 @@ namespace AxDspHle {
 void SetMixWorkerEnabled(bool enabled);
 }
 
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
 // The deko interposer's diag surface (switch/deko/dk.h, defined in device.cpp
 // in the spm_deko library, which the product links). Declared here rather
 // than included: dk.h pulls in deko3d and the shader translator, which the
@@ -107,12 +111,27 @@ void diag_reset_defaults();
 void diag_flush_all(const char* reason);
 uint64_t diag_present_count();
 void log_flush();
+#if SPM_TOUCH_UI
+void diag_init();           // the phone's own set of the same switches (spm_port_diag.cpp)
+std::string diag_path();
+#endif
 }  // namespace swdk
 #endif
 
 namespace settings_overlay {
 namespace {
 
+// How Prepare graphics is stopped, wherever it says so.
+#if SPM_TOUCH_UI
+constexpr const char* kPrepareStopHint = "Hold a finger on the screen to stop";
+#else
+constexpr const char* kPrepareStopHint = "Hold B to stop";
+#endif
+#if SPM_TOUCH_UI
+constexpr const char* kPortCredit = "Android port by Elad";
+#elif SPM_PORT_UI
+constexpr const char* kPortCredit = "Switch port by Elad";
+#endif
 struct DebugText { const char* text[5]; };   // en, de, fr, es, it
 constexpr DebugText kDebugText[] = {
     {{"Map", "Karte", "Carte", "Mapa", "Mappa"}},
@@ -360,7 +379,7 @@ bool OptionsMenuVisible();
 // the guest pad block (spm_settings_menu_open) holds while it is open.
 // Elsewhere it is the bar's own flag.
 bool OverlayMenuVisible() {
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     return OptionsMenuVisible();
 #else
     return g_topBarVisible;
@@ -377,6 +396,9 @@ std::atomic<uint32_t> g_optEvents{0};
 std::atomic<bool> g_optToggleRequest{false};
 bool g_optOpen = false;
 int g_optTab = 0, g_optRow = 0;
+#if SPM_TOUCH_UI
+int g_optTouchTab = -1, g_optTouchRow = -2;  // what the touch page was last scrolled to show
+#endif
 bool g_optQuitPrompt = false;
 int g_optQuitChoice = 1;          // 0 Quit, 1 Cancel
 bool g_optResetPrompt = false;
@@ -384,7 +406,7 @@ int g_optResetChoice = 1;         // 0 Reset, 1 Cancel
 uint32_t g_optPrevHold = 0, g_optSuppress = 0;
 Clock::time_point g_optLastToggle{}, g_optOpenedAt{};
 std::array<Clock::time_point, 4> g_optRepeatAt{};
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
 // Clear shader cache (Developer page) is a two-press action, because one press used to arm a
 // full recompile at the next launch with nothing on screen saying so. 0: idle, the next press
 // arms. 1: armed, a second press on the same still-selected row executes. 2: executed, the
@@ -447,7 +469,7 @@ int g_displayMode = [] {
 }();
 bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
 int g_crtFilter = RuntimeConfigFile::CrtFilter(0);
 int g_crtVignette = RuntimeConfigFile::CrtVignette(0);
 #endif
@@ -535,7 +557,11 @@ struct AspectItem {
 constexpr std::array<AspectItem, 4> kAspects = {{
     {"Original 4:3", DisplaySettings::kAspect4x3},
     {"16:9", DisplaySettings::kAspect16x9},
+#if SPM_TOUCH_UI
+    {"Fill screen", DisplaySettings::kAspectFill},
+#else
     {"Fill Window", DisplaySettings::kAspectFill},
+#endif
     {"Cinematic 2.39:1", DisplaySettings::kAspectCinematic},
 }};
 
@@ -610,7 +636,7 @@ std::string NativeBindingConfig(uint32_t binding) {
 
 
 void SetTopBarVisible(bool visible) {
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     // Switch has no top bar and no shell anymore: the Options menu is the
     // port's only menu, toggled through RequestOptionsToggle, and the flag
     // stays false for the bar's own (unreached) drawing code below.
@@ -2217,9 +2243,9 @@ void DrawStartupScreen() {
                 const auto u = GameLayout::Utf16(kCredit);
                 GameLayout::DrawText(list, view, *pmFont, u, 0.0f, cardY - 22.0f + bob, Fit(u, 17.0f), 0x3A2A18FFu,
                                      0x3A2A18FFu, 1.0f, 1, 1);
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
                 // The port's own credit, under the original and in its ink.
-                const auto portCredit = GameLayout::Utf16("Switch port by Elad");
+                const auto portCredit = GameLayout::Utf16(kPortCredit);
                 GameLayout::DrawText(list, view, *pmFont, portCredit, 0.0f, cardY - 44.0f + bob,
                                      Fit(portCredit, 13.0f), 0x3A2A18FFu, 0x3A2A18FFu, 1.0f, 1, 1);
 #endif
@@ -2229,6 +2255,8 @@ void DrawStartupScreen() {
                 // turns into F10, and F11's fullscreen toggle has no Switch meaning, so it is
                 // omitted rather than shown wrong.
                 const auto hint = GameLayout::Utf16("Hold - = Options");
+#elif SPM_TOUCH_UI
+                const auto hint = GameLayout::Utf16("The menu button or Back = Options");
 #else
                 const auto hint = GameLayout::Utf16("HOME or F10 = Options   F11 = fullscreen / window");
 #endif
@@ -2305,7 +2333,11 @@ void DrawStartupScreen() {
                     ? "@" + RuntimeConfigFile::PathToUtf8(RuntimeConfigFile::ApplicationDataDirectory() / "button_icons" /
                                                           kStyleDirs[padStyle] / "ui" / "jump.png")
                     : std::string();
+#if SPM_TOUCH_UI
+                const auto press = GameLayout::Utf16(icon.empty() ? "Tap to start!" : "Press");
+#else
                 const auto press = GameLayout::Utf16(icon.empty() ? "Press " + Keybinds::KeyLabel(Keybinds::kJump) + " to start!" : "Press");
+#endif
 #endif
                 const auto rest = GameLayout::Utf16("to start!");
                 const float fs = Fit(icon.empty() ? press : GameLayout::Utf16("Press A or 2 to start!"), 26.0f) * pop;
@@ -2377,9 +2409,9 @@ void DrawStartupScreen() {
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrapWidth);
             ImT::TextUnformatted(kCredit);
             ImGui::PopTextWrapPos();
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
             ImGui::SetCursorPosX((viewport->Size.x - wrapWidth) * 0.5f);
-            ImGui::TextUnformatted("Switch port by Elad");
+            ImGui::TextUnformatted(kPortCredit);
 #endif
             startY = ImGui::GetCursorPosY();
             const ImVec2 reportSize = ImGui::CalcTextSize(kReport);
@@ -3015,7 +3047,7 @@ void DrawMainWindow() {
 }
 
 void DrawTopBar() {
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     // Switch has no top bar: upstream's Options menu is the port's menu,
     // and the Developer shell that used to draw in this slot was retired
     // into that menu's Developer and Diagnostics pages. Nothing draws here.
@@ -3234,6 +3266,9 @@ SDL_JoystickID g_radialPad = 0;
 Clock::time_point g_radialPendingSince{}, g_radialOpenedAt{};
 SpmMapSweep::RadialSnapshot g_radial;
 SpmRadial::Selector g_radialSel;
+#if SPM_TOUCH_UI
+std::atomic<bool> g_radialCancelRequest{false};  // the phone's Back while the ring is up
+#endif
 std::atomic<bool> g_radialClosePending{false};  // a close the input filter has not captured yet
 SpmRadial::InputGuard g_radialGuard;             // game thread only (FilterMenuInput)
 
@@ -3342,6 +3377,12 @@ void UpdateRadial() {
         CancelRadial("left the map");
         return;
     }
+#if SPM_TOUCH_UI
+    if (g_radialCancelRequest.exchange(false)) {
+        CancelRadial("Back");
+        return;
+    }
+#endif
     if (g_radialSel.TimedOut(RadialNowMs())) {
         CancelRadial("timeout");
         return;
@@ -3516,7 +3557,13 @@ void DrawRadial() {
         const std::string name = names[size_t(chosen)];
         Txt(name, 0.0f, -24.0f * s, Fit(name, 25.0f, SpmRadial::kCentreW - 18.0f) * s, 0x18120CFFu);
         const bool inUse = g_radial.entries[chosen].value == g_radial.current;
+#if SPM_TOUCH_UI
+        const std::string buttons = g_radialPad == 0 ? (inUse ? "in use" : "tap to choose")
+                                    : inUse          ? "in use    B back"
+                                                     : "A choose    B back";
+#else
         const std::string buttons = inUse ? "in use    B back" : "A choose    B back";
+#endif
         Txt(buttons, 0.0f, -50.0f * s, Fit(buttons, 13.0f, SpmRadial::kCentreW - 18.0f) * s,
             inUse ? 0xDC3C28FFu : 0x6A5A48FFu);
         Plate(0.0f, h * 0.5f, 104.0f * s, 30.0f * s, IM_COL32(255, 214, 64, 255), IM_COL32(24, 18, 12, 255), 4.0f * s);
@@ -3564,7 +3611,10 @@ void InitializeRuntimeSettings() noexcept {
     aurora_set_display_mode(static_cast<AuroraDisplayMode>(g_displayMode));
     g_displayMode = static_cast<int>(aurora_get_display_mode());
     aurora_set_disable_copy_filter(g_disableCopyFilter);
-#if defined(__SWITCH__)
+#if SPM_TOUCH_UI
+    swdk::diag_init();
+#endif
+#if SPM_PORT_UI
     aurora_set_crt_filter(g_crtFilter);
     aurora_set_crt_vignette(g_crtVignette);
 #endif
@@ -3613,7 +3663,7 @@ void HandleEvents(const AuroraEvent* events) noexcept {
             RuntimeConfigFile::SetDisplayMode(std::string(kDisplayModeConfigNames[static_cast<size_t>(g_displayMode)]));
         }
         if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
             // The gamepad shim turns a hold of Minus into F10: that toggles
             // the Options menu, the port's only menu.
             RequestOptionsToggle();
@@ -3904,8 +3954,8 @@ void DrawControlsPanel() {
     // Missing controller art keeps the whole text panel.
     EnsureControlsUsable(style);
     const controls_model::Bindings binds = BindingsFor(style);
-#if defined(__SWITCH__)
-    const bool notebook = style == 2 && RuntimeConfigFile::MenuNotebook();
+#if SPM_PORT_UI
+    const bool notebook = style == 2 && RuntimeConfigFile::MenuNotebook(SPM_TOUCH_UI);
 #else
     const bool notebook = false;
 #endif
@@ -4111,7 +4161,7 @@ void DrawControlsPanel() {
         {"Controls screen", actionTags(11), seatNamesFor(11)},
         {"Move", moveTags, {"leftstick"}, seen[2]},
         {std::string("Switch character (") + mode + ")", {{"leftstick", "L3", "", "click"}}, {"leftstick"}},
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         {"Options", {{"back", "Minus", "hold", ""}}, {"back"}},
 #endif
     };
@@ -4193,7 +4243,7 @@ void DrawControlsPanel() {
     if (seen[6])
         lines.push_back("Tippi pointer: right stick aims" +
                         (binds[6].empty() ? std::string(", button not set") : ", " + labels(binds[6]) + " examines"));
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     lines.push_back(RuntimeConfigFile::TouchTippi(false) ? "Touch Tippi: drag to aim, let go to examine"
                                                           : "Touch Tippi: Off");
 #endif
@@ -4262,6 +4312,29 @@ void PatchBootStrings() {
     }
     RT_LOGF(RT_TAG_RUNTIME, "boot screen: %d line(s) now read \"Enjoy New Super Paper Bros!\"\n", patched);
 }
+
+#if SPM_TOUCH_UI
+// The same lines for a phone with no controller in use: it is shaken or tilted itself, SHAKE is a
+// button on the glass, and a finger aims. Same length rule as the table's.
+const char* TouchHint(const char* from) {
+    static constexpr struct { const char* from; const char* to; } kHints[] = {
+        {"Shake <icon PAD 0.65 1 1 8> up and down!", "Shake the phone, or hold SHAKE!"},
+        {"Shake <icon PAD 0.65 1 1 8> with good timing!", "Shake it, or tap SHAKE, with good timing!"},
+        {"Tilt <icon PAD 0.65 1 1 8> as shown!", "Tilt the phone as shown!"},
+        {"Point the <icon PAD 0.65 1 1 8> at the screen!", "Drag on the screen to aim!"},
+        {"Aim with your cursor and fire", "Drag to aim, let go to fire"},
+        {"Shake <icon PAD 0.65 1 1 15> to wake up!", "Shake, or hold SHAKE, to wake up!"},
+        {"Shake <icon PAD 0.65 1 1 15> to recover!", "Shake, or hold SHAKE, to recover!"},
+        {"Shake <icon PAD 0.65 1 1 15> quickly to escape!", "Shake fast, or hold SHAKE, to escape!"},
+        {"Hold the Wii Remote sideways.", "Hold the phone sideways."},
+        {"Simply point your Wii Remote", "Simply point with a finger"},
+    };
+    for (const auto& hint : kHints)
+        if (std::strcmp(hint.from, from) == 0) return hint.to;
+    return nullptr;
+}
+bool TouchHintsInUse() { return aurora_button_icon_style() < 0; }
+#endif
 
 // The game's own instruction lines still talk about the Wii Remote: the Action Command prompts
 // ("Shake <icon PAD ...> up and down!"), the status-recovery prompts, and a couple of prose lines.
@@ -4376,6 +4449,9 @@ void PatchMessageStrings() {
                 composed = std::string(line.prefix) + shakeLabelText + line.suffix;
                 if (composed.size() <= len) to = composed.c_str();
             }
+#if SPM_TOUCH_UI
+            if (const char* hint = TouchHintsInUse() ? TouchHint(line.from) : nullptr) to = hint;
+#endif
             const size_t toLen = std::strlen(to);
             if (toLen > len) continue;  // the table is length-checked by hand; never write long
             for (uint8_t* p = mem; (p = std::search(p, mem + range.size, from, from + len)) != mem + range.size; p += len) {
@@ -4634,6 +4710,33 @@ void PatchMessageStringsMemoised() {
     const int seq = SpmMapSweep::Seq();
     const bool seqChanged = seq != lastSeq;
     lastSeq = seq;
+#if SPM_TOUCH_UI
+    // A controller picked up or put down mid-room: the lines already written say the wrong thing,
+    // so each remembered one still in place is written again in the other wording. No search.
+    static bool s_touchHints = TouchHintsInUse();
+    if (const bool touch = TouchHintsInUse(); touch != s_touchHints) {
+        s_touchHints = touch;
+        for (Line& line : kLines) {
+            std::string text = line.to;
+            const size_t len = std::strlen(line.from);
+            if (touch) {
+                if (const char* hint = TouchHint(line.from)) text = hint;
+            } else if (line.prefix != nullptr && !shakeLabelText.empty() &&
+                       std::strlen(line.prefix) + shakeLabelText.size() + std::strlen(line.suffix) <= len) {
+                text = std::string(line.prefix) + shakeLabelText + line.suffix;
+            }
+            if (text.size() > len) continue;
+            text.append(len - text.size(), ' ');
+            for (PmsMemoEntry& entry : line.memo) {
+                const uint32_t at = entry.rangeBase + static_cast<uint32_t>(entry.offset);
+                uint8_t* const p = Memory::Contains(at, len) ? Memory::GetPointer(at, len) : nullptr;
+                if (p == nullptr || entry.written.size() != len || std::memcmp(p, entry.written.data(), len) != 0) continue;
+                std::memcpy(p, text.data(), len);
+                entry.written = text;
+            }
+        }
+    }
+#endif
     if (!seqChanged) return;
     ++passes;
     struct Range {
@@ -4664,6 +4767,9 @@ void PatchMessageStringsMemoised() {
                 composed[i] = std::string(line.prefix) + shakeLabelText + line.suffix;
                 if (composed[i].size() <= job.len) job.to = composed[i].c_str();
             }
+#if SPM_TOUCH_UI
+            if (const char* hint = TouchHintsInUse() ? TouchHint(line.from) : nullptr) job.to = hint;
+#endif
             job.toLen = std::strlen(job.to);
             if (job.toLen > job.len) continue;  // the table is length-checked by hand; never write long
             job.expected.assign(job.to, job.toLen);
@@ -4782,7 +4888,7 @@ void SetOptionsOpen(bool open) {
     g_optLastToggle = Clock::now();
     g_optQuitPrompt = false;
     g_optResetPrompt = false;
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     if (!open && g_clearCacheState == 1) g_clearCacheState = 0;  // closing cancels a pending clear
 #endif
     if (open) {
@@ -4828,6 +4934,9 @@ struct OptRow {
     std::string cellTokens[3];
     std::string cellNotes[3];
     int cellStyle = 2;
+    // The value only says how things stand and pressing the row is all it does (Prepare
+    // graphics): the touch menu draws no arrows on it.
+    bool press = false;
 };
 
 // A section heading row, for OptionsRows builders: the draw renders it as a
@@ -4855,13 +4964,13 @@ void StepVolume(int& percent, int dir, void (*apply)(float), bool (*save)(float)
 
 constexpr const char* kOptTabs[] = {
     "Game", "Display", "Sound", "Controls", "Cheats", "Mods",
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     "Developer", "Diagnostics",  // this port's own pages: the retired Developer shell's rows
 #endif
 };
 constexpr int kOptTabCount = int(std::size(kOptTabs));
 
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
 // The dk_diag.txt switches the Diagnostics page carries, in page order: key, row label, the
 // heading the switch starts in dk_diag.txt (null to stay under the one above), and help text.
 // One table, so a key cannot lose its label or help text the way three parallel lists could.
@@ -4871,6 +4980,49 @@ struct DiagRow {
     const char* group;
     const char* help;
 };
+#if SPM_TOUCH_UI
+// A phone's set (spm_port_diag.cpp): the shared runtime's and Aurora's switches, without the
+// deko3d renderer's. Kept in spm_diag.txt.
+constexpr DiagRow kDiagRows[] = {
+    {"nomerge", "No draw merging (nomerge)", "Rendering checks",
+     "Stops Aurora merging compatible draws. Slower, but isolates bugs caused by merging."},
+    {"arrayup", "Re-upload vertex arrays (arrayup)", nullptr,
+     "Re-uploads every draw's vertex arrays instead of using Aurora's cached copies. Slower; tests for stale vertex data."},
+    {"wiisuppress", "Hide the tutorial's Wii Remote (wiisuppress)", nullptr,
+     "On by default. Skips the Wii Remote model the tutorials wave about, so only the prompt is left."},
+    {"uvlog", "UV trace (uvlog)", "Logs",
+     "Logs staged textures whose coordinate scale and size disagree. For textures that sample the wrong place."},
+    {"mtxlog", "Matrix trace (mtxlog)", nullptr,
+     "Logs the texture matrices staged for each draw. For textures transformed wrongly; the log can get large."},
+    {"poselog", "Anim pose log (poselog)", nullptr,
+     "Logs each Wii Remote teaching pose drawn once, with its map and sequence. Changes nothing on screen."},
+    {"rttlog", "Return to title log (rttlog)", nullptr,
+     "While the game loads, logs once a second what the file select is waiting for. Changes nothing."},
+    {"perftimer", "Performance timers (perftimer)", "Performance",
+     "Every 600 frames, logs producer, map-wait, encode, decode and total frame times, to show where frame time goes."},
+    {"pmsmemo", "Message-string memo (pmsmemo)", nullptr,
+     "On by default. Rewrites the control hints from remembered addresses instead of searching all of the game's memory at each area change, which removes a hitch at doors."},
+    {"hitindex", "Name lookup index (hitindex)", nullptr,
+     "On by default. Answers the game's lookups of map pieces by name from an index instead of a scan."},
+    {"applymemo", "Display-list memo (applymemo)", nullptr,
+     "On by default. Skips setting up vertex state again when a display list arrives unchanged. Turn it off if anything draws wrong."},
+    {"sealdefer", "Deferred present seal (sealdefer)", nullptr,
+     "On by default. Finishes a frame's hand-over off the game's own thread. Does nothing while the GX worker is off."},
+    {"vcache", "Decoded-list vertex cache (vcache)", nullptr,
+     "Experiment: when the same display list arrives under the same GX state, replays what it decoded to instead of decoding it again. Turn it off if anything draws wrong."},
+    {"dlprobe", "Display-list cache probe (dlprobe)", nullptr,
+     "Measurement only: hashes every display list and logs how much came back unchanged. Slower while on."},
+    {"reverboff", "Reverb off (reverboff)", nullptr,
+     "Measurement only: skips the game's reverb, so sound is drier. Compare frame times with it off."},
+    {"godmode", "God mode (godmode)", "Test helpers",
+     "For test runs: HP stays full from the start, and stays on. Separate from the Cheats page's Infinite HP."},
+    {"cpthread", "GX decode thread (cpthread)", "Threads",
+     "Decodes the game's graphics commands on a second core. On in the Switch version; off here until it has been tried on a phone. Turn it off if anything draws wrong."},
+    {"gxworker", "GX call records (gxworker)", nullptr, ""},
+    {"gxdefer", "Deferred GX records (gxdefer)", nullptr, ""},
+    {"gxthread", "GX worker thread (gxthread)", nullptr, ""},
+};
+#else
 constexpr DiagRow kDiagRows[] = {
     {"depth_off", "Depth test off (depth_off)", "Rendering checks",
      "Turns depth and stencil tests off everywhere, so geometry shows through. For isolating depth bugs."},
@@ -4947,6 +5099,7 @@ constexpr DiagRow kDiagRows[] = {
     {"dkcmd", "Command channel (dkcmd)", "Command channel",
      "Reads UserData/dk_cmd.txt twice a second and runs the command in it (flush, mark or set a switch). For scripted test runs."},
 };
+#endif
 constexpr int kDiagCount = int(std::size(kDiagRows));
 
 // One switch's line in dk_diag.txt: "key=0" or "key=1", padded so the row's name sits in a
@@ -4974,7 +5127,12 @@ std::string FormatDiagLine(const DiagRow& row) {
 // keys the file lacks are appended at the end. Only a missing or empty file gets the full
 // generated template, grouped under the table's headings.
 void WriteDiagFileBack() {
+#if SPM_TOUCH_UI
+    const std::string path = swdk::diag_path();
+    const char* const kPath = path.c_str();
+#else
     constexpr const char* kPath = "/switch/spm-nx/UserData/dk_diag.txt";
+#endif
     std::string existing;
     if (FILE* in = std::fopen(kPath, "rb")) {
         char chunk[4096];
@@ -5046,7 +5204,7 @@ void WriteDiagFileBack() {
 
     FILE* file = std::fopen(kPath, "w");
     if (file == nullptr) {
-        std::fprintf(stderr, "[diag] menu: could not write back dk_diag.txt\n");
+        std::fprintf(stderr, "[diag] menu: could not write back %s\n", kPath);
         return;
     }
     std::fwrite(out.data(), 1, out.size(), file);
@@ -5127,12 +5285,14 @@ void ResetAllSettings() {
     SetAspectMode(DisplaySettings::kAspectFill);
 #endif
     SetShowFps(false);
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     RuntimeConfigFile::Mutable().textureReplacements = true;
     RuntimeConfigFile::WriteSetting("video", "texture_replacements", "true");
 #else
-    SetFrameInterpolationMode(0);
     SetVSync(true);
+#endif
+#if !defined(__SWITCH__)
+    SetFrameInterpolationMode(0);
 #endif
     // Sound.
     g_audioVolumePercent = 100;
@@ -5164,12 +5324,15 @@ void ResetAllSettings() {
     g_rumbleEnabled = true;
     PAD_HLE_SetRumbleEnabled(true);  // the live gate, as the Vibration row sets it
     RuntimeConfigFile::SetRumbleEnabled(true);
-#if defined(__SWITCH__)
+#if SPM_TOUCH_UI
+    RuntimeConfigFile::SetTouchTippi(true);  // a phone has no stick to aim with
+    TouchSettings::ResetDefaults();
+#elif SPM_PORT_UI
     RuntimeConfigFile::SetTouchTippi(false);  // off is the default (issue #13's row)
 #endif
     Keybinds::ResetDefaults();
     for (int style = 0; style < 3; ++style) ResetGamepadBindings(style);
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     RuntimeConfigFile::SetPointerSpeed(RuntimeConfigFile::kPointerSpeedDefault);
     RuntimeConfigFile::SetPointerDeadZone(RuntimeConfigFile::kPointerDeadZoneDefault);
     RuntimeConfigFile::SetPointerInvertX(false);
@@ -5195,7 +5358,7 @@ void ResetAllSettings() {
     AxDspHle::SetMixWorkerEnabled(true);
     RuntimeConfigFile::SetAudioMixWorker(true);
     SetSpinningCoins(true);
-    RuntimeConfigFile::SetMenuNotebook(false);
+    RuntimeConfigFile::SetMenuNotebook(SPM_TOUCH_UI);
     RuntimeConfigFile::Mutable().textureDumps = false;
     RuntimeConfigFile::WriteSetting("video", "texture_dumps", "false");
     // Diagnostics: the switches, then the file, persisted the page's own way.
@@ -5207,7 +5370,7 @@ void ResetAllSettings() {
 #endif
 }
 
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
 // Bloom and Spinning coins lived on the Developer page until Dec 2026. Both change what a
 // player sees in the picture, so they sit with the Display page's Effects now; the keys they
 // save are the same as before.
@@ -5227,17 +5390,68 @@ OptRow SpinningCoinsRow() {
 }
 #endif
 
+#if SPM_TOUCH_UI
+// The Controls page's own part for a phone: the on-screen controls, as on Encore's and Phantom
+// Tracks' TOUCH pages, then the phone's motion. TouchPadView and MotionInput read them back.
+void AddTouchRows(std::vector<OptRow>& rows, bool touchTippi) {
+    using namespace TouchSettings;
+    const auto choice = [&rows](Id id, const char* label, std::initializer_list<const char*> names, const char* help) {
+        const int at = Get(id), count = int(names.size());
+        rows.push_back({label, *(names.begin() + std::min(at, count - 1)), [id, at, count](int d) {
+            Set(id, Cycle(at, d == 0 ? 1 : d, count));
+        }, help});
+    };
+    const auto toggle = [&choice](Id id, const char* label, const char* help) { choice(id, label, {"Off", "On"}, help); };
+    const auto ask = [&rows](const char* label, Request request, const char* help) {
+        rows.push_back({label, "", [request](int d) {
+            if (d != 0) return;
+            Ask(request);
+            SetOptionsOpen(false);
+        }, help});
+    };
+    rows.push_back(SectionHeading("Touch controls"));
+    choice(kControls, "On-screen controls", {"Auto", "Always", "Off"},
+           "Auto puts them away while a controller is connected. The menu button always stays.");
+    ask("Move and resize buttons", Request::EditLayout,
+        "Drag any button anywhere, pinch it or use Smaller and Bigger to size it, or hide it. Each button has its own place and size.");
+    choice(kMoveWith, "Move with", {"Floating stick", "Fixed stick", "D-pad"},
+           "Floating: the stick is wherever your thumb lands in its area. Fixed: it stays where it is drawn.");
+    if (Get(kMoveWith) == 0)
+        ask("Stick area", Request::StickArea, "Set how much of the screen the floating stick listens to. The rest is free for aiming Tippi.");
+    choice(kOpacity, "Opacity", {"85%", "60%", "40%", "25%"}, "How solid the buttons are drawn.");
+    choice(kSize, "Button size", {"Small", "Normal", "Large", "Largest"}, "All the buttons at once. Move and resize buttons sizes them one by one.");
+    toggle(kSwap, "Swap sides", "The stick on the right and the buttons on the left.");
+    toggle(kVibrate, "Vibration", "A short tick when you press a button on the screen.");
+    if (Get(kMoveWith) != 2) {
+        choice(kStickSize, "Stick size", {"Small", "Normal", "Large", "Largest"}, "How big the stick is.");
+        choice(kStickPush, "Stick reach", {"Short", "Normal", "Long"}, "How far your thumb goes to a full push.");
+        choice(kStickDead, "Stick dead zone", {"Small", "Normal", "Large"}, "How far your thumb goes before Mario moves.");
+    }
+    if (Get(kMoveWith) == 0) {
+        toggle(kStickFollow, "Stick follows thumb", "The stick trails a thumb that goes past its edge, so turning round is always a short push.");
+        toggle(kStickHide, "Hide stick until touched", "The stick is only drawn while your thumb is on it.");
+    }
+    rows.push_back({"Aim Tippi by touch", OnOff(touchTippi), [touchTippi](int) {
+        RuntimeConfigFile::SetTouchTippi(!touchTippi);
+    }, "Drag anywhere clear of the buttons to aim, let go to examine. In the arcade games, letting go doesn't examine."});
+    rows.push_back(SectionHeading("Phone motion"));
+    choice(kShake, "Shake the phone", {"Off", "Light", "Normal", "Firm"},
+           "Shaking the phone shakes the Wii Remote: stylish moves, action prompts and breaking free. Light needs the least, Firm the most. The SHAKE button always works.");
+    toggle(kTilt, "Tilt the phone", "In the arcade games that steer by tilting, turn the phone like a steering wheel.");
+}
+#endif
+
 std::vector<OptRow> OptionsRows(int tab) {
     std::vector<OptRow> rows;
     if (tab == 0) {
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         rows.push_back(SectionHeading("Speed"));
 #endif
         rows.push_back({"Faster menus and loading", OnOff(g_fasterMenus), [](int) {
             g_fasterMenus = !g_fasterMenus;
             RuntimeConfigFile::SetFasterMenus(g_fasterMenus);
         }, "The pause menu, room changes and file loading run at double speed."});
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         rows.push_back(SectionHeading("Saving"));
 #endif
         rows.push_back({"Save anywhere", OnOff(g_saveAnywhere), [](int) {
@@ -5250,14 +5464,21 @@ std::vector<OptRow> OptionsRows(int tab) {
                 if (d == 0 && SpmMapSweep::SaveStatus() != 1) SpmMapSweep::SaveGame();
             }, "Saves to your file like a Save Block. Loading it puts you right here."});
         }
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         rows.push_back(SectionHeading("Quick swap"));
 #endif
-        rows.push_back({"Stick clicks", g_stickClickRadial ? "Radial" : "Cycle", [](int) {
+#if SPM_TOUCH_UI
+        const char* swapHelp = "What the swap buttons, and a controller's L3 and R3, do. Cycle: straight to the next character or Pixl. Radial: opens a ring to pick from.";
+        constexpr const char* kSwapLabel = "Swap buttons";
+#else
+        constexpr const char* kSwapLabel = "Stick clicks";
+        const char* swapHelp = "Cycle: L3 and R3 move to the next character or Pixl. Radial: they open a ring; pick with the stick or D-pad, A chooses, B backs out. Those two are fixed and do not follow remaps.";
+#endif
+        rows.push_back({kSwapLabel, g_stickClickRadial ? "Radial" : "Cycle", [](int) {
             g_stickClickRadial = !g_stickClickRadial;
             RuntimeConfigFile::SetStickClickRadial(g_stickClickRadial);
-        }, "Cycle: L3 and R3 move to the next character or Pixl. Radial: they open a ring; pick with the stick or D-pad, A chooses, B backs out. Those two are fixed and do not follow remaps."});
-#if defined(__SWITCH__)
+        }, swapHelp});
+#if SPM_PORT_UI
         // The rows from here on (language, updates, Prepare graphics, return
         // to title) sit under one System heading; which of them exist
         // depends on the build and the install, so the heading is emitted
@@ -5276,7 +5497,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             static constexpr const char* kCodes[] = {"en", "de", "fr", "es", "it"};
             static constexpr const char* kNames[] = {"English", "Deutsch", "Francais", "Espanol", "Italiano"};
             const int cur = std::clamp(int(RuntimeConfigFile::Language()) - 1, 0, 4);
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
             showSystemHeading();
 #endif
             rows.push_back({"Language", kNames[cur], [cur](int d) {
@@ -5285,7 +5506,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         }
 #endif
         if (!Updater::Current().empty()) {
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
             showSystemHeading();
 #endif
             using S = Updater::State;
@@ -5321,7 +5542,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                     if (d == 0) Updater::DeclineRestart();
                 }, "Keeps the update staged. Tap Update later, or on the next boot, to restart into it."});
             }
-#if !defined(__SWITCH__)
+#if !SPM_PORT_UI
             // No "Check for updates" toggle on Switch: it persists an auto-check-at-boot
             // preference, and updates there are menu-triggered only, so the toggle would
             // be a lying control (DESIGN.md §6). The backend reports CheckEnabled()=false.
@@ -5330,7 +5551,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             }, "Look for a new version each time the game starts."});
 #endif
         }
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         showSystemHeading();
 #endif
         {
@@ -5359,16 +5580,21 @@ std::vector<OptRow> OptionsRows(int tab) {
                     SpmPrepareGraphics::Start();
                     SetOptionsOpen(false);
                 }
-            }, active ? "Compiles every room's effects now so they don't stutter in play. Hold B to stop; it picks up where it left off."
-                      : "Takes 30 to 60 minutes, once. Visits every room so effects never stutter the first time. Your save is copied first and put back after."});
+            }, active ? std::string("Compiles every room's effects now so they don't stutter in play. ") + kPrepareStopHint + "; it picks up where it left off."
+                      : std::string("Takes 30 to 60 minutes, once. Visits every room so effects never stutter the first time. Your save is copied first and put back after.")});
+            rows.back().press = true;
         }
         rows.push_back({"Return to title screen", "", [](int d) {
             if (d != 0) return;
             SpmMapSweep::ReturnToTitle();
             SetOptionsOpen(false);
         }, "Leave the game without saving and go back to the title screen."});
-#if defined(__SWITCH__)
-        const char* resetHelp = "Puts every setting here back to how it ships, the Developer and Diagnostics pages included. Saves are kept. Some display changes need a restart.";
+#if SPM_PORT_UI
+        const char* resetHelp = "Puts every setting here back to how it ships, the Developer and Diagnostics pages included. Saves are kept"
+#if SPM_TOUCH_UI
+                                ", and so is where you put the touch buttons"
+#endif
+                                ". Some display changes need a restart.";
 #else
         const char* resetHelp = "Puts every setting here back to how it ships. Saves are kept. Some display changes need a restart.";
 #endif
@@ -5377,7 +5603,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             g_optResetPrompt = true;
             g_optResetChoice = 1;
         }, resetHelp});
-#if !defined(__SWITCH__) && !defined(__ANDROID__)
+#if !SPM_PORT_UI
         // Not on Android either: there is no F10 on a phone, and the app's own menu
         // covers quitting (below). Android is a fullscreen single-window platform.
         rows.push_back({"Developer tools", "", [](int d) {
@@ -5386,17 +5612,24 @@ std::vector<OptRow> OptionsRows(int tab) {
             SetTopBarVisible(true);
         }, "Warps, items and flags, for testing. F10 closes it."});
 #endif
-#if !defined(__SWITCH__) && !defined(__ANDROID__)
+#if !SPM_PORT_UI
         rows.push_back({"Quit to desktop", "", [](int d) {
             if (d != 0) return;
             g_optQuitPrompt = true;
             g_optQuitChoice = 1;
         }, "Close the game. Anything not saved in-game is lost."});
 #endif
+#if SPM_TOUCH_UI
+        rows.push_back({"Quit game", "", [](int d) {
+            if (d != 0) return;
+            g_optQuitPrompt = true;
+            g_optQuitChoice = 1;
+        }, "Back to the start screen. Anything not saved in the game is lost."});
+#endif
     } else if (tab == 1) {
         static constexpr const char* kModes[] = {"Windowed", "Fullscreen", "Exclusive fullscreen"};
         g_displayMode = static_cast<int>(aurora_get_display_mode());
-#if !defined(__SWITCH__) && !defined(__ANDROID__)
+#if !SPM_PORT_UI
         rows.push_back({"Window", kModes[std::clamp(g_displayMode, 0, 2)], [](int d) {
             const int mode = d == 0 ? Cycle(g_displayMode, 1, 2) : Cycle(g_displayMode, d, 3);
             aurora_set_display_mode(static_cast<AuroraDisplayMode>(mode));
@@ -5412,7 +5645,11 @@ std::vector<OptRow> OptionsRows(int tab) {
         // the GPU is fixed, so "a faster GPU" is no advice there: say what the steps cost instead.
         const char* resolutionHelp = "1.5x is the screen's own 720p. Higher smooths edges but slows the game; lower is faster.";
 #else
+#if SPM_TOUCH_UI
+        const char* resolutionHelp = "Auto matches the screen. Higher is sharper, but it is slower and the phone runs warmer.";
+#else
         const char* resolutionHelp = "Auto matches your screen. Higher is sharper but needs a faster GPU.";
+#endif
 #endif
         rows.push_back({"Resolution", kResolutions[res].label, [res](int d) {
             int next = res;
@@ -5433,6 +5670,7 @@ std::vector<OptRow> OptionsRows(int tab) {
 #else
         const char* aspectHelp = (aspectMode != DisplaySettings::kAspect4x3) != DisplaySettings::GameWidescreen()
                                      ? "Switching between 4:3 and widescreen takes effect after a restart."
+                                     : SPM_TOUCH_UI ? "Fill screen uses all of a wide phone's screen."
                                      : "Fill Window uses every pixel of wide and ultrawide screens.";
 #endif
         rows.push_back({"Aspect ratio", kAspects[asp].label, [asp](int d) {
@@ -5453,12 +5691,12 @@ std::vector<OptRow> OptionsRows(int tab) {
         // No V-Sync row on Switch: the toggle only picks the WebGPU surface's present mode,
         // and the Switch build has no surface (the deko3d swapchain's interval is fixed at 1),
         // so the row could not change the thing it names.
-#if !defined(__SWITCH__)
+#if !SPM_PORT_UI
         rows.push_back({"V-Sync", OnOff(g_vsync.load()), [](int) { SetVSync(!g_vsync.load()); },
                         "Stops screen tearing. Turn it off only if your screen syncs itself (G-Sync, FreeSync)."});
 #endif
         rows.push_back({"FPS counter", OnOff(g_showFps), [](int) { SetShowFps(!g_showFps); }, "Shows the frame rate in a corner of the screen."});
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         // The CRT post filter and its companion vignette, applied by the deko3d
         // present to the finished picture: JSRF NX's steps and scale, off by
         // default, live on the next frame. This menu calls its graphics page
@@ -5480,7 +5718,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             }, "Darkens the picture's corners, to go with the CRT filter."});
         }
 #endif
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         // Texture replacements lived on the Developer page until Nov 2026. It gates the button
         // icons and prompt pictures a player sees, so it belongs with the other picture rows;
         // a player who lost their prompts would look here, not on a page called Developer.
@@ -5495,9 +5733,18 @@ std::vector<OptRow> OptionsRows(int tab) {
             RuntimeConfigFile::Mutable().textureReplacements = !texReplacements;
             RuntimeConfigFile::WriteSetting("video", "texture_replacements", !texReplacements ? "true" : "false");
         }, "In-game button prompts, the Controls panel and texture packs. This menu's button icons stay. Needs a restart."});
-        rows.push_back({"Menu look", RuntimeConfigFile::MenuNotebook() ? "Notebook" : "Classic", [](int) {
-            RuntimeConfigFile::SetMenuNotebook(!RuntimeConfigFile::MenuNotebook());
+#if SPM_TOUCH_UI
+        // The two pages a finger works. Both are the Notebook look, so there is no Classic here:
+        // its rows are half a fingertip tall.
+        rows.push_back({"Menu layout", TouchSettings::Get(TouchSettings::kMenuFull) ? "Full screen" : "Beside the game", [](int) {
+            TouchSettings::Set(TouchSettings::kMenuFull, !TouchSettings::Get(TouchSettings::kMenuFull));
+            g_optTouchRow = -2;  // the rows moved: keep this one in view
+        }, "Beside the game keeps the picture in view, so you see a change as you make it. Full screen shows every page's tab and more rows."});
+#else
+        rows.push_back({"Menu look", RuntimeConfigFile::MenuNotebook(SPM_TOUCH_UI) ? "Notebook" : "Classic", [](int) {
+            RuntimeConfigFile::SetMenuNotebook(!RuntimeConfigFile::MenuNotebook(SPM_TOUCH_UI));
         }, "Classic, or Notebook: a notebook page with bookmark tabs and help on a taped note."});
+#endif
         // Grouped the way the Notebook proposal laid the page out (Dec 2026): what the picture
         // is, the effects on it, and what is drawn over it. The rows above are built in the
         // order they always were and only placed here, so each row's code and saved key stay
@@ -5516,6 +5763,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             rows.push_back(SectionHeading("Picture"));
             take("Resolution");
             take("Aspect ratio");
+            take("Frame rate");
             take("Texture replacements");
             rows.push_back(SectionHeading("Effects"));
             rows.push_back(BloomRow());
@@ -5525,6 +5773,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             rows.push_back(SectionHeading("On screen"));
             take("FPS counter");
             take("Menu look");
+            take("Menu layout");
             for (OptRow& row : built) rows.push_back(std::move(row));
         }
 #endif
@@ -5545,7 +5794,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             StepVolume(g_voicesVolumePercent, d, [](float v) { MusicAttenuation::SetVoicesVolume(v); },
                        [](float v) { return RuntimeConfigFile::SetVoicesVolume(v); });
         }, "How loud voices are. Applies at once."});
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         // UI volume lived on the Developer page until Nov 2026; it is a volume like the four
         // above (same backing value, same Config.toml key), so it belongs with them.
         const int uiVolume = std::clamp(static_cast<int>(std::lround(RuntimeConfigFile::UiVolume(1.0f) * 100.0f)), 0, 100);
@@ -5558,7 +5807,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             RuntimeConfigFile::SetUiVolume(value);
         }, "Controls the loudness of menu and interface sounds."});
 #endif
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         const char* muteHelp = "Silences all sound. The volumes keep their levels.";
 #else
         const char* muteHelp = "The \\ key mutes and unmutes at any time.";
@@ -5569,7 +5818,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             RuntimeConfigFile::SetAudioMuted(g_audioMuted);
         }, muteHelp});
     } else if (tab == 4) {
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         rows.push_back(SectionHeading("Player"));
 #endif
         rows.push_back({"Infinite HP", OnOff(g_cheatHp), [](int) { SpmMapSweep::SetInfiniteHp(g_cheatHp = !g_cheatHp); },
@@ -5585,13 +5834,13 @@ std::vector<OptRow> OptionsRows(int tab) {
             const int current = SpmMapSweep::GetState(st) && st.curChar >= 216 && st.curChar <= 219 ? st.curChar - 216 : 0;
             rows.push_back({"Character", kChars[current], [current](int d) {
                 SpmMapSweep::SwitchCharacter(Cycle(current, d == 0 ? 1 : d, 4));
-            }, "Left / right switches character right away, anywhere."});
+            }, "Switches character right away, anywhere."});
         }
         rows.push_back({"Infinite 3D time", OnOff(g_cheatFlip), [](int) { SpmMapSweep::SetInfiniteFlip(g_cheatFlip = !g_cheatFlip); },
                         "Mario can stay flipped into 3D as long as he likes."});
         rows.push_back({"9999 arcade tokens", OnOff(g_cheatTokens), [](int) { SpmMapSweep::SetMaxArcadeTokens(g_cheatTokens = !g_cheatTokens); },
                         "For Mr. Game Guy's arcade in Flipside."});
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         rows.push_back(SectionHeading("Stats and items"));
 #endif
         rows.push_back({"Score +10,000", "", [](int d) { if (d == 0) SpmMapSweep::AddScore(10000); },
@@ -5610,7 +5859,8 @@ std::vector<OptRow> OptionsRows(int tab) {
             rows.push_back({"Give item", DebugName(*item), [item, count](int d) {
                 if (d != 0) { s_item = Cycle(s_item, d, count); return; }
                 SpmMapSweep::AddItem(item->id);
-            }, "Left / right picks an item or dish, Select puts it in your bag (it holds 10)."});
+            }, SPM_TOUCH_UI ? "The arrows pick an item or dish; tap its name to put it in your bag (it holds 10)."
+                            : "Left / right picks an item or dish, Select puts it in your bag (it holds 10)."});
         }
         rows.push_back({"All catch cards", "", [](int d) { if (d == 0) SpmMapSweep::AddItemRange(282, 537); },
                         "Every card in the card collection. Saved with your game."});
@@ -5627,7 +5877,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         for (const auto& room : kWarpRooms)
             if (std::strcmp(room.group, groups[static_cast<size_t>(g_warpGroup)]) == 0) rooms.push_back(&room);
         g_warpRoom = std::clamp(g_warpRoom, 0, std::max(0, int(rooms.size()) - 1));
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         rows.push_back(SectionHeading("Warp"));
 #endif
         rows.push_back({"Warp: area", groups[static_cast<size_t>(g_warpGroup)], [](int d) {
@@ -5641,11 +5891,12 @@ std::vector<OptRow> OptionsRows(int tab) {
             if (!room || SpmMapSweep::Seq() != 2) return;
             SetOptionsOpen(false);
             SpmMapSweep::RequestWarp(room->map, room->door, nullptr);
-        }, "Select to go there. Story progress is not changed."});
+        }, SPM_TOUCH_UI ? "Tap the room's name to go there. Story progress is not changed."
+                       : "Select to go there. Story progress is not changed."});
         // Gecko codes (Dolphin .ini files in the cheats folder or a mod): each one on or off.
         static std::vector<ModRuntime::CheatCode> codes;
         codes = ModRuntime::CheatCodes();
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         if (!codes.empty()) rows.push_back(SectionHeading("Codes"));
 #endif
         for (const auto& code : codes) {
@@ -5655,7 +5906,12 @@ std::vector<OptRow> OptionsRows(int tab) {
                 ModRuntime::SetCheatEnabled(name, !on);
             }, code.note.c_str()});
         }
-#if !defined(__SWITCH__)
+#if SPM_TOUCH_UI
+        rows.push_back({"Add a cheats file", "", [](int d) {
+            if (d == 0) TouchSettings::Ask(TouchSettings::Request::AddCheats);
+        }, "Pick a Dolphin game .ini with Gecko codes for R8PE01. They show up here after a restart."});
+#endif
+#if !SPM_PORT_UI
         rows.push_back({"Open the cheats folder", "", [](int d) {
             if (d == 0) SDL_OpenURL(("file:///" + ModRuntime::CheatFolder()).c_str());
         }, "Put Gecko codes in R8PE01.ini (a Dolphin game .ini). They show up after a restart."});
@@ -5668,15 +5924,21 @@ std::vector<OptRow> OptionsRows(int tab) {
             rows.push_back({name, OnOff(on), [name, on](int) { ModInstall::SetEnabled(name, !on); },
                             "Changes apply the next time the game starts."});
         }
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         // The folder row that explains this page on PC is not shown on
         // Switch, so with no mods installed the page would be empty.
+#if SPM_TOUCH_UI
+        rows.push_back({"Add a mod", "", [](int d) {
+            if (d == 0) TouchSettings::Ask(TouchSettings::Request::AddMod);
+        }, "Pick a mod's .zip. It installs and shows up here on the next start."});
+#else
         if (mods.empty()) {
             rows.push_back({"No mods installed", "", [](int) {},
                             "Put a mod's .zip or folder in switch/spm-nx/UserData/mods on the SD card. It installs and shows up here on the next start."});
         }
 #endif
-#if !defined(__SWITCH__)
+#endif
+#if !SPM_PORT_UI
         rows.push_back({"Open the mods folder", "", [](int d) {
             if (d != 0) return;
             std::error_code ec;
@@ -5685,7 +5947,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         }, "Put a mod's .zip or folder here. It installs on the next start."});
 #endif
     } else if (tab == 6) {
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         // This port's own page: the Developer shell's renderer and audio
         // rows, with the shell's labels and the same getter / apply calls.
         rows.push_back(SectionHeading("Picture"));
@@ -5738,16 +6000,23 @@ std::vector<OptRow> OptionsRows(int tab) {
             // the sentinel instead (path must match kClearPath in
             // switch/deko/shaders.cpp); shaders_init deletes cache + sentinel
             // before the cache is read on the next launch.
+#if SPM_TOUCH_UI
+            // The app looks for this before the game starts (AppFiles.clearShaderCacheIfAsked).
+            const std::string sentinel =
+                RuntimeConfigFile::PathToUtf8(RuntimeConfigFile::ApplicationDataDirectory() / "shader_cache.clear");
+            FILE* file = std::fopen(sentinel.c_str(), "w");
+#else
             FILE* file = std::fopen("/switch/spm-nx/UserData/dksh_cache.clear", "w");
+#endif
             if (file != nullptr) {
                 std::fclose(file);
             } else {
-                std::fprintf(stderr, "[diag] menu: could not write dksh_cache.clear\n");
+                std::fprintf(stderr, "[diag] menu: could not write the clear-cache marker\n");
             }
         }, "Deletes the shader cache at the next launch. Press twice to confirm. For a cache that has gone wrong."});
 #endif
     } else if (tab == 7) {
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         // The deko renderer's diagnostic switches, then the log actions.
         // Flipping one writes the set back to dk_diag.txt, updating the known keys' lines in
         // place and leaving the rest of the file (comments, unknown keys) as the player left it.
@@ -5756,6 +6025,11 @@ std::vector<OptRow> OptionsRows(int tab) {
         // row.group and show all nineteen rows as one flat list.
         static constexpr const char* kGxModes[] = {"Off", "Records", "Deferred", "Threaded"};
         bool gxLadderShown = false;
+#if SPM_TOUCH_UI
+        constexpr const char* kGxModeHelp = "Off: graphics calls run on the game's thread. Records: recorded and replayed at once. Deferred: replayed when the game needs an answer. Threaded: replayed on another core, as the Switch version does. From the next frame; step down if anything breaks.";
+#else
+        constexpr const char* kGxModeHelp = "Off: GX calls run on the game thread. Records: recorded and replayed at once. Deferred: replayed when the game needs GX state back. Threaded: replayed on core 2 (experimental). From the next frame; step down if anything breaks.";
+#endif
         for (int n = 0; n < kDiagCount; ++n) {
             const DiagRow& row = kDiagRows[n];
             // The three GX keys are not rows of their own: they are one ladder (the
@@ -5769,7 +6043,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                     const int gxMode = GxWorkerMode();
                     rows.push_back({"GX worker mode", kGxModes[gxMode], [gxMode](int d) {
                         SetGxWorkerMode(Cycle(gxMode, d == 0 ? 1 : d, 4));
-                    }, "Off: GX calls run on the game thread. Records: recorded and replayed at once. Deferred: replayed when the game needs GX state back. Threaded: replayed on core 2 (experimental). From the next frame; step down if anything breaks."});
+                    }, kGxModeHelp});
                 }
                 continue;
             }
@@ -5778,6 +6052,13 @@ std::vector<OptRow> OptionsRows(int tab) {
             rows.push_back({row.label, OnOff(on), [n, on](int) { SetDiagKey(n, !on); }, row.help});
         }
         rows.push_back(SectionHeading("Log actions"));
+#if SPM_TOUCH_UI
+        rows.push_back({"Share logs", "", [](int d) {
+            if (d != 0) return;
+            swdk::diag_flush_all("share");
+            TouchSettings::Ask(TouchSettings::Request::ShareLogs);
+        }, "Packs the last few runs' logs into a .zip and opens the phone's share sheet. No save or game file goes in it."});
+#endif
         rows.push_back({"Flush logs", "", [](int d) {
             if (d == 0) swdk::diag_flush_all("menu");
         }, "Writes buffered diagnostic output to stderr.log now, plus the timers' partial window if they are on."});
@@ -5790,7 +6071,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         }, "Writes a 'menu' marker to the log at this frame, so the moment is easy to find."});
 #endif
     } else {
-#if !defined(__SWITCH__)
+#if !SPM_PORT_UI
         // No Vibration row on Switch: SPM never sends a motor command there (WPADControlMotor is
         // a stub, and the PAD route only serves players 2-4), so the toggle changed nothing.
         rows.push_back({"Vibration", OnOff(g_rumbleEnabled), [](int) {
@@ -5805,14 +6086,19 @@ std::vector<OptRow> OptionsRows(int tab) {
             }
         }, "Controller rumble."});
 #endif
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         // Handheld touchscreen aiming for Tippi's pointer (issue #13): a drag aims,
         // letting go examines. Off by default; the row writes [input] touch_tippi,
         // the same store the neighbouring input rows use.
-        const bool touchTippi = RuntimeConfigFile::TouchTippi(false);
+        const bool touchTippi = RuntimeConfigFile::TouchTippi(SPM_TOUCH_UI);
+#if SPM_TOUCH_UI
+        AddTouchRows(rows, touchTippi);
+        rows.push_back(SectionHeading("Controller pointer"));
+#else
         rows.push_back({"Touch Tippi", OnOff(touchTippi), [touchTippi](int) {
             RuntimeConfigFile::SetTouchTippi(!touchTippi);
         }, "Handheld: drag on the touchscreen to aim Tippi, let go to examine. In the arcade games, letting go doesn't examine."});
+#endif
         // The right stick's pointer feel ([input] pointer_*, read by VirtualRemote::UpdatePointer
         // every frame, so each step applies at once). Confirm steps up like Left/Right do and
         // wraps at the top, the same as the volume rows.
@@ -5838,7 +6124,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             RuntimeConfigFile::SetPointerInvertY(!pointerInvertY);
         }, "Pushing the right stick up moves the pointer down, and the other way round."});
 #endif
-#if !defined(__SWITCH__)
+#if !SPM_PORT_UI
         const int capturing = Keybinds::Capturing();
         for (int action = 0; action < Keybinds::kActionCount; ++action) {
             rows.push_back({std::string("Keyboard: ") + Keybinds::ActionName(action),
@@ -5848,7 +6134,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         }
         rows.push_back({"Keyboard: reset to default keys", "", [](int d) { if (d == 0) Keybinds::ResetDefaults(); }, ""});
 #endif
-#if !defined(__SWITCH__)
+#if !SPM_PORT_UI
         // The Controller rows remap the PAD route, which in this game serves players 2-4. On the
         // Switch build they are cut (decided Nov 1): SPM is single-player, player 1's pad
         // is the Gamepad list below, and showing both lists side by side confused the menu.
@@ -5864,7 +6150,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             }, "Select, then press the controller button. Needs a connected controller."});
         }
 #endif
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         // Player 1's own gamepad table ([gamepad] in Config.toml). The
         // Controller rows above remap the PAD route, which in this game
         // serves players 2-4; player 1's pad is read through this table
@@ -5965,6 +6251,21 @@ std::vector<OptRow> OptionsRows(int tab) {
                     };
                     // Help from the resolved truth, including why the
                     // guard keeps a last button (controls_model.h).
+#if SPM_TOUCH_UI
+                    static const char* const kRowHelp[12] = {
+                        "The left stick always moves too. Tap a slot, then press the button for it.",
+                        "The left stick always moves too. Tap a slot, then press the button for it.",
+                        "The left stick always moves too. Tap a slot, then press the button for it.",
+                        "The left stick always moves too. Tap a slot, then press the button for it.",
+                        "Jumps, and confirms in menus with Flip. Jump and Flip together must keep one button Cancel does not use, or menus could not be confirmed.",
+                        "Uses your Pixl, and backs out of menus. Its last button cannot be cleared.",
+                        "Flips between 2D and 3D, works Tippi (right stick aims), and confirms in menus with Jump.",
+                        "Stylish moves and breaking free. Shaking the controller works too if it has motion.",
+                        "", "",
+                        "Opens the pause menu. Its last button cannot be cleared.",
+                        "A short press opens the controls panel. Holding it opens Options.",
+                    };
+#else
                     static const char* const kRowHelp[12] = {
                         "The left stick always moves too. Left and right pick the slot; select sets it.",
                         "The left stick always moves too. Left and right pick the slot; select sets it.",
@@ -5978,8 +6279,10 @@ std::vector<OptRow> OptionsRows(int tab) {
                         "Opens the pause menu. Its last button cannot be cleared.",
                         "A short press opens the controls panel. Holding physical Minus opens Options, whatever this row says.",
                     };
+#endif
                     row.help = capturing
-                        ? "Press a button for this slot, or the one already in it to clear it. L3 click restores the default, R3 click cancels. Tap Minus, do not hold it. Times out in 10 seconds."
+                        ? SPM_TOUCH_UI ? "Press a button for this slot, or the one already in it to clear it. L3 click restores the default. Tap the screen to cancel. Times out in 10 seconds."
+                                       : "Press a button for this slot, or the one already in it to clear it. L3 click restores the default, R3 click cancels. Tap Minus, do not hold it. Times out in 10 seconds."
                         : g_controlsGuardAction == action && !g_controlsGuardNote.empty()
                               ? "Not changed: " + g_controlsGuardNote
                               : kRowHelp[action];
@@ -6139,8 +6442,8 @@ void DrawPrepareCard(const SpmPrepareGraphics::Status& pg, bool finished, double
                                    "stutter the first time you see them. This runs once; later starts "
                                    "reuse what it built.");
             ImGui::Spacing();
-            ImGui::TextUnformatted("Hold B to stop. Progress is kept, and it carries on from here "
-                                   "next time.");
+            ImGui::TextUnformatted((std::string(kPrepareStopHint) +
+                                    ". Progress is kept, and it carries on from here next time.").c_str());
             if (pg.stopHold > 0.0f) ImGui::ProgressBar(pg.stopHold, ImVec2(colW, 0.0f), "Stopping");
         }
         ImGui::PopTextWrapPos();
@@ -6246,7 +6549,8 @@ void DrawPrepareGraphicsNotice() {
     } else if (!pg.message.empty() && !s_bannerSpent) {
         line = pg.message;
     } else if (SpmMapSweep::Seq() == 1 && SpmPrepareGraphics::ShouldOffer()) {
-        line = "First time here?  Hold Minus > Options > Game > Prepare graphics builds the effects ahead of play";
+        line = SPM_TOUCH_UI ? "First time here?  Menu button > Game > Prepare graphics builds the effects ahead of play"
+                            : "First time here?  Hold Minus > Options > Game > Prepare graphics builds the effects ahead of play";
     } else {
         return;
     }
@@ -6319,7 +6623,11 @@ void HandleOptionsInput() {
         if (ev & (kOptLeft | kOptRight | kOptUp | kOptDown)) g_optQuitChoice ^= 1;
         if (ev & kOptBack) g_optQuitPrompt = false;
         if (ev & kOptConfirm) {
+#if SPM_TOUCH_UI
+            if (g_optQuitChoice == 0) TouchSettings::Ask(TouchSettings::Request::QuitToLauncher);
+#else
             if (g_optQuitChoice == 0) ExitForAuroraWindowClose();
+#endif
             g_optQuitPrompt = false;
         }
         return;
@@ -6381,7 +6689,7 @@ void HandleOptionsInput() {
         }
         g_optRow = std::max(r, 0);
     }
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     // A moved selection cancels a pending Clear shader cache confirmation: the second press
     // only counts while the same row stays selected (closing the menu cancels it too, in
     // SetOptionsOpen). Runs before the row step below, so the confirming press itself, which
@@ -6402,7 +6710,7 @@ void HandleOptionsInput() {
     if (ev & kOptConfirm) row.step(0);
 }
 
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
 // The menu footer on Switch. The PC footer names the Wii Remote's buttons (A / 2, B / 1),
 // which are not on a Switch pad. FilterMenuInput reads the Controls page's bindings (select
 // on Jump / Confirm, back on Use a Pixl / Cancel), so the footer names those two rows' first
@@ -6429,8 +6737,257 @@ std::string SwitchMenuFooter() {
 }
 #endif
 
+#if SPM_TOUCH_UI
+// ---- Options worked with a finger (options_touch.h): the same rows and selection as the pad menu,
+// drawn as the side or the full page. The app hands every finger over while a menu is up.
+struct TouchSample {
+    int id;
+    options_touch::Phase phase;
+    float x, y;  // fractions of the screen
+    double at;
+};
+std::mutex g_touchMutex;
+std::vector<TouchSample> g_touchQueue;             // the app's UI thread fills it
+std::atomic<int> g_touchFingers{0};                // fingers on the glass while a menu has them
+std::atomic<float> g_touchInsetL{0.0f}, g_touchInsetR{0.0f};
+std::atomic<int> g_touchSwap{0};                   // 1 character, 2 Pixl: asked for by the on-screen buttons
+std::atomic<uint32_t> g_overlayState{4};           // OverlayBits(), for the app; the cover is up at first
+options_touch::Gestures g_optTouch;
+
+double TouchNow() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
+
+std::vector<options_touch::Row> TouchRows(const std::vector<OptRow>& rows) {
+    std::vector<options_touch::Row> out;
+    out.reserve(rows.size());
+    for (const OptRow& r : rows) {
+        options_touch::Row row;
+        row.label = r.label;
+        row.value = r.value;
+        row.help = r.help;
+        row.heading = r.heading;
+        row.press = r.press;
+        if (r.cells) {
+            row.cellCount = r.cellCount;
+            row.cells[0] = r.value;
+            row.cells[1] = r.value2;
+            row.cells[2] = r.value3;
+            for (int c = 0; c < 3; ++c) {
+                row.cellTokens[c] = r.cellTokens[c];
+                row.cellNotes[c] = r.cellNotes[c];
+            }
+            row.cellStyle = r.cellStyle;
+        }
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
+const std::shared_ptr<GameLayout::Font>& TouchFont() {
+    static const std::shared_ptr<GameLayout::Font> font = GameLayout::LoadFont("papermarioset_US.bfn");
+    return font;
+}
+
+// Text for the touch pages, in pixels: the game's own font once it has loaded, ImGui's until then.
+float TouchMeasure(const std::string& text, float size) {
+    const GameLayout::Font* font = TouchFont().get();
+    if (GameLayout::FontReady(font)) return GameLayout::MeasureText(*font, GameLayout::Utf16(text), size);
+    return ImGui::GetFont()->CalcTextSizeA(size * 0.9f, FLT_MAX, 0.0f, text.c_str()).x;
+}
+
+options_touch::Screen TouchScreen() {
+    const ImVec2 size = ImGui::GetMainViewport()->Size;
+    return {size.x, size.y, g_touchInsetL.load() * size.x, g_touchInsetR.load() * size.x};
+}
+
+options_touch::State TouchState() {
+    options_touch::State st;
+    st.tabs = kOptTabs;
+    st.tabCount = kOptTabCount;
+    st.tab = g_optTab;
+    st.row = g_optRow;
+    st.cell = g_optGamepadCol;
+    if (g_optQuitPrompt) {
+        st.promptTitle = "Quit the game? Unsaved play is lost.";
+        st.promptYes = "Quit";
+        st.promptNo = "Cancel";
+        st.promptChoice = g_optQuitChoice;
+    } else if (g_optResetPrompt) {
+        st.promptTitle = "Reset all settings?";
+        st.promptYes = "Reset";
+        st.promptNo = "Cancel";
+        st.promptChoice = g_optResetChoice;
+    }
+    return st;
+}
+
+options_touch::Layout TouchLayout(const std::vector<options_touch::Row>& rows) {
+    return options_touch::Compute(TouchScreen(), TouchSettings::Get(TouchSettings::kMenuFull) ? options_touch::Look::Full
+                                                                                              : options_touch::Look::Side,
+                                  TouchState(), rows, g_optTouch.Scroll(), g_optTouch.TabScroll(), TouchMeasure);
+}
+
+// What a finished touch asks for, through the same steps the pad's presses take.
+void ApplyTouchEvent(const options_touch::Event& e, const std::vector<OptRow>& rows) {
+    using options_touch::Event;
+    const auto row = [&]() -> const OptRow* {
+        return e.index >= 0 && e.index < int(rows.size()) && !rows[size_t(e.index)].heading ? &rows[size_t(e.index)] : nullptr;
+    };
+    switch (e.type) {
+    case Event::Tab:
+        if (e.index != g_optTab) g_optTouch.PageChanged();
+        g_optTab = e.index;
+        g_optRow = 0;
+        while (g_optRow < int(OptionsRows(g_optTab).size()) - 1 && OptionsRows(g_optTab)[size_t(g_optRow)].heading) ++g_optRow;
+        g_optTouchTab = g_optTab;
+        g_optTouchRow = g_optRow;
+        break;
+    case Event::Select:
+    case Event::Step:
+    case Event::Confirm:
+    case Event::Cell:
+        if (const OptRow* r = row()) {
+            if (g_clearCacheState == 1 && (g_optTab != g_clearCacheArmTab || e.index != g_clearCacheArmRow)) g_clearCacheState = 0;
+            g_optRow = g_optTouchRow = e.index;
+            if (e.type == Event::Step) r->step(e.arg);
+            if (e.type == Event::Confirm) r->step(0);
+            if (e.type == Event::Cell) {
+                g_optGamepadCol = e.arg;
+                r->step(0);
+            }
+        }
+        break;
+    case Event::Close: SetOptionsOpen(false); break;
+    case Event::PromptYes:
+        if (g_optQuitPrompt) TouchSettings::Ask(TouchSettings::Request::QuitToLauncher);
+        if (g_optResetPrompt) ResetAllSettings();
+        g_optQuitPrompt = g_optResetPrompt = false;
+        break;
+    case Event::PromptNo: g_optQuitPrompt = g_optResetPrompt = false; break;
+    default: break;
+    }
+}
+
+// The ring: a finger over a card picks it out, lifting there chooses it, a tap clear of the
+// cards puts the ring away.
+void RadialTouch(const TouchSample& t) {
+    static bool s_onCard = false;
+    const ImVec2 size = ImGui::GetMainViewport()->Size;
+    const GameLayout::View view = GameLayout::GameView();
+    const float x = (t.x * size.x - view.centerX) / view.scale, y = (view.centerY - t.y * size.y) / view.scale;
+    const SpmRadial::Layout layout = SpmRadial::LayoutFor(g_radial.count);
+    int card = std::fabs(x) <= SpmRadial::kCentreW / 2 && std::fabs(y) <= SpmRadial::kCentreH / 2 ? g_radialSel.highlighted : -1;
+    for (int i = 0; i < g_radial.count; ++i) {
+        const SpmRadial::Point p = SpmRadial::EntryPoint(g_radial.count, i);
+        if (std::fabs(x - p.x) <= layout.plateW / 2 + 6.0f && std::fabs(y - p.y) <= layout.plateH / 2 + 6.0f) card = i;
+    }
+    if (t.phase == options_touch::Phase::Down) s_onCard = card >= 0;
+    if (card >= 0) {
+        g_radialSel.highlighted = card;
+        g_radialSel.lastInputMs = RadialNowMs();
+    }
+    if (t.phase != options_touch::Phase::Up) return;
+    if (card >= 0) ConfirmRadial();
+    else if (!s_onCard) CancelRadial("tap outside");
+}
+
+// Once a frame, before the menus act on the pad: every finger since the last one.
+void ProcessTouches() {
+    std::vector<TouchSample> samples;
+    {
+        std::lock_guard<std::mutex> lock(g_touchMutex);
+        samples.swap(g_touchQueue);
+    }
+    if (const int swap = g_touchSwap.exchange(0); swap != 0 && !g_optOpen && !g_radialOpen && !g_radialPending &&
+                                                  !StartupScreenVisible() && !g_rebind.active) {
+        if (g_stickClickRadial) BeginRadial(swap == 2, 0);
+        else if (swap == 2) SpmMapSweep::CyclePixl();
+        else SpmMapSweep::CycleCharacter();
+    }
+    const ImVec2 size = ImGui::GetMainViewport()->Size;
+    if (size.y <= 0.0f) return;
+    for (const TouchSample& t : samples) {
+        if (g_optOpen) {
+            if (OptionsCapturing()) {  // waiting for a controller's button: a tap calls it off
+                if (t.phase == options_touch::Phase::Up && g_rebind.active) g_rebind.active = false;
+                continue;
+            }
+            const std::vector<OptRow> rows = OptionsRows(g_optTab);
+            const auto touchRows = TouchRows(rows);
+            for (const auto& e : g_optTouch.Touch(t.id, t.phase, t.x * size.x, t.y * size.y, t.at, TouchLayout(touchRows), touchRows))
+                ApplyTouchEvent(e, rows);
+        } else if (g_radialOpen) {
+            RadialTouch(t);
+        } else if (StartupScreenVisible() && t.phase == options_touch::Phase::Down) {
+            VirtualRemote::TapTouchButton(VirtualRemote::kTouchTwo);
+        }
+    }
+    if (g_optOpen && !OptionsCapturing()) {
+        const std::vector<OptRow> rows = OptionsRows(g_optTab);
+        const auto touchRows = TouchRows(rows);
+        for (const auto& e : g_optTouch.Tick(TouchNow(), TouchLayout(touchRows), touchRows)) ApplyTouchEvent(e, rows);
+    }
+}
+
+void DrawOptionsTouch() {
+    const auto rows = TouchRows(OptionsRows(g_optTab));
+    // A pad moved to another row or page: bring it into view.
+    if (g_optTab != g_optTouchTab) {
+        g_optTouch.PageChanged();
+        g_optTouch.RevealTab(g_optTab, TouchLayout(rows));
+        g_optTouchTab = g_optTab;
+        g_optTouchRow = -2;
+    }
+    if (g_optRow != g_optTouchRow) {
+        g_optTouch.Reveal(g_optRow, TouchLayout(rows));
+        g_optTouchRow = g_optRow;
+    }
+    const options_touch::Layout layout = TouchLayout(rows);
+    ImDrawList* list = ImGui::GetForegroundDrawList();
+    const ImVec2 size = ImGui::GetMainViewport()->Size;
+    if (layout.look == options_touch::Look::Full) list->AddRectFilled({0, 0}, size, IM_COL32(10, 16, 40, 150));
+    options_touch::Pen pen;
+    pen.list = list;
+    pen.t = std::chrono::duration<float>(Clock::now() - g_optOpenedAt).count();
+    pen.open = std::min(1.0f, pen.t * 6.0f);
+    // A view of the whole screen, whatever shape the game's picture has.
+    GameLayout::View view = GameLayout::GameView();
+    view.centerX = size.x * 0.5f;
+    view.centerY = size.y * 0.5f;
+    view.scale = 1.0f;
+    pen.measure = TouchMeasure;
+    pen.text = [&](const std::string& s, float x, float y, float px, uint32_t rgba, int originH, float outline,
+                   uint32_t outlineRgba) {
+        const GameLayout::Font* font = TouchFont().get();
+        if (!GameLayout::FontReady(font)) {
+            const auto col = [](uint32_t c) { return IM_COL32(c >> 24, (c >> 16) & 255, (c >> 8) & 255, c & 255); };
+            const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(px * 0.9f, FLT_MAX, 0.0f, s.c_str());
+            list->AddText(ImGui::GetFont(), px * 0.9f, {x - sz.x * float(originH) * 0.5f, y - sz.y * 0.5f}, col(rgba), s.c_str());
+            return;
+        }
+        const auto u = GameLayout::Utf16(s);
+        const float lx = x - view.centerX, ly = view.centerY - y;
+        for (int j = 0; outline > 0.0f && j < 12; ++j) {
+            const float a = float(j) * 0.5236f;
+            GameLayout::DrawText(list, view, *font, u, lx + std::cos(a) * outline, ly + std::sin(a) * outline, px,
+                                 outlineRgba, outlineRgba, 1.0f, originH, 1);
+        }
+        GameLayout::DrawText(list, view, *font, u, lx, ly, px, rgba, rgba, 1.0f, originH, 1);
+    };
+    pen.iconWidth = [](const std::string& token, int style, float height) { return ButtonIconWidth(style, token, height); };
+    pen.icon = [&](const std::string& token, int style, float x, float y, float height) {
+        const auto at = [](float px, float py) { return ImVec2(px, -py); };  // the helper's y runs up
+        return DrawButtonIcon(list, at, 1.0f, style, token, x, -y, height);
+    };
+    options_touch::Draw(pen, layout, TouchState(), rows, g_optTouch.PressedRow(), g_optTouch.PressedPart());
+}
+#endif
+
 void DrawOptionsMenu() {
     if (!g_optOpen) return;
+#if SPM_TOUCH_UI
+    DrawOptionsTouch();
+    return;
+#endif
     static const std::shared_ptr<GameLayout::Font> font = GameLayout::LoadFont("papermarioset_US.bfn");
     const bool gameFont = GameLayout::FontReady(font.get());
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -6494,8 +7051,8 @@ void DrawOptionsMenu() {
             }
         }
     };
-#if defined(__SWITCH__)
-    if (RuntimeConfigFile::MenuNotebook()) {
+#if SPM_PORT_UI
+    if (RuntimeConfigFile::MenuNotebook(SPM_TOUCH_UI)) {
         // The Notebook look (options_notebook.cpp): the same rows, selection and text
         // drawing as the card below, only laid out as a notebook page.
         const std::vector<OptRow> optRows = OptionsRows(g_optTab);
@@ -6617,7 +7174,7 @@ void DrawOptionsMenu() {
     const int helpBlockLines = int(helpLines.size());
     const float helpRise = (helpBlockLines - 1) * kHelpLineStep;
     float rowsBottom = bottom + 76.0f + helpRise;
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     if (g_optTab == 3) rowsBottom = bottom + 104.0f + helpRise;  // the Controls page's footer line sits under the rows
 #endif
     const float rowH = 33.0f, rowsTop = tabY - 50.0f;
@@ -6634,7 +7191,7 @@ void DrawOptionsMenu() {
             // arrows and no selection. On Switch it sits outdented to the
             // card's margin in plain ink, so it reads as the page's
             // structure; the blue belongs to pressable rows alone.
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
             Txt(row.label, -hw + 30, y, 20.0f, 0x18120CFFu, 0);
 #else
             Txt(row.label, -hw + 56, y, 19.0f, 0x2A5AB0FFu, 0);
@@ -6650,7 +7207,7 @@ void DrawOptionsMenu() {
         // running the width of the row. The cursor could not stay either:
         // its tip lands inside the plate's left edge, so the plate fill
         // would paint over it. Setting rows keep the box and cursor.
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
         const bool plate = action && !row.cells;
 #else
         const bool plate = false;
@@ -6712,7 +7269,7 @@ void DrawOptionsMenu() {
             continue;
         }
         if (action) {
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
             // A press-to-run row is drawn as a button: a plate in the tab
             // strip's fills (the selection yellow when the row is selected,
             // the resting cream otherwise) with an ink border and an ink
@@ -6746,7 +7303,7 @@ void DrawOptionsMenu() {
     for (int i = 0; i < helpBlockLines; ++i)
         Txt(helpLines[static_cast<size_t>(i)], 0, bottom + 50.0f + helpRise - i * kHelpLineStep, helpSize,
             0x5A4A38FFu, 1);
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     if (g_optTab == 3) {
         // The Controls page's own footer, always on the page rather than
         // in a row's help: how the binding table works is the thing
@@ -6758,7 +7315,7 @@ void DrawOptionsMenu() {
         Txt(footer, 0, bottom + 78.0f + helpRise, Fit(footer, 14.0f, 2 * hw - 40.0f), 0x8A7A68FFu, 1);
     }
 #endif
-#if defined(__SWITCH__)
+#if SPM_PORT_UI
     { const std::string f = SwitchMenuFooter(); Txt(f, 0, bottom + 22.0f, Fit(f, 14.0f, 2 * hw - 40.0f), 0x8A7A68FFu, 1); }
 #else
     Txt("Up/Down choose   Left/Right change   A / 2 select   B / 1 / HOME close", 0, bottom + 22.0f, 14.0f, 0x8A7A68FFu, 1);
@@ -6833,7 +7390,12 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
         // status card), HOME still opens Options, and nothing else reaches the game.
         const SpmPrepareGraphics::Status pg = SpmPrepareGraphics::GetStatus();
         if (pg.running) {
-            SpmPrepareGraphics::NoteStopButton((hold & kB) != 0 || (padStopHeld && !g_optOpen));
+#if SPM_TOUCH_UI
+            const bool fingerHeld = g_touchFingers.load() > 0 && !g_optOpen;
+#else
+            constexpr bool fingerHeld = false;
+#endif
+            SpmPrepareGraphics::NoteStopButton((hold & kB) != 0 || (padStopHeld && !g_optOpen) || fingerHeld);
             if (!g_optOpen) {
                 sample.hold = 0;
                 return;
@@ -6896,6 +7458,9 @@ void Draw() noexcept {
     NetplayUi::Draw();
     RebindSelfTest();
     if (g_optToggleRequest.exchange(false)) SetOptionsOpen(!g_optOpen);
+#if SPM_TOUCH_UI
+    ProcessTouches();
+#endif
     if (g_optOpen) HandleOptionsInput();
     UpdateRadial();
     UpdateGameSpeed();
@@ -6912,7 +7477,34 @@ void Draw() noexcept {
     DrawUpdateNotice();
     DrawPrepareGraphicsNotice();
     DrawStartupScreen();
+#if SPM_TOUCH_UI
+    g_overlayState = (g_optOpen ? 1u : 0u) | (g_radialOpen || g_radialPending ? 2u : 0u) |
+                     (StartupScreenVisible() ? 4u : 0u) | (SpmPrepareGraphics::GetStatus().running ? 8u : 0u);
+#endif
 }
+
+#if SPM_TOUCH_UI
+void TouchInput(int id, int phase, float x, float y) noexcept {
+    using options_touch::Phase;
+    const Phase p = phase == 0 ? Phase::Down : phase == 1 ? Phase::Move : phase == 2 ? Phase::Up : Phase::Cancel;
+    if (p == Phase::Down) ++g_touchFingers;
+    if ((p == Phase::Up || p == Phase::Cancel) && g_touchFingers > 0) --g_touchFingers;
+    std::lock_guard<std::mutex> lock(g_touchMutex);
+    if (g_touchQueue.size() < 512) g_touchQueue.push_back({id, p, x, y, TouchNow()});
+}
+void SetTouchInsets(float left, float right) noexcept {
+    g_touchInsetL = std::clamp(left, 0.0f, 0.2f);
+    g_touchInsetR = std::clamp(right, 0.0f, 0.2f);
+}
+void MenuButton() noexcept {
+    // Back steps out of a prompt or a page; anywhere else it opens Options.
+    if (g_overlayState.load() & 1u) g_optEvents |= kOptBack;
+    else if (g_overlayState.load() & 2u) g_radialCancelRequest = true;
+    else RequestOptionsToggle();
+}
+void QuickSwap(bool pixl) noexcept { g_touchSwap = pixl ? 2 : 1; }
+uint32_t OverlayState() noexcept { return g_overlayState.load(); }
+#endif
 
 bool StartupScreenVisible() noexcept {
     // The cover also stays up through the game's own boot sequence (Seq 0, the Wii Remote
@@ -6948,4 +7540,5 @@ uint32_t StartupAutoPressBits() noexcept {
 }
 
 void AdvancePresentedFrame() noexcept { ++g_presentedFrame; }
+uint64_t PresentedFrames() noexcept { return g_presentedFrame; }
 } // namespace settings_overlay

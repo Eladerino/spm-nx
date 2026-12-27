@@ -1,4 +1,6 @@
 #include "virtual_remote.h"
+#include "spm_minus_gate.h"
+#include "spm_port.h"
 
 #include "display_settings.h"
 #include "input_bindings.h"
@@ -32,6 +34,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -95,14 +98,12 @@ std::atomic<bool> g_touchShake{false};
 std::atomic<bool> g_touchShakeSinceRead{false};
 std::atomic<float> g_touchTilt{0.0f};
 
-// The Android on-screen pad (SetTouchPadState) and pointer finger (SetTouchPointer),
-// written by the Android UI thread, read on the guest thread, like the touch state above.
-std::atomic<uint32_t> g_touchPadButtons{0};
-std::atomic<uint32_t> g_touchPadButtonsSinceRead{0};
-std::atomic<float> g_touchPadStickX{0.0f};
-std::atomic<float> g_touchPadStickY{0.0f};
-std::atomic<float> g_touchPadLeftTrigger{0.0f};
-std::atomic<float> g_touchPadRightTrigger{0.0f};
+// How far the on-screen stick is pushed left or right, for the games that steer by tilting.
+std::atomic<float> g_touchStickX{0.0f};
+// The on-screen controls were used after any controller was: the prompts then show the game's own
+// Wii Remote art, whose 2, 1 and A are what the buttons on the glass are called.
+std::atomic<bool> g_touchInUse{false};
+// The finger steering the pointer (SetTouchPointer), as fractions of the screen.
 std::atomic<bool> g_touchPointerDown{false};
 std::atomic<float> g_touchPointerX{0.0f};
 std::atomic<float> g_touchPointerY{0.0f};
@@ -516,8 +517,22 @@ Intent GamepadIntent() {
         const PadLayout& layout = (*layouts)[style];
         if (firstStyle < 0) firstStyle = style;
         const Intent before = intent;
+#if SPM_TOUCH_UI
+        // Minus: a tap is Minus, holding it opens Options (the Switch's gamepad shim does this there).
+        static std::map<SDL_JoystickID, SpmMinusGate> s_minus;
+        bool openMenu = false;
+        const bool minusTapped =
+            s_minus[ids[i]].Read(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_BACK), SDL_GetTicks(), openMenu);
+        if (openMenu) settings_overlay::MenuButton();
+#endif
         const auto held = [&](int action) {
             for (const PadInput& input : layout[action]) {
+#if SPM_TOUCH_UI
+                if (!input.axis && input.id == SDL_GAMEPAD_BUTTON_BACK) {
+                    if (minusTapped) return true;
+                    continue;
+                }
+#endif
                 if (PadInputHeld(gamepad, input)) return true;
             }
             return false;
@@ -545,11 +560,16 @@ Intent GamepadIntent() {
         if (tilt != 0.0f) intent.tilt = tilt;
         // Tilt Island and the other arcade games steer by tilting the remote: there the left stick tilts it too.
         else if (std::fabs(sx) >= kTiltDeadZone && InArcade()) intent.tilt = std::clamp(sx, -1.0f, 1.0f);
-        if (intent.buttons != before.buttons || intent.shake != before.shake) s_lastPressedStyle = style;
+        if (intent.buttons != before.buttons || intent.shake != before.shake) {
+            s_lastPressedStyle = style;
+            g_touchInUse.store(false, std::memory_order_relaxed);
+        }
     }
     SDL_free(ids);
     if (firstStyle < 0) s_lastPressedStyle = -1;
-    const int appliedStyle = s_lastPressedStyle >= 0 ? s_lastPressedStyle : firstStyle;
+    const int appliedStyle = g_touchInUse.load(std::memory_order_relaxed) ? -1
+                             : s_lastPressedStyle >= 0                     ? s_lastPressedStyle
+                                                                           : firstStyle;
     // The prompt letters follow the same bindings the prompts' actions answer to
     // (ApplyPadPromptStyle, above).
     ApplyPadPromptStyle(appliedStyle >= 0 ? &(*layouts)[appliedStyle] : nullptr, appliedStyle);
@@ -573,72 +593,11 @@ Intent TouchIntent() {
     intent.shake = g_touchShake.load(std::memory_order_relaxed) ||
                    g_touchShakeSinceRead.exchange(false, std::memory_order_relaxed);
     intent.tilt = std::clamp(g_touchTilt.load(std::memory_order_relaxed), -1.0f, 1.0f);
+    // The arcade games steer by tilting the remote: there the stick tilts it too, as a pad's does.
+    const float stick = g_touchStickX.load(std::memory_order_relaxed);
+    if (std::fabs(stick) >= kTiltDeadZone && InArcade()) intent.tilt = std::clamp(stick, -1.0f, 1.0f);
     return intent;
 }
-// The Android on-screen pad, set through SetTouchPadState: a virtual Nintendo gamepad,
-// resolved through the Nintendo layout exactly as GamepadIntent resolves a connected
-// pad, so its buttons answer to the same bindings and draw the same prompts.
-Intent TouchPadIntent() {
-    Intent intent;
-    const uint32_t buttons = g_touchPadButtons.load(std::memory_order_relaxed) |
-                             g_touchPadButtonsSinceRead.exchange(0, std::memory_order_relaxed);
-    const float stickX = g_touchPadStickX.load(std::memory_order_relaxed);
-    const float stickY = g_touchPadStickY.load(std::memory_order_relaxed);
-    const float leftTrigger = g_touchPadLeftTrigger.load(std::memory_order_relaxed);
-    const float rightTrigger = g_touchPadRightTrigger.load(std::memory_order_relaxed);
-    if (buttons == 0 && stickX == 0.0f && stickY == 0.0f && leftTrigger == 0.0f && rightTrigger == 0.0f) {
-        return intent;
-    }
-    const auto layouts = CurrentPadLayouts();
-    const PadLayout& layout = (*layouts)[kNintendo];
-    const auto held = [&](int action) {
-        for (const PadInput& input : layout[action]) {
-            if (input.axis) {
-                float value = 0.0f;
-                switch (input.id) {
-                case SDL_GAMEPAD_AXIS_LEFTX: value = stickX; break;
-                case SDL_GAMEPAD_AXIS_LEFTY: value = stickY; break;
-                case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: value = leftTrigger; break;
-                case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: value = rightTrigger; break;
-                default: break;
-                }
-                if ((input.sign == 0 ? value : value * static_cast<float>(input.sign)) > 0.5f) return true;
-            } else if (input.id >= 0 && input.id < 32 && (buttons & (1u << input.id)) != 0) {
-                return true;
-            }
-        }
-        return false;
-    };
-    using namespace Keybinds;
-    if (held(kLeft)) intent.buttons |= kScreenLeft;
-    if (held(kRight)) intent.buttons |= kScreenRight;
-    if (held(kUp)) intent.buttons |= kScreenUp;
-    if (held(kDown)) intent.buttons |= kScreenDown;
-    // The left stick is the remote's D-pad, in eight directions (same sectors as the pad route).
-    const float sx = stickX;
-    const float sy = -stickY;  // +y up
-    constexpr float kStickMin = kStickThreshold / 127.0f;
-    if (sx * sx + sy * sy >= kStickMin * kStickMin) {
-        if (std::fabs(sx) >= kDiagonalSlope * std::fabs(sy)) intent.buttons |= sx < 0 ? kScreenLeft : kScreenRight;
-        if (std::fabs(sy) >= kDiagonalSlope * std::fabs(sx)) intent.buttons |= sy < 0 ? kScreenDown : kScreenUp;
-    }
-    if (held(kJump)) intent.buttons |= kWpadTwo;
-    if (held(kRun)) intent.buttons |= kWpadOne;
-    if (held(Keybinds::kA)) intent.buttons |= kWpadA;
-    if (held(kPlus)) intent.buttons |= kWpadPlus;
-    if (held(kMinus)) intent.buttons |= kWpadMinus;
-    intent.shake = held(kShake);
-    const float tilt = (held(kTiltRight) ? 1.0f : 0.0f) - (held(kTiltLeft) ? 1.0f : 0.0f);
-    if (tilt != 0.0f) intent.tilt = tilt;
-    // Tilt Island and the other arcade games steer by tilting the remote: there the left stick tilts it too.
-    else if (std::fabs(sx) >= kTiltDeadZone && InArcade()) intent.tilt = std::clamp(sx, -1.0f, 1.0f);
-    if (intent.buttons != 0 || intent.shake || intent.tilt != 0.0f) {
-        // The pad in use drives the prompts: Nintendo letters and icons, from the same layout.
-        ApplyPadPromptStyle(&layout, kNintendo);
-    }
-    return intent;
-}
-
 // A GameCube-style pad state (after the user's remapping) as the sideways remote.
 Intent PadIntent(const PADStatus& pad) {
     Intent intent;
@@ -729,7 +688,13 @@ bool InArcade() {
            Memory::Read8(gp + 0x45) == 'g';
 }
 
-void SetTouchState(uint32_t touchButtons, bool shake, float tilt) {
+void TapTouchButton(uint32_t touchButton) {
+    g_touchButtonsSinceRead.fetch_or(touchButton, std::memory_order_relaxed);
+}
+
+void SetTouchState(uint32_t touchButtons, bool shake, float tilt, float stickX) {
+    if (touchButtons != 0) g_touchInUse.store(true, std::memory_order_relaxed);
+    g_touchStickX.store(std::isfinite(stickX) ? stickX : 0.0f, std::memory_order_relaxed);
     g_touchButtons.store(touchButtons, std::memory_order_relaxed);
     g_touchButtonsSinceRead.fetch_or(touchButtons, std::memory_order_relaxed);
     g_touchShake.store(shake, std::memory_order_relaxed);
@@ -738,21 +703,11 @@ void SetTouchState(uint32_t touchButtons, bool shake, float tilt) {
     }
     g_touchTilt.store(std::isfinite(tilt) ? tilt : 0.0f, std::memory_order_relaxed);
 }
-void SetTouchPadState(uint32_t buttons, float stickX, float stickY, float leftTrigger, float rightTrigger) {
-    g_touchPadButtons.store(buttons, std::memory_order_relaxed);
-    g_touchPadButtonsSinceRead.fetch_or(buttons, std::memory_order_relaxed);
-    g_touchPadStickX.store(std::isfinite(stickX) ? std::clamp(stickX, -1.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
-    g_touchPadStickY.store(std::isfinite(stickY) ? std::clamp(stickY, -1.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
-    g_touchPadLeftTrigger.store(std::isfinite(leftTrigger) ? std::clamp(leftTrigger, 0.0f, 1.0f) : 0.0f,
-                                std::memory_order_relaxed);
-    g_touchPadRightTrigger.store(std::isfinite(rightTrigger) ? std::clamp(rightTrigger, 0.0f, 1.0f) : 0.0f,
-                                 std::memory_order_relaxed);
-}
-
 void SetTouchPointer(float x, float y, bool down) {
     g_touchPointerX.store(std::isfinite(x) ? std::clamp(x, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
     g_touchPointerY.store(std::isfinite(y) ? std::clamp(y, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
     g_touchPointerDown.store(down, std::memory_order_relaxed);
+    if (down) g_touchInUse.store(true, std::memory_order_relaxed);
 }
 
 bool Present(uint32_t chan) {
@@ -903,7 +858,7 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
     // sample's A as its own confirm, so a release pulse there would act on
     // the selected row, "Return to title screen" included. Touch only aims
     // Tippi, so it sits out while the input is blocked.
-    if (!RuntimeConfigFile::TouchTippi(false) || InputBindings::InputBlocked()) {
+    if (!RuntimeConfigFile::TouchTippi(SPM_TOUCH_UI) || InputBindings::InputBlocked()) {
         dropTouch();
     } else {
         bool fingerDown = false;
@@ -974,8 +929,18 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
                 // mapping already agrees with its canvas and is left alone. Y
                 // needs no correction and is untouched.
                 if (DisplaySettings::GameWidescreen()) {
+#if SPM_TOUCH_UI
+                    // The later fit on the Switch's own glass (Nov 11: the game's gain measured
+                    // 1.70 to 1.83 across, about 1.89 down from one hold). [touch] aim_x and aim_y
+                    // in Config.toml, in thousandths, retune it for a phone without a new build.
+                    static const float kScaleX = static_cast<float>(RuntimeConfigFile::TouchSetting("aim_x", 575)) / 1000.0f;
+                    static const float kScaleY = static_cast<float>(RuntimeConfigFile::TouchSetting("aim_y", 525)) / 1000.0f;
+                    pos[0] *= kScaleX;
+                    pos[1] *= kScaleY;
+#else
                     constexpr float kTouchPointerXScale = 3.0f / 4.0f;
                     pos[0] *= kTouchPointerXScale;
+#endif
                 }
                 touchDown = true;
             }
@@ -984,7 +949,9 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
                 // Release: pos already holds the last drag point, so the latch is just
                 // keeping it. A finger that slides off the panel stops being reported,
                 // which reads as a release at the edge — the same as lifting there.
-                visibleUntilNs = now + kLingerNs;
+                // A pointer on screen holds Mario still. A thumb that let go is done with it, so on
+                // a phone it goes sooner than a stick's, once the tap of A below has been read.
+                visibleUntilNs = now + (SPM_TOUCH_UI && !InArcade() ? 700'000'000ull : kLingerNs);
                 if (!InArcade()) touchPulseFrames = kTouchPulseFrames;
             }
             touchDown = false;
@@ -993,6 +960,14 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
             sample.hold |= kWpadA;
             --touchPulseFrames;
         }
+#if SPM_TOUCH_UI
+        // Moving off again puts it away at once.
+        else if (!touchDown && !InArcade() && !mouseAiming &&
+                 (g_touchButtons.load(std::memory_order_relaxed) &
+                  (kTouchLeft | kTouchRight | kTouchUp | kTouchDown | kTouchTwo)) != 0) {
+            visibleUntilNs = 0;
+        }
+#endif
     }
 
     if (now >= visibleUntilNs) return;
@@ -1042,9 +1017,6 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         if (pads.buttons != 0 || pads.shake || pads.tilt != 0.0f) g_lastInputWasPad = true;
         merge(pads);
         merge(TouchIntent());
-        const Intent touchPad = TouchPadIntent();
-        if (touchPad.buttons != 0 || touchPad.shake || touchPad.tilt != 0.0f) g_lastInputWasPad = true;
-        merge(touchPad);
     }
     // No InputBlocked() check here: the startup cover must still see A/2, and frame_input.cpp / kpad.cpp blank the
     // game's copy after that check.

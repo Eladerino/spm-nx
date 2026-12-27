@@ -56,6 +56,7 @@ struct RuntimeUserConfig {
     std::optional<bool> textureDumps;
     std::optional<bool> showFps;
     std::optional<bool> mousePointer;   // [input] mouse_pointer: the mouse aims the Wii pointer (default on)
+    std::map<std::string, int32_t> touchSettings;  // [touch]: a phone's on-screen controls and motion (touch_settings.h)
     std::optional<bool> touchTippi;     // [input] touch_tippi: a touchscreen drag aims the Wii pointer (default off)
     std::optional<int32_t> pointerSpeed;     // [input] pointer_speed: right-stick pointer speed, percent (50..200)
     std::optional<int32_t> pointerDeadZone;  // [input] pointer_dead_zone: right-stick dead zone, percent (10..40)
@@ -582,6 +583,13 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         }
     }
 
+    if (const auto* section = document.contains("touch") ? &document.at("touch") : nullptr;
+        section != nullptr && section->is_table()) {
+        for (const auto& [key, value] : section->as_table()) {
+            if (value.is_integer()) config.touchSettings[key] = static_cast<int32_t>(value.as_integer());
+        }
+    }
+
     config.language = FindConfigValue<std::string>(document, "game", "language");
     config.widescreen = FindConfigValue<bool>(document, "video", "widescreen");
     config.forceAspect169 = FindConfigValue<bool>(document, "video", "force_16_9");
@@ -938,6 +946,18 @@ inline bool MenuNotebook(bool fallback = false) {
 inline bool SetMenuNotebook(bool value) {
     Mutable().menuNotebook = value;
     return WriteSetting("video", "menu_look", FormatString(value ? "notebook" : "classic"));
+}
+
+// One [touch] value, by its key (touch_settings.h names them and their defaults).
+inline int32_t TouchSetting(const std::string& key, int32_t fallback) {
+    const auto& map = Get().touchSettings;
+    const auto it = map.find(key);
+    return it == map.end() ? fallback : it->second;
+}
+
+inline bool SetTouchSetting(const std::string& key, int32_t value) {
+    Mutable().touchSettings[key] = value;
+    return WriteSetting("touch", key, std::to_string(value));
 }
 
 inline bool MousePointer(bool fallback = true) {
