@@ -81,7 +81,7 @@ static void check(float surface) {
 static void check_reach(float widen) {
   const auto at = [&](const Reach& r, float x) { return r.changed ? r.scale * x + r.shift : x * widen; };
   const auto expect = [&](const char* what, const ViewBox& box, bool overlay, bool plain, float left, float right) {
-    const Reach r = reach_edges(box, widen, overlay, plain);
+    const Reach r = reach_edges(box, widen, overlay, plain, true);
     near(at(r, box.left), left, what, widen, 0.0001f);
     near(at(r, box.right), right, what, widen, 0.0001f);
   };
@@ -97,6 +97,11 @@ static void check_reach(float widen) {
   expect("right curtain", {0.4f, -1.f, 1.f, 1.f}, true, true, 0.4f * w, 1.f);
   expect("panel inside the view", {-0.5f, -0.5f, 0.5f, 0.5f}, true, true, -0.5f * w, 0.5f * w);
   expect("picture on a band stays", {-1.f, 0.8f, 1.f, 1.f}, true, false, -w, w);
+  expect("4:3 fill", {-0.75f, -1.f, 0.75f, 1.f}, false, true, -1.f, 1.f);
+  expect("4:3 bar", {-0.75f, 0.8f, 0.75f, 1.f}, true, true, -1.f, 1.f);
+  expect("4:3 picture stays", {-0.75f, -1.f, 0.75f, 1.f}, true, false, -0.75f * w, 0.75f * w);
+  expect("4:3 band in the scene stays", {-0.75f, 0.f, 0.75f, 0.5f}, false, true, -0.75f * w, 0.75f * w);
+  near(reach_edges({-0.75f, -1.f, 0.75f, 1.f}, widen, true, true, false).changed ? 1.f : 0.f, 0.f, "not a 16:9 camera", widen);
   expect("ground in the scene stays", {-1.f, -1.f, 1.f, -0.5f}, false, true, -w, w);
 }
 

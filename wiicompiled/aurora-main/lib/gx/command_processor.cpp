@@ -3233,7 +3233,7 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
   // fade curtains) or runs to its edge (letterbox bars, side curtains) is stretched to the picture's edge instead of
   // leaving the margins open (spm_widen.hpp); the camera widening still applies to everything else.
   spm::Reach reach;
-  if ((g_spmProjWiden != 1.f || g_spmWidenLog) && vtxCount == 4 &&
+  if ((g_spmProjWiden != 1.f || g_spmWidenLog || g_gxState.numTexGens == 0) && vtxCount == 4 &&
       (prim == GX_QUADS || prim == GX_TRIANGLESTRIP || prim == GX_TRIANGLEFAN)) {
     float e[7];
     if (spm_draw_ndc_extent(fmt, data + pos, vtxCount, vtxSize, bigEndian, e)) {
@@ -3241,7 +3241,10 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
         spm_widen_note("4:3 sized", static_cast<int>(e[0] * 100.f), static_cast<int>(e[1] * 100.f),
                        static_cast<int>(e[2] * 100.f), static_cast<int>(e[3] * 100.f), g_spmProjWiden);
       const bool overlay = !g_gxState.depthCompare || g_gxState.depthFunc == GX_ALWAYS;
-      reach = spm::reach_edges({e[0], e[1], e[2], e[3]}, g_spmProjWiden, overlay, g_gxState.numTexGens == 0);
+      const auto& raw = g_gxState.xfProjection;
+      const float aspect = raw[0] != 0.f ? raw[2] / raw[0] : 0.f;
+      reach = spm::reach_edges({e[0], e[1], e[2], e[3]}, g_spmProjWiden, overlay, g_gxState.numTexGens == 0,
+                               aspect > 1.68f && aspect < 1.88f && g_gxState.xfViewport[0] * 2.f >= 600.f);
       if (reach.changed) {
         g_gxState.stateDirty = true;  // its projection differs from its neighbours': never merge
         spm_widen_note("reach", static_cast<int>(e[0] * 100.f), static_cast<int>(e[1] * 100.f),
@@ -4547,6 +4550,7 @@ extern "C" void AuroraTakeGxStats(uint64_t* processNanos, uint64_t* lockNanos, u
 }
 
 extern "C" void aurora_spm_widen_log(bool on) { aurora::gx::fifo::g_spmWidenLog = on; }
+extern "C" bool aurora_spm_widen_log_on() { return aurora::gx::fifo::g_spmWidenLog; }
 // A new map in a sweep: say everything again. (Only while its log is on, which keeps the decoder on this thread's heels.)
 extern "C" void aurora_spm_widen_log_map(const char* map) {
   if (!aurora::gx::fifo::g_spmWidenLog) return;

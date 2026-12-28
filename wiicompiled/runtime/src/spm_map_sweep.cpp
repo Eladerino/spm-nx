@@ -1,5 +1,5 @@
 extern "C" unsigned g_spmAudit[8];
-extern "C" void aurora_spm_widen_log_map(const char* map);
+extern "C" { void aurora_spm_widen_log_map(const char* map); bool aurora_spm_widen_log_on(); }
 extern "C" unsigned g_spmGameClear;
 extern "C" int g_spmSweepDump;
 #include "spm_map_sweep.h"
@@ -1163,8 +1163,45 @@ void ClocksStep(uint32_t presentedFrames) {
 void ClocksStep(uint32_t) {}
 #endif
 
+// widelog: who holds the scene, each time that changes. Story scenes are staged for the game's own picture, so this
+// is what a rule for framing them could go by: whether the player has control, whether a message is up, and which
+// of the game's 16 cameras are flat, 3D or in the flipped view (offsets as in the 2D map cull, Dec 11 source audit).
+void SceneLogStep(CpuContext* cpu, uint32_t frames) {
+    if (!cpu || !aurora_spm_widen_log_on()) return;
+    uint32_t now = 0, msgw = 0, gp = 0;
+    if (!Memory::TryRead32(kNowSeq, now)) return;
+    int ctrl = -1, keyOff = -1;
+    uint32_t flags = 0;
+    char cameras[17] = "................";
+    char map[32] = {};
+    if (now == 2) {
+        const uint32_t mw = CallGuest(cpu, 0x801214EC, 0);  // marioGetPtr
+        if (Memory::Contains(mw, 0x40)) {
+            flags = Memory::Read32(mw);
+            ctrl = Memory::Read8(mw + 0x34);
+            keyOff = Memory::Read8(mw + 0x35);
+        }
+        Memory::TryRead32(kMsgDrvMsgW, msgw);
+        for (uint32_t i = 0; i < 16; ++i) {
+            uint32_t cam = 0;
+            if (!Memory::TryRead32(0x804C8580u + i * 4, cam) || !Memory::Contains(cam, 0x15C)) continue;
+            cameras[i] = Memory::Read16(cam + 0xA) != 0 ? 'f' : Memory::Read32(cam + 0x158) == 1 ? '2' : '3';
+        }
+        if (Memory::TryRead32(kGp, gp) && gp >= 0x80004000 && Memory::Contains(gp + 0x44, sizeof map))
+            for (uint32_t i = 0; i + 1 < sizeof map && (map[i] = char(Memory::Read8(gp + 0x44 + i))); ++i) {}
+    }
+    char line[160];
+    std::snprintf(line, sizeof line, "seq %u map %s ctrl %d keyoff %d message %d flags %08X cameras %s", now,
+                  map[0] ? map : "-", ctrl, keyOff, msgw != 0, flags, cameras);
+    static char last[sizeof line] = {};
+    if (std::strcmp(line, last) == 0) return;
+    std::memcpy(last, line, sizeof line);
+    std::fprintf(stderr, "[scene] frame %u %s\n", frames, line);
+}
+
 void Tick(CpuContext* cpu, uint32_t presentedFrames) {
     TrackPlace(cpu, presentedFrames);
+    SceneLogStep(cpu, presentedFrames);
     ClocksStep(presentedFrames);
     FrancisRevealFix(presentedFrames);
     Gn2IntroWaitFix(presentedFrames);
