@@ -9,7 +9,7 @@
 //  - a copy of the box around a drawing (paper characters: draw, read the box, copy the box),
 //  - a clip rectangle with an edge inside the picture.
 // At 16:9 and below every factor is 1 and nothing here changes anything.
-// Checked by tools/tests/run_spm_widen_test.sh. No other header, so the check needs no renderer.
+// Checked by tools/tests/run_host_tests.sh. No other header, so the check needs no renderer.
 
 namespace aurora::gx::spm {
 
