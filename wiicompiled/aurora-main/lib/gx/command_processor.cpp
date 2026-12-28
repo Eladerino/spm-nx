@@ -18,6 +18,7 @@
 #include "pipeline.hpp"
 #include "shader_info.hpp"
 #include "../internal.hpp"
+#include "spm_widen.hpp"
 #include "spm_zfreezelazy.h"
 
 #include <absl/container/flat_hash_map.h>
@@ -504,8 +505,20 @@ static void apply_xf_viewport() {
 
 // NSMBW: the screen's aspect while the game's view is widened past 16:9 (0 = off). See below.
 std::atomic<float> g_widePerspectiveAspect{0.0f};
-static float g_spmProjWiden = 1.f;  // the horizontal factor the current projection was widened by
-float g_spmScreenWiden = 1.f;        // the same for the last screen-sized 16:9 view (texture copies use it)
+float g_spmProjWiden = 1.f;    // the horizontal factor the current projection was widened by
+float g_spmScreenWiden = 1.f;  // the same for the last screen-sized 16:9 view (texture copies use it)
+spm::DrawnBox g_spmDrawnBox;   // what the game's bounding box was drawn with (spm_widen.hpp)
+static bool g_spmWidenLog = false;
+
+// SPM diagnostic (widelog in spm_diag.txt): each different camera, screen copy and clip rectangle seen while the
+// view is wider than 16:9, once, with the factor it got. Doors, flips and crowds go wrong when two that belong
+// together got different ones.
+void spm_widen_note(const char* what, int a, int b, int c, int d, float widen) {
+  if (!g_spmWidenLog) return;
+  static std::set<std::array<int, 6>> seen;
+  if (seen.size() >= 400 || !seen.insert({what[0], a, b, c, d, static_cast<int>(widen * 1000.f)}).second) return;
+  std::fprintf(stderr, "[wide] %s %d %d %d %d x%.3f (view x%.3f)\n", what, a, b, c, d, widen, g_spmScreenWiden);
+}
 
 static void apply_xf_projection() {
   const auto& raw = g_gxState.xfProjection;
@@ -520,18 +533,21 @@ static void apply_xf_projection() {
   const float wide = g_widePerspectiveAspect.load(std::memory_order_relaxed);
   if (wide > 0.0f && raw[0] != 0.0f && raw[2] != 0.0f) {
     const float aspect = raw[2] / raw[0];
-    // Screen-sized = drawn into (about) the whole EFB; smaller viewports are render-to-texture work. The ortho
-    // height can't tell: SPM zooms its 2D camera in by shrinking it, which then went unwidened and stretched.
     const auto& vp = g_gxState.xfViewport;
-    const bool screenSized = vp[0] * 2.0f >= 600.0f && -vp[1] * 2.0f >= 440.0f;
-    if (aspect > 1.68f && aspect < 1.88f && screenSized) {
-      widen = aspect / wide;
-      g_spmScreenWiden = widen;
-    }
+    const auto view = spm::view_widen(wide, aspect, g_gxState.projType == GX_PERSPECTIVE, vp[0] * 2.0f, -vp[1] * 2.0f,
+                                      g_spmScreenWiden);
+    widen = view.projection;
+    g_spmScreenWiden = view.screen;
+    spm_widen_note(g_gxState.projType == GX_PERSPECTIVE ? "camera 3D" : "2D camera", static_cast<int>(aspect * 1000.f),
+                   static_cast<int>(vp[3] - vp[0] - 342.f), static_cast<int>(vp[0] * 2.f),
+                   static_cast<int>(-vp[1] * 2.f), widen);
   } else if (wide <= 0.0f) {
     g_spmScreenWiden = 1.0f;
   }
-  g_spmProjWiden = widen;
+  if (g_spmProjWiden != widen) {
+    g_spmProjWiden = widen;
+    set_logical_scissor(g_gxState.logicalScissor);  // a clip edge inside the picture moves with the view
+  }
   proj.m0[0] = raw[0] * widen;
   proj.m1[1] = raw[2];
   proj.m2[2] = raw[4];
@@ -2590,6 +2606,7 @@ static void spm_bbox_accumulate(GXVtxFmt fmt, const u8* verts, u32 count, u32 vt
     bb[1] = std::max(bb[1], x);
     bb[2] = std::min(bb[2], y);
     bb[3] = std::max(bb[3], y);
+    g_spmDrawnBox.add(x, g_spmProjWiden);
   }
 }
 
@@ -4510,6 +4527,7 @@ extern "C" void AuroraTakeGxStats(uint64_t* processNanos, uint64_t* lockNanos, u
   *draws = aurora::gx::fifo::g_statDraws.exchange(0, std::memory_order_relaxed);
 }
 
+extern "C" void aurora_spm_widen_log(bool on) { aurora::gx::fifo::g_spmWidenLog = on; }
 extern "C" void AuroraSetWidePerspectiveAspect(float aspect) {
   aurora::gx::fifo::g_widePerspectiveAspect.store(aspect, std::memory_order_relaxed);
 }

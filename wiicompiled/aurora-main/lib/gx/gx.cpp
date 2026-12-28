@@ -15,6 +15,7 @@ extern "C" unsigned g_spmAudit[8];
 #include "../gfx/texture_convert.hpp"
 #include "../gfx/texture_replacement.hpp"
 #include "gx_fmt.hpp"
+#include "spm_widen.hpp"
 
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
@@ -23,6 +24,7 @@ extern "C" unsigned g_spmAudit[8];
 #include <algorithm>
 #include <cfloat>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -32,6 +34,11 @@ extern "C" unsigned g_spmAudit[8];
 #include <vector>
 
 static aurora::Module Log("aurora::gx");
+
+namespace aurora::gx::fifo {  // command_processor.cpp
+extern float g_spmProjWiden;
+void spm_widen_note(const char* what, int a, int b, int c, int d, float widen);
+}
 
 namespace aurora::gx {
 using webgpu::g_device;
@@ -956,9 +963,24 @@ MappedRenderState map_logical_render_state() noexcept {
       .zfar = g_gxState.logicalViewport.zfar,
   };
 
+  // SPM: past 16:9 a clip edge inside the picture moves with what the widened camera draws (spm_widen.hpp).
+  gfx::ClipRect scissorRect = bestScissor.rect;
+  if (fifo::g_spmProjWiden < 1.f) {
+    const auto clipped = spm::clip({static_cast<float>(scissorRect.x), static_cast<float>(scissorRect.width)},
+                                   {shiftedViewport.left, shiftedViewport.width}, fifo::g_spmProjWiden);
+    const auto left = static_cast<int32_t>(std::floor(clipped.x));
+    const auto width = static_cast<int32_t>(std::ceil(clipped.x + clipped.width)) - left;
+    if (left != scissorRect.x || width != scissorRect.width) {
+      fifo::spm_widen_note("scissor", scissorRect.x, scissorRect.y, scissorRect.width, scissorRect.height,
+                           fifo::g_spmProjWiden);
+    }
+    scissorRect.x = left;
+    scissorRect.width = width;
+  }
+
   return {
       .viewport = map_logical_viewport(shiftedViewport),
-      .scissor = scale_logical_scissor_rect(bestScissor.rect),
+      .scissor = scale_logical_scissor_rect(scissorRect),
   };
 }
 
