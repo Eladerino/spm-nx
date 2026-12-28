@@ -3222,16 +3222,22 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
     return true;
   }
   if (!g_gxState.zFreeze) update_zfreeze_reference(prim, fmt, data + pos, vtxCount, vtxSize, bigEndian);
-  // SPM: with the view widened past 16:9, a quad covering the game's whole 16:9 view (backdrop colour,
-  // sky, fade curtains) is drawn unwidened so it covers the whole screen instead of leaving the
-  // margins black; the camera widening still applies to everything else.
-  bool fullScreenQuad = false;
-  if (g_spmProjWiden != 1.f && prim == GX_QUADS && vtxCount == 4) {
+  // SPM: with the view widened past 16:9, a quad that covers the game's whole 16:9 view (backdrop colour, sky,
+  // fade curtains) or runs to its edge (letterbox bars, side curtains) is stretched to the picture's edge instead of
+  // leaving the margins open (spm_widen.hpp); the camera widening still applies to everything else.
+  spm::Reach reach;
+  if (g_spmProjWiden != 1.f && vtxCount == 4 &&
+      (prim == GX_QUADS || prim == GX_TRIANGLESTRIP || prim == GX_TRIANGLEFAN)) {
     float e[7];
-    // Only quads that match the view sideways (fills, curtains, cards); bigger ones (close-up sprites) keep the widening.
-    fullScreenQuad = spm_draw_ndc_extent(fmt, data + pos, vtxCount, vtxSize, bigEndian, e) && e[0] <= -0.99f &&
-                     e[1] <= -0.99f && e[2] >= 0.99f && e[3] >= 0.99f && e[0] >= -1.05f && e[2] <= 1.05f;
-    if (fullScreenQuad) g_gxState.stateDirty = true;  // its projection differs from its neighbours': never merge
+    if (spm_draw_ndc_extent(fmt, data + pos, vtxCount, vtxSize, bigEndian, e)) {
+      const bool overlay = !g_gxState.depthCompare || g_gxState.depthFunc == GX_ALWAYS;
+      reach = spm::reach_edges({e[0], e[1], e[2], e[3]}, g_spmProjWiden, overlay, g_gxState.numTexGens == 0);
+      if (reach.changed) {
+        g_gxState.stateDirty = true;  // its projection differs from its neighbours': never merge
+        spm_widen_note("reach", static_cast<int>(e[0] * 100.f), static_cast<int>(e[1] * 100.f),
+                       static_cast<int>(e[2] * 100.f), static_cast<int>(e[3] * 100.f), reach.scale);
+      }
+    }
   }
 
   DrawData* mergeTarget = nullptr;
@@ -3314,16 +3320,17 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
                                      ? pn_mtx_usage(vertices, vtxCount, vtxSize)
                                      : PnMtxUsage{};
   const Mat4x4<float> widenedProj = g_gxState.proj;
-  if (fullScreenQuad) {
+  if (reach.changed) {
     const auto& raw = g_gxState.xfProjection;
-    g_gxState.proj.m0[0] = raw[0];
-    (g_gxState.projType == GX_ORTHOGRAPHIC ? g_gxState.proj.m0[3] : g_gxState.proj.m0[2]) = raw[1];
+    g_gxState.proj.m0[0] = raw[0] * reach.scale;
+    if (g_gxState.projType == GX_ORTHOGRAPHIC) g_gxState.proj.m0[3] = raw[1] * reach.scale + reach.shift;
+    else g_gxState.proj.m0[2] = raw[1] * reach.scale - reach.shift;  // (divided by -z)
   }
   handle_draw_unmerged(prim, fmt, vtxCount, vertRange,
                        matrixUsage.mask, matrixUsage.topologySignature,
                        interpolationIdentityActive ? draw_geometry_signature(fmt, vertices, vtxCount, vtxSize) : 0,
                        interpolationIdentityActive);
-  if (fullScreenQuad) {
+  if (reach.changed) {
     g_gxState.proj = widenedProj;
     g_gxState.stateDirty = true;
   }

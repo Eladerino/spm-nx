@@ -16,7 +16,8 @@ static void near(float got, float want, const char* what, float aspect, float sl
   std::printf("FAILED %s at %.3f: got %.3f, wanted %.3f\n", what, aspect, got, want);
 }
 
-constexpr float kWidth = 640.f, kCentre = 320.f;
+constexpr float kWidth = 640.f;
+static float kPort = 640.f, kCentre = 320.f;  // the game's screen: SPM's is 608 of the EFB's 640 columns
 // Where a point the game puts at screen x ends up in the picture, through a camera with this factor.
 static float shown(float x, float widen) { return kCentre + (x - kCentre) * widen; }
 
@@ -25,12 +26,12 @@ static void check(float surface) {
   const float want = wide > 0.f ? (16.f / 9.f) / wide : 1.f;
   constexpr float k169 = 16.f / 9.f, k43 = 4.f / 3.f;
 
-  const auto view = view_widen(wide, k169, true, 640.f, 480.f, 1.f);
+  const auto view = view_widen(wide, k169, true, kPort, 480.f, 1.f);
   near(view.projection, want, "16:9 camera", surface);
   near(view.screen, want, "screen copies follow it", surface);
 
   // The door: copied from the screen at x 380 to 470, drawn back by the 4:3 camera over the same place.
-  const auto effects = view_widen(wide, k43, true, 640.f, 480.f, view.screen);
+  const auto effects = view_widen(wide, k43, true, kPort, 480.f, view.screen);
   const Span door{380.f, 90.f};
   const Span copied = squeeze(door, kCentre, copy_widen(door, kWidth, view.screen, {}));
   near(copied.x, shown(door.x, view.projection), "door copy, left edge", surface);
@@ -38,9 +39,9 @@ static void check(float surface) {
   near(shown(door.x, effects.projection), copied.x, "door drawn back, left edge", surface);
   near(shown(door.x + door.width, effects.projection), copied.x + copied.width, "door drawn back, right edge", surface);
   // ... also when the effect comes before the first 16:9 camera.
-  near(view_widen(wide, k43, true, 640.f, 480.f, 1.f).projection, want, "effects camera first", surface);
+  near(view_widen(wide, k43, true, kPort, 480.f, 1.f).projection, want, "effects camera first", surface);
   // 4:3 but flat (the menus and text) or not the whole screen (textures): left alone.
-  near(view_widen(wide, k43, false, 640.f, 480.f, view.screen).projection, 1.f, "4:3 flat camera", surface);
+  near(view_widen(wide, k43, false, kPort, 480.f, view.screen).projection, 1.f, "4:3 flat camera", surface);
   near(view_widen(wide, k169, true, 256.f, 256.f, view.screen).projection, 1.f, "small viewport", surface);
 
   // The whole screen, and the elevator's near-full copy, stay as they are.
@@ -62,24 +63,52 @@ static void check(float surface) {
   }
 
   // Clip rectangles: open edges stay open, edges inside the picture move with it.
-  const Span port{0.f, 640.f};
-  Span clipped = clip({0.f, 640.f}, port, view.projection);
+  const Span port{0.f, kPort};
+  Span clipped = clip({0.f, kPort}, port, view.projection);
   near(clipped.x, 0.f, "open clip, left", surface);
-  near(clipped.x + clipped.width, 640.f, "open clip, right", surface);
+  near(clipped.x + clipped.width, kPort, "open clip, right", surface);
   clipped = clip({0.f, 608.f}, port, view.projection);
   near(clipped.x + clipped.width, 608.f, "nearly open clip, right", surface);
-  clipped = clip({160.f, 480.f}, port, view.projection);
+  clipped = clip({160.f, kPort - 160.f}, port, view.projection);
   near(clipped.x, shown(160.f, view.projection), "clip from the left", surface);
-  near(clipped.x + clipped.width, 640.f, "clip from the left, right edge", surface);
+  near(clipped.x + clipped.width, kPort, "clip from the left, right edge", surface);
   clipped = clip({200.f, 100.f}, port, view.projection);
   near(clipped.x, shown(200.f, view.projection), "clip window, left", surface);
   near(clipped.x + clipped.width, shown(300.f, view.projection), "clip window, right", surface);
 }
 
+// Fills, bars and curtains the game draws to the edge of its own view.
+static void check_reach(float widen) {
+  const auto at = [&](const Reach& r, float x) { return r.changed ? r.scale * x + r.shift : x * widen; };
+  const auto expect = [&](const char* what, const ViewBox& box, bool overlay, bool plain, float left, float right) {
+    const Reach r = reach_edges(box, widen, overlay, plain);
+    near(at(r, box.left), left, what, widen, 0.0001f);
+    near(at(r, box.right), right, what, widen, 0.0001f);
+  };
+  const float w = widen;
+  expect("backdrop", {-1.f, -1.f, 1.f, 1.f}, false, false, -1.f, 1.f);
+  expect("fade", {-1.f, -1.f, 1.f, 1.f}, true, true, -1.f, 1.f);
+  expect("close-up sprite keeps its shape", {-1.1f, -1.4f, 1.1f, 1.4f}, false, false, -1.1f * w, 1.1f * w);
+  const float big = 1.1f * w < 1.f ? 1.f : 1.1f * w;
+  expect("larger fill over everything", {-1.1f, -1.1f, 1.1f, 1.1f}, true, false, -big, big);
+  expect("huge fill already covers", {-3.f, -3.f, 3.f, 3.f}, true, true, -3.f * w, 3.f * w);
+  expect("letterbox bar", {-1.f, 0.8f, 1.f, 1.f}, true, true, -1.f, 1.f);
+  expect("left curtain", {-1.f, -1.f, -0.4f, 1.f}, true, true, -1.f, -0.4f * w);
+  expect("right curtain", {0.4f, -1.f, 1.f, 1.f}, true, true, 0.4f * w, 1.f);
+  expect("panel inside the view", {-0.5f, -0.5f, 0.5f, 0.5f}, true, true, -0.5f * w, 0.5f * w);
+  expect("picture on a band stays", {-1.f, 0.8f, 1.f, 1.f}, true, false, -w, w);
+  expect("ground in the scene stays", {-1.f, -1.f, 1.f, -0.5f}, false, true, -w, w);
+}
+
 int main() {
+  for (const float widen : {1.f, 0.889f, 0.821f, 0.744f}) check_reach(widen);
   // 4:3 and 16:10 tablets, 16:9, 18:9, the S25's 19.5:9 whole and without a cutout strip on one side, 21:9, 2.39:1.
   for (const float surface : {4.f / 3.f, 1.6f, 16.f / 9.f, 2.f, 2340.f / 1080.f, (2340.f - 90.f) / 1080.f, 21.f / 9.f, 2.39f})
-    check(surface);
+    for (const float port : {640.f, 608.f}) {
+      kPort = port;
+      kCentre = port * 0.5f;
+      check(surface);
+    }
   std::printf("spm_widen: %d checks, %d failed\n", g_checks, g_failed);
   return g_failed != 0;
 }
