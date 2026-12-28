@@ -507,6 +507,7 @@ static void apply_xf_viewport() {
 std::atomic<float> g_widePerspectiveAspect{0.0f};
 float g_spmProjWiden = 1.f;    // the horizontal factor the current projection was widened by
 float g_spmScreenWiden = 1.f;  // the same for the last screen-sized 16:9 view (texture copies use it)
+float g_spmScreenCentre = 320.f;  // and that view's centre, in EFB columns: SPM's screen is 608 of the 640
 spm::DrawnBox g_spmDrawnBox;   // what the game's bounding box was drawn with (spm_widen.hpp)
 static bool g_spmWidenLog = false;
 
@@ -538,6 +539,7 @@ static void apply_xf_projection() {
                                       g_spmScreenWiden);
     widen = view.projection;
     g_spmScreenWiden = view.screen;
+    if (widen < 1.f) g_spmScreenCentre = vp[3] - 342.f;
     spm_widen_note(g_gxState.projType == GX_PERSPECTIVE ? "camera 3D" : "2D camera", static_cast<int>(aspect * 1000.f),
                    static_cast<int>(vp[3] - vp[0] - 342.f), static_cast<int>(vp[0] * 2.f),
                    static_cast<int>(-vp[1] * 2.f), widen);
