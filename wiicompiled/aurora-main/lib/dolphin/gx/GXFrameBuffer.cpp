@@ -3,7 +3,7 @@ extern "C" int g_spmBBoxArmed;
 #include "gx.hpp"
 #include "../../gx/spm_widen.hpp"
 namespace aurora::gx::fifo {  // command_processor.cpp
-extern float g_spmScreenWiden;
+extern float g_spmScreenWiden, g_spmScreenCentre;
 extern aurora::gx::spm::DrawnBox g_spmDrawnBox;
 void spm_widen_note(const char* what, int a, int b, int c, int d, float widen);
 }
@@ -536,8 +536,10 @@ void GXCopyTex(void* dest, GXBool clear) {
   }
   if (copyWiden < 1.f) {
     auto& sr = sourceRect.sampleRect;
+    const float centre = aurora::gx::fifo::g_spmScreenCentre * static_cast<float>(aurora::gfx::get_render_target_size().x) /
+                         static_cast<float>(aurora::gx::logical_fb_size().x);
     const auto squeezed = aurora::gx::spm::squeeze(
-        {sr.x(), sr.z()}, static_cast<float>(aurora::gfx::get_render_target_size().x) * 0.5f, copyWiden);
+        {sr.x(), sr.z()}, centre, copyWiden);
     sr.x() = squeezed.x;
     sr.z() = squeezed.width;
     auto& cr = sourceRect.clearRect;

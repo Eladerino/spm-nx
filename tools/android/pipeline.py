@@ -18,7 +18,7 @@ ORIGINAL = '0d7487bc387ee1e905be335acc1e25300eb28bb8949667f753f038dbd9cf53b3'
 PATCHED = 'cd3b5662f61369d5ff946098033be69de8084a20b0dfd3c3d4f4819eed6d21ac'
 # The Switch build's fixes to its copy of the translated code, in its order (switch/scripts/build-switch.sh
 # says what each does). Each one stops the build if the code it expects is not there.
-PATCHES = [ROOT / 'switch/scripts' / f'patch-{name}.py' for name in ('anim-draw', 'npc-guard', 'bboxcache', 'sqrt', 'hitindex')]
+PATCHES = [ROOT / 'switch/scripts' / f'patch-{name}.py' for name in ('anim-draw', 'npc-guard', 'bboxcache', 'sqrt', 'hitindex', 'stage-wings')]
 DAWN = '0e63e8cbf53551f703f582d1306f4257c0380353f66b53369d96952ce6d9f934'
 
 
@@ -90,7 +90,8 @@ def write_capture_manifest(ndk):
         f'region=R8PE01-USA\ncommit={git("rev-parse", "HEAD")}\ntree_dirty={int(bool(git("status", "--porcelain")))}\n'
         f'clang_major={clang_major(ndk)}\nscope=game+runtime+aurora\nplatform=android\n'
         f'shards_fingerprint={digest(WC / "generated/build_shards/shards.cmake")}\n')
-    print(f'recording build: after the session, copy the phone\'s Android/data/com.wiicompiled.spm/files/pgo/'
+    print(f'recording build: package it with TEST=1 tools/android/app-deploy.sh, so it sits beside the real app. After '
+          f'the session, copy the phone\'s Android/data/com.wiicompiled.spm.test/files/pgo/'
           f'spm-*.profraw into {out}, then build with --pgo {out}', flush=True)
 
 

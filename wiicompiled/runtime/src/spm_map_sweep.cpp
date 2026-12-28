@@ -1,4 +1,7 @@
 extern "C" unsigned g_spmAudit[8];
+extern "C" { void aurora_spm_widen_log_map(const char* map); bool aurora_spm_widen_log_on(); }
+struct CpuContext;
+void SpmStageWingsFrame(CpuContext* cpu);  // spm_stage_wings.cpp
 extern "C" unsigned g_spmGameClear;
 extern "C" int g_spmSweepDump;
 #include "spm_map_sweep.h"
@@ -326,6 +329,7 @@ struct Sweep {
     bool enabled = false, pending = false, changed = false, sampling = false;
     bool startOnly = false;  // start_map.txt: one warp for the player, no sampling, no exits
     int startGsw0 = -1;
+    std::string startDoor;
     std::vector<std::string> maps;
     size_t next = 0;
     uint32_t buffer = 0, firstFrame = 0;
@@ -335,12 +339,13 @@ struct Sweep {
     Sweep() {
         const char* path = std::getenv("SPM_MAP_SWEEP_FILE");
         if (!path || !*path) {
-            // start_map.txt next to the exe: "<map> [gsw0]". Once the player is in any map, warp there once and delete
+            // start_map.txt next to the exe: "<map> [gsw0 [door]]". Once the player is in any map, warp there once and delete
             // the file (a test shortcut; saving afterwards keeps the story value it sets).
             std::ifstream start("start_map.txt");
             std::string map;
             if (start >> map && map.size() < 32 && map.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string::npos) {
                 if (!(start >> startGsw0)) startGsw0 = -1;
+                if (start >> startDoor && startDoor.size() >= 32) startDoor.clear();  // a door the map's own entrance scene plays at
                 enabled = startOnly = true;
                 maps.push_back(map);
                 RT_LOGF(RT_TAG_RUNTIME, "[spmstart] will warp to %s (gsw0 %d) once a map is loaded\n", map.c_str(), startGsw0);
@@ -489,6 +494,10 @@ struct Sweep {
             call.gpr[3] = 3;  // seqSetSeq(SEQ_MAPCHANGE, mapName, nullptr).
             call.gpr[4] = buffer;
             call.gpr[5] = 0;
+            if (startOnly && !startDoor.empty()) {  // the name goes in the second half of the 64 bytes
+                for (uint32_t i = 0; i < 32; ++i) Memory::Write8(buffer + 32 + i, i < startDoor.size() ? startDoor[i] : 0);
+                call.gpr[5] = buffer + 32;
+            }
             InvokeIndirectCpu(0x8017B3C8, &call);
             if (startOnly) enabled = false;  // the game takes it from here
             return;
@@ -504,6 +513,7 @@ struct Sweep {
                     sampling = true;
                     for (unsigned& c : g_spmAudit) c = 0;
                     RT_LOGF(RT_TAG_RUNTIME, "[spmsweep] loaded %s\n", name.c_str());
+                    aurora_spm_widen_log_map(name.c_str());
                 }
                 {   // draw dump of 2 frames, SPM_SWEEP_DUMP_FRAME (default 200) frames after load, for the map named in SPM_SWEEP_DUMP
                     static const char* dumpMap = std::getenv("SPM_SWEEP_DUMP");
@@ -1161,9 +1171,46 @@ void ClocksStep(uint32_t presentedFrames) {
 void ClocksStep(uint32_t) {}
 #endif
 
+// widelog: who holds the scene, each time that changes. Story scenes are staged for the game's own picture, so this
+// is what a rule for framing them could go by: whether the player has control, whether a message is up, and which
+// of the game's 16 cameras are flat, 3D or in the flipped view (offsets as in the 2D map cull, Dec 11 source audit).
+void SceneLogStep(CpuContext* cpu, uint32_t frames) {
+    if (!cpu || !aurora_spm_widen_log_on()) return;
+    uint32_t now = 0, msgw = 0, gp = 0;
+    if (!Memory::TryRead32(kNowSeq, now)) return;
+    int ctrl = -1, keyOff = -1;
+    uint32_t flags = 0;
+    char cameras[17] = "................";
+    char map[32] = {};
+    if (now == 2) {
+        const uint32_t mw = CallGuest(cpu, 0x801214EC, 0);  // marioGetPtr
+        if (Memory::Contains(mw, 0x40)) {
+            flags = Memory::Read32(mw);
+            ctrl = Memory::Read8(mw + 0x34);
+            keyOff = Memory::Read8(mw + 0x35);
+        }
+        Memory::TryRead32(kMsgDrvMsgW, msgw);
+        for (uint32_t i = 0; i < 16; ++i) {
+            uint32_t cam = 0;
+            if (!Memory::TryRead32(0x804C8580u + i * 4, cam) || !Memory::Contains(cam, 0x15C)) continue;
+            cameras[i] = Memory::Read16(cam + 0xA) != 0 ? 'f' : Memory::Read32(cam + 0x158) == 1 ? '2' : '3';
+        }
+        if (Memory::TryRead32(kGp, gp) && gp >= 0x80004000 && Memory::Contains(gp + 0x44, sizeof map))
+            for (uint32_t i = 0; i + 1 < sizeof map && (map[i] = char(Memory::Read8(gp + 0x44 + i))); ++i) {}
+    }
+    char line[160];
+    std::snprintf(line, sizeof line, "seq %u map %s ctrl %d keyoff %d message %d flags %08X cameras %s", now,
+                  map[0] ? map : "-", ctrl, keyOff, msgw != 0, flags, cameras);
+    static char last[sizeof line] = {};
+    if (std::strcmp(line, last) == 0) return;
+    std::memcpy(last, line, sizeof line);
+    std::fprintf(stderr, "[scene] frame %u %s\n", frames, line);
+}
 
 void Tick(CpuContext* cpu, uint32_t presentedFrames) {
     TrackPlace(cpu, presentedFrames);
+    SceneLogStep(cpu, presentedFrames);
+    SpmStageWingsFrame(cpu);
     ClocksStep(presentedFrames);
     FrancisRevealFix(presentedFrames);
     Gn2IntroWaitFix(presentedFrames);
@@ -1602,18 +1649,18 @@ void SelectPixl(int id) {
 // ---- The radial snapshot --------------------------------------------------------
 // One request at a time, generation-counted so a cancelled or stale job can
 // never open a menu when it eventually runs (jobs wait out a map change).
-// State: 0 none, 1 pending, 2 ready, 3 refused.
+// State: 0 none, 1 pending, 2 ready, 3 refused, 4 nothing to pick from.
 static std::mutex g_radialMutex;
 static int g_radialState = 0;
 static uint32_t g_radialGeneration = 0;
 static RadialSnapshot g_radialSnapshot;
-static void FinishRadial(uint32_t generation, const RadialSnapshot* snapshot) {
+static void FinishRadial(uint32_t generation, const RadialSnapshot* snapshot, bool nothing = false) {
     std::lock_guard<std::mutex> lock(g_radialMutex);
     if (generation != g_radialGeneration || g_radialState != 1) return;
     if (snapshot != nullptr) g_radialSnapshot = *snapshot;
-    g_radialState = snapshot != nullptr ? 2 : 3;
+    g_radialState = snapshot != nullptr ? 2 : nothing ? 4 : 3;
 }
-bool RequestRadialSnapshot(bool pixl) {
+bool RequestRadialSnapshot(bool pixl, bool single) {
     const char* what = pixl ? "pixl" : "character";
     if (Seq() != 2) {
         RT_LOGF(RT_TAG_RUNTIME, "[radial] %s refused: not in a map (seq %d)\n", what, Seq());
@@ -1627,8 +1674,8 @@ bool RequestRadialSnapshot(bool pixl) {
         generation = ++g_radialGeneration;
     }
     const Clock::time_point deadline = Clock::now() + std::chrono::seconds(2);
-    Enqueue([pixl, what, generation, deadline](CpuContext* cpu) {
-        const auto refuse = [&] { FinishRadial(generation, nullptr); };
+    Enqueue([pixl, single, what, generation, deadline](CpuContext* cpu) {
+        const auto refuse = [&](bool nothing = false) { FinishRadial(generation, nullptr, nothing); };
         if (Clock::now() >= deadline) {
             RT_LOGF(RT_TAG_RUNTIME, "[radial] %s refused: the press went stale\n", what);
             return refuse();
@@ -1644,10 +1691,6 @@ bool RequestRadialSnapshot(bool pixl) {
         snapshot.pixl = pixl;
         if (pixl) {
             snapshot.current = int(CallGuest(cpu, 0x8014E828, 0));                             // pouchGetCurPixl
-            if (snapshot.current == SpmQuickCycle::kTippiId) {
-                RT_LOGF(RT_TAG_RUNTIME, "[radial] pixl refused: Tippi is the selected slot\n");
-                return refuse();
-            }
             SpmQuickCycle::PouchSlot slots[16];
             ReadPouchSlots(pouch, 0xC4, slots, 16);
             for (const SpmQuickCycle::PouchSlot& slot : slots) {
@@ -1655,6 +1698,10 @@ bool RequestRadialSnapshot(bool pixl) {
                 bool seen = false;
                 for (int i = 0; i < snapshot.count; ++i) seen = seen || snapshot.entries[i].value == slot.id;
                 if (!seen) snapshot.entries[snapshot.count++] = {slot.id, slot.id};
+            }
+            if (snapshot.current == SpmQuickCycle::kTippiId) {
+                RT_LOGF(RT_TAG_RUNTIME, "[radial] pixl refused: Tippi is the selected slot (%d selectable)\n", snapshot.count);
+                return refuse(true);
             }
         } else {
             snapshot.current = int8_t(Memory::Read8(mw + 0x38));
@@ -1668,10 +1715,10 @@ bool RequestRadialSnapshot(bool pixl) {
                 return refuse();
             }
         }
-        if (snapshot.count < 2) {
-            RT_LOGF(RT_TAG_RUNTIME, "[radial] %s refused: fewer than two selectable (current %d, %d selectable)\n",
+        if (snapshot.count < (single ? 1 : 2)) {
+            RT_LOGF(RT_TAG_RUNTIME, "[radial] %s refused: too few selectable (current %d, %d selectable)\n",
                     what, snapshot.current, snapshot.count);
-            return refuse();
+            return refuse(snapshot.count == 0);
         }
         for (int i = 0; i < snapshot.count; ++i) {
             const uint32_t item = 0x803B6978 + 44 * uint32_t(snapshot.entries[i].itemId);      // itemDataTable entry
@@ -1691,8 +1738,9 @@ int TakeRadialSnapshot(RadialSnapshot& out) {
     std::lock_guard<std::mutex> lock(g_radialMutex);
     if (g_radialState == 1) return 0;
     if (g_radialState != 2) {
+        const bool nothing = g_radialState == 4;
         g_radialState = 0;
-        return -1;
+        return nothing ? -2 : -1;
     }
     out = g_radialSnapshot;
     g_radialState = 0;

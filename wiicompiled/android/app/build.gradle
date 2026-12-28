@@ -8,6 +8,12 @@ android {
 
     defaultConfig {
         applicationId 'com.wiicompiled.spm'
+        manifestPlaceholders = [appLabel: '@string/app_name']
+        // -PtestBuild (app-deploy.sh TEST=1): a second app beside the real one, with its own files and saves.
+        if (project.hasProperty('testBuild')) {
+            applicationIdSuffix '.test'
+            manifestPlaceholders = [appLabel: 'Super Paper Mario (test)']
+        }
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
         minSdk 30
         targetSdk 34

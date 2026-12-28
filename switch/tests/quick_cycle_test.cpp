@@ -94,7 +94,7 @@ int main() {
     Check(SpmRadial::EaseOutBack(0.0f) == 0.0f && SpmRadial::EaseOutBack(-1.0f) == 0.0f, "radial pop starts shut");
     Check(SpmRadial::EaseOutBack(1.0f) == 1.0f && SpmRadial::EaseOutBack(2.0f) == 1.0f, "radial pop lands exact");
     Check(SpmRadial::EaseOutBack(0.8f) > 1.0f, "radial pop overshoots like paper");
-    for (int count = 2; count <= 16; ++count) {
+    for (int count = 1; count <= 16; ++count) {
         for (int i = 0; i < count; ++i) {
             const float a = 6.283185307f * float(i) / float(count);
             Check(SpmRadial::IndexForStick(count, std::sin(a), -std::cos(a)) == i,
@@ -113,6 +113,17 @@ int main() {
         };
         Check(toward(half - 0.01f) == 0, "radial boundary low side");
         Check(toward(half + 0.01f) == 1, "radial boundary high side");
+    }
+
+    // One hero or one Pixl (the touch buttons open that ring too): every aim and step stays on it.
+    {
+        SpmRadial::Selector one;
+        one.Open(1, 0, 0);
+        one.Aim(0.0f, 0.0f, 10);
+        one.Aim(-1.0f, 0.4f, 20);
+        one.Step(1, 30);
+        one.Step(-1, 40);
+        Check(one.open && one.highlighted == 0 && one.Confirm() == 0, "radial with a single entry");
     }
 
     // Recentring: a click while moving preselects nothing.
@@ -222,7 +233,7 @@ int main() {
     // port presents (4:3 is 304 units to a side, 228 to the top; 16:9 is
     // wider still), the centre card clears every plate, pointing straight
     // at a plate selects it, and measured text always fits its plate.
-    for (int count : {2, 3, 4, 11, 13, 16}) {
+    for (int count : {1, 2, 3, 4, 11, 13, 16}) {
         const SpmRadial::Layout layout = SpmRadial::LayoutFor(count);
         for (int i = 0; i < count; ++i) {
             const SpmRadial::Point p = SpmRadial::EntryPoint(count, i);

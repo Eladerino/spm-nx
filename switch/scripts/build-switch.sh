@@ -73,6 +73,8 @@ if [[ $audit == 0 ]]; then
     # wiisuppress is on (the default) outside the Controls screen, and logs poses with
     # poselog=1 in dk_diag.txt.
     python3 "$root/switch/scripts/patch-anim-draw.py" "$work/wiicompiled/generated"
+    # Actors that a story scene parks past the 4:3 edge (the wings switch). See patch-stage-wings.py.
+    python3 "$root/switch/scripts/patch-stage-wings.py" "$work/wiicompiled/generated"
     # Give the copied evt NPC handlers their missing-NPC guard (spm_npc_guard_miss
     # in spm_map_sweep.cpp): a script that positions an NPC before he exists
     # otherwise trips the retail npcNameToPtr assert (npcdrv.c:7055) and kills

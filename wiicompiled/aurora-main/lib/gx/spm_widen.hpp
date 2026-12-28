@@ -8,7 +8,9 @@
 //  - a copy of part of the screen,
 //  - a copy of the box around a drawing (paper characters: draw, read the box, copy the box),
 //  - a clip rectangle with an edge inside the picture.
-// At 16:9 and below every factor is 1 and nothing here changes anything.
+// What the game drew out to its own edge (fills, fades, curtains, bars) has to reach the picture's edge instead.
+// That part also mends plain fills the game sized for 4:3, at 16:9 as well.
+// At 16:9 and below every factor is 1 and nothing else here changes anything.
 // Checked by tools/tests/run_host_tests.sh. No other header, so the check needs no renderer.
 
 namespace aurora::gx::spm {
@@ -82,6 +84,53 @@ inline Span clip(const Span& scissor, const Span& viewport, float widen) {
   const float newRight =
       right >= viewport.x + viewport.width - slack ? right : centre + (right - centre) * widen;
   return {newLeft, newRight > newLeft ? newRight - newLeft : 0.f};
+}
+
+// A four-cornered draw that reaches the edge of the game's 16:9 view, stretched so that it reaches the picture's.
+// The box is the draw's in the game's own view (-1 to 1); a point x of it goes to scale * x + shift.
+struct Reach {
+  bool changed = false;
+  float scale = 1.f, shift = 0.f;
+};
+
+struct ViewBox {
+  float left = 0.f, bottom = 0.f, right = 0.f, top = 0.f;
+};
+
+// Sized for a 4:3 picture in the game's own 16:9 view, where 4:3 ends at 0.75 to each side: as wide as that
+// picture, or the full height of the view with an edge there. For the log that finds what the game never widened.
+inline bool sized_for_4x3(const ViewBox& box) {
+  const auto at = [](float x, float edge) { return x > edge - 0.012f && x < edge + 0.012f; };
+  const bool left = at(box.left, -0.75f), right = at(box.right, 0.75f);
+  return (left && right) || ((left || right) && box.bottom <= -0.99f && box.top >= 0.99f);
+}
+
+// `overlay`: drawn over everything (no depth test). `plain`: one colour, no picture on it. `view169`: the camera is
+// one of the game's 16:9 ones.
+inline Reach reach_edges(const ViewBox& box, float widen, bool overlay, bool plain, bool view169) {
+  if (!(box.right > box.left)) return {};
+  // A plain fill or bar as wide as a 4:3 picture: made for 4:3 and never widened by the game, so it stops short on a
+  // 16:9 screen too.
+  if (plain && view169 && sized_for_4x3(box) && box.left < -0.7f && box.right > 0.7f &&
+      (overlay || (box.bottom <= -0.99f && box.top >= 0.99f))) {
+    const float scale = 2.f / (box.right - box.left);
+    return {true, scale, -1.f - scale * box.left};
+  }
+  if (widen >= 1.f) return {};
+  constexpr float edge = 0.99f;
+  const bool left = box.left <= -edge, right = box.right >= edge;
+  const bool whole = left && right && box.bottom <= -edge && box.top >= edge;
+  // A fill made for the view (backdrop, sky, fade, curtain): the whole picture. Larger ones may be close-up
+  // sprites, which must not change shape.
+  if (whole && box.left >= -1.05f && box.right <= 1.05f) return {true, 1.f, 0.f};
+  // Drawn over everything: a larger fill that still stops short, and plain bars and panels from an edge (letterbox
+  // bars, curtains closing from the sides). The edge they reach goes out; their other edge stays with the view.
+  if (!overlay || !(whole || (plain && (left || right)))) return {};
+  const float inLeft = box.left * widen, inRight = box.right * widen;
+  const float toLeft = left && inLeft > -1.f ? -1.f : inLeft, toRight = right && inRight < 1.f ? 1.f : inRight;
+  if (toLeft == inLeft && toRight == inRight) return {};
+  const float scale = (toRight - toLeft) / (box.right - box.left);
+  return {true, scale, toLeft - scale * box.left};
 }
 
 } // namespace aurora::gx::spm

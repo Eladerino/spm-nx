@@ -134,7 +134,7 @@ Credits names everyone instead.
 
 `package.py` also draws the controller prompts (Xbox, PlayStation and Nintendo) from the CC0 art in
 `tools/button-art`, which needs Pillow and ImageMagick. `pipeline.py translate` runs the Switch
-build's five patches (`switch/scripts/patch-*.py`) over the translated code.
+build's six patches (`switch/scripts/patch-*.py`) over the translated code.
 
 **A trained profile (optional).** As on the Switch, in two builds:
 
@@ -144,8 +144,10 @@ python3 tools/android/pipeline.py all --pgo DIR         # the normal app, built 
 ```
 
 The recording app is slow and its frame rates mean nothing. Play a session that covers what the game
-does: a few chapters' maps, a fight, menus, Tippi, a flip in and out of 3D. It writes its counts to
-`Android/data/com.wiicompiled.spm/files/pgo/` once a minute. Copy its `.profraw` files into the folder
+does: a few chapters' maps, a fight, menus, Tippi, a flip in and out of 3D. Package it with
+`TEST=1 tools/android/app-deploy.sh`: that makes a second app, "Super Paper Mario (test)", which installs
+beside the real one and has its own files, saves and settings, so it needs its own copy of the disc. It writes
+its counts to `Android/data/com.wiicompiled.spm.test/files/pgo/` once a minute. Copy its `.profraw` files into the folder
 the pipeline names (`build-logs/android/pgo-capture`, with the `manifest.txt` it wrote there) and give
 that folder to `--pgo`. The same source must be built both times. DIR may also be the `pgo/` folder a
 Switch capture build filled (`switch/README.md`, "Profile-guided optimization"): Clang matches the counts

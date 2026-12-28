@@ -1,3 +1,4 @@
+#include "fps_counter.h"
 #include "frontend/runtime_mode.h"
 #include <aurora/aurora.h>
 #include <aurora/imgui.h>
@@ -420,7 +421,14 @@ bool OptionsMenuVisible() { return g_optOpen; }
 // Faster menus / loading.
 bool g_fasterMenus = RuntimeConfigFile::FasterMenus(true);
 bool g_saveAnywhere = RuntimeConfigFile::SaveAnywhere(true);
-bool g_stickClickRadial = RuntimeConfigFile::StickClickRadial(false);  // Cycle until the radial is proven
+// What the swap buttons, L3 and R3 do until the player picks: the ring on a touch screen, where a button that
+// cycles with one hero and no Pixl yet looks dead (Dec 27 hands-on); straight cycling elsewhere.
+#if SPM_TOUCH_UI
+constexpr bool kRadialByDefault = true;
+#else
+constexpr bool kRadialByDefault = false;
+#endif
+bool g_stickClickRadial = RuntimeConfigFile::StickClickRadial(kRadialByDefault);
 // Options > Cheats (this session only) and Options > Controls captures.
 bool g_cheatHp = false, g_cheatCoins = false;
 bool g_cheatFlip = false, g_cheatTokens = false;
@@ -2016,13 +2024,22 @@ void DrawFpsOverlay() {
         g_frameTimes[g_frameTimeNext] = dt > 0.0f && dt < 1.0f ? dt * 1000.0f : 0.0f;
         g_frameTimeNext = (g_frameTimeNext + 1) % kFrameTimeCount;
     }
-    if (!g_showFps && !g_frameGraph) {
+#if SPM_TOUCH_UI
+    const bool textHere = false;  // DrawFpsNumber's: this plain box is too small to read on a phone
+#else
+    const bool textHere = g_showFps;
+#endif
+    if (!textHere && !g_frameGraph) {
         return;
     }
 
     const ImGuiIO& io = ImGui::GetIO();
     constexpr float kMargin = 10.0f;
+#if SPM_TOUCH_UI
+    const float top = g_showFps ? io.DisplaySize.y * 0.14f : kMargin;  // the graph hangs under the number
+#else
     const float top = OverlayMenuVisible() ? ImGui::GetFrameHeight() + kMargin : kMargin;
+#endif
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - kMargin, top), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
     ImGui::SetNextWindowBgAlpha(0.55f);
     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
@@ -2033,7 +2050,7 @@ void DrawFpsOverlay() {
                                          ImGuiWindowFlags_NoNav |
                                          ImGuiWindowFlags_NoSavedSettings;
     if (ImGui::Begin("FPS Overlay", nullptr, kFlags)) {
-        if (!g_showFps) {
+        if (!textHere) {
         } else if (presentTiming.sampleCount == 0) {
             ImT::TextUnformatted("FPS: --");
         } else {
@@ -2906,6 +2923,9 @@ std::atomic<bool> g_radialCancelRequest{false};  // the phone's Back while the r
 std::atomic<bool> g_radialClosePending{false};  // a close the input filter has not captured yet
 SpmRadial::InputGuard g_radialGuard;             // game thread only (FilterMenuInput)
 
+#if SPM_TOUCH_UI
+Clock::time_point g_nothingToSwapUntil{};  // the touch button found nothing to pick from: say so (DrawNothingToSwap)
+#endif
 int64_t RadialNowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
 }
@@ -2961,7 +2981,7 @@ void BeginRadial(bool pixl, SDL_JoystickID pad) {
         RT_LOGF(RT_TAG_RUNTIME, "[radial] %s refused: Prepare graphics is running\n", RadialWhat(pixl));
         return;
     }
-    if (!SpmMapSweep::RequestRadialSnapshot(pixl)) return;
+    if (!SpmMapSweep::RequestRadialSnapshot(pixl, pad == 0)) return;  // (pad 0: the touch buttons)
     g_radialPending = true;
     g_radialPendingPixl = pixl;
     g_radialPad = pad;
@@ -2987,6 +3007,9 @@ void UpdateRadial() {
             return;
         }
         g_radialPending = false;
+#if SPM_TOUCH_UI
+        if (taken == -2 && g_radialPad == 0) g_nothingToSwapUntil = Clock::now() + std::chrono::milliseconds(2200);
+#endif
         if (taken < 0) return;  // refused on the game thread, with its log line there
         g_radial = snapshot;
         int current = 0;
@@ -4894,8 +4917,8 @@ void ResetAllSettings() {
     RuntimeConfigFile::SetFasterMenus(true);
     g_saveAnywhere = true;
     RuntimeConfigFile::SetSaveAnywhere(true);
-    g_stickClickRadial = false;
-    RuntimeConfigFile::SetStickClickRadial(false);
+    g_stickClickRadial = kRadialByDefault;
+    RuntimeConfigFile::SetStickClickRadial(kRadialByDefault);
 #if SPM_REGION_PAL
     RuntimeConfigFile::SetLanguage("en");
 #endif
@@ -5326,7 +5349,13 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"V-Sync", OnOff(g_vsync.load()), [](int) { SetVSync(!g_vsync.load()); },
                         "Stops screen tearing. Turn it off only if your screen syncs itself (G-Sync, FreeSync)."});
 #endif
-        rows.push_back({"FPS counter", OnOff(g_showFps), [](int) { SetShowFps(!g_showFps); }, "Shows the frame rate in a corner of the screen."});
+        rows.push_back({"FPS counter", OnOff(g_showFps), [](int) { SetShowFps(!g_showFps); }, 
+#if SPM_TOUCH_UI
+                        "Shows the frame rate at the top right. The dot turns orange when the game falls behind."
+#else
+                        "Shows the frame rate in a corner of the screen."
+#endif
+                        });
 #if SPM_PORT_UI
         // The CRT post filter and its companion vignette, applied by the deko3d
         // present to the finished picture: JSRF NX's steps and scale, off by
@@ -6089,6 +6118,16 @@ void DrawPrepareCard(const SpmPrepareGraphics::Status& pg, bool finished, double
 // Prepare graphics: while a sweep runs, the opaque full-screen card (DrawPrepareCard); while
 // it waits for a save, a banner at the bottom of the picture; its end message for a while
 // after; and, once, on the title screen of an install that never ran it, where to find it.
+#if SPM_TOUCH_UI
+// A swap button pressed before there is a hero or Pixl to pick: a word instead of nothing.
+void DrawNothingToSwap() {
+    if (Clock::now() >= g_nothingToSwapUntil || g_optOpen || g_radialOpen) return;
+    static const std::shared_ptr<GameLayout::Font> font = GameLayout::LoadFont("papermarioset_US.bfn");
+    if (!GameLayout::FontReady(font.get())) return;
+    DrawPaperNotice(*font, {g_radialPendingPixl ? "No Pixl to swap to right now" : "No one to swap with yet"}, 150.0f, 0.0f);
+}
+#endif
+
 // The banners share the update notice's paper style.
 void DrawPrepareGraphicsNotice() {
     const SpmPrepareGraphics::Status pg = SpmPrepareGraphics::GetStatus();
@@ -6423,6 +6462,54 @@ float TouchMeasure(const std::string& text, float size) {
     const GameLayout::Font* font = TouchFont().get();
     if (GameLayout::FontReady(font)) return GameLayout::MeasureText(*font, GameLayout::Utf16(text), size);
     return ImGui::GetFont()->CalcTextSizeA(size * 0.9f, FLT_MAX, 0.0f, text.c_str()).x;
+}
+
+// The FPS counter: just the number, outlined so it reads over any scene, with a dot that turns orange when the
+// game falls behind (the look picked on Dec 28). Top right, below the screen's rounded corner and right of the
+// game's coins; a camera cutout sits halfway down the short edge, well below it. Sizes are for a picture 1080
+// high. On the background list, so the start-up cover and Options go over it.
+void DrawFpsNumber() {
+    static fps_counter::Readout s_readout;
+    if (!g_showFps) {
+        s_readout = {};
+        return;
+    }
+    AuroraPresentTiming timing{};
+    aurora_get_present_timing(&timing);
+    const uint32_t made = aurora_get_frame_interpolation_fps();  // after the screen's own limit; 0 when off
+    s_readout.Update(timing.framesPerSecond, timing.effectiveFramesPerSecond, made > 60 ? made : 60,
+                     timing.sampleCount > 0, int64_t(TouchNow() * 1000.0));
+    const ImVec2 size = ImGui::GetMainViewport()->Size;
+    const float k = size.y / 1080.0f;
+    if (k <= 0.0f) return;
+    ImDrawList* list = ImGui::GetBackgroundDrawList();
+    const GameLayout::Font* font = TouchFont().get();
+    const bool gameFont = GameLayout::FontReady(font);
+    GameLayout::View pixels;  // screen pixels, y up from the top edge
+    // Outlined text ending at `right`; returns where it starts.
+    const auto Txt = [&](const std::string& text, float right, float y, float px, float outline) {
+        const auto wide = GameLayout::Utf16(text);
+        const float width = TouchMeasure(text, px), left = right - width;
+        for (int i = 0; i <= 16; ++i) {  // sixteen steps of ink round it, then the white on top
+            const float a = float(i) * 0.3926991f, dx = i < 16 ? std::cos(a) * outline : 0.0f,
+                        dy = i < 16 ? std::sin(a) * outline : 0.0f;
+            const uint32_t rgba = i < 16 ? 0x18120CFFu : 0xFFFFFFFFu;
+            if (gameFont) {
+                GameLayout::DrawText(list, pixels, *font, wide, left + dx, -(y + dy), px, rgba, rgba, 1.0f, 0, 1);
+            } else {
+                list->AddText(ImGui::GetFont(), px * 0.9f, ImVec2(left + dx, y + dy - px * 0.45f),
+                              i < 16 ? IM_COL32(24, 18, 12, 255) : IM_COL32(255, 255, 255, 255), text.c_str());
+            }
+        }
+        return left;
+    };
+    float x = Txt("FPS", size.x - 58.0f * k, 101.0f * k, 32.0f * k, 5.0f * k);
+    x = Txt(s_readout.shown < 0 ? "--" : std::to_string(s_readout.shown), x - 15.0f * k, 95.0f * k, 58.0f * k, 6.0f * k);
+    const ImVec2 dot(x - 32.0f * k, 98.0f * k);
+    list->AddCircleFilled(dot, 15.0f * k, IM_COL32(24, 18, 12, 255), 32);
+    list->AddCircleFilled(dot, 11.0f * k, s_readout.shown < 0 ? IM_COL32(150, 140, 125, 255)
+                                          : s_readout.slow    ? IM_COL32(242, 140, 40, 255)
+                                                              : IM_COL32(76, 176, 88, 255), 32);
 }
 
 options_touch::Screen TouchScreen() {
@@ -7102,6 +7189,9 @@ void Draw() noexcept {
     UpdateRadial();
     UpdateGameSpeed();
     DrawFpsOverlay();
+#if SPM_TOUCH_UI
+    DrawFpsNumber();
+#endif
     DrawDebugHud();
     DrawMainWindow();
     DrawTopBar();
@@ -7113,6 +7203,9 @@ void Draw() noexcept {
     DrawOptionsMenu();
     DrawUpdateNotice();
     DrawPrepareGraphicsNotice();
+#if SPM_TOUCH_UI
+    DrawNothingToSwap();
+#endif
 #if SPM_TOUCH_UI
     g_overlayState = (g_optOpen ? 1u : 0u) | (g_radialOpen || g_radialPending ? 2u : 0u) |
                      (SpmPrepareGraphics::GetStatus().running ? 8u : 0u);
