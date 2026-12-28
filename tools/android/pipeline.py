@@ -90,7 +90,8 @@ def write_capture_manifest(ndk):
         f'region=R8PE01-USA\ncommit={git("rev-parse", "HEAD")}\ntree_dirty={int(bool(git("status", "--porcelain")))}\n'
         f'clang_major={clang_major(ndk)}\nscope=game+runtime+aurora\nplatform=android\n'
         f'shards_fingerprint={digest(WC / "generated/build_shards/shards.cmake")}\n')
-    print(f'recording build: after the session, copy the phone\'s Android/data/com.wiicompiled.spm/files/pgo/'
+    print(f'recording build: package it with TEST=1 tools/android/app-deploy.sh, so it sits beside the real app. After '
+          f'the session, copy the phone\'s Android/data/com.wiicompiled.spm.test/files/pgo/'
           f'spm-*.profraw into {out}, then build with --pgo {out}', flush=True)
 
 
