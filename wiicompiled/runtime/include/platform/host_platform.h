@@ -29,8 +29,9 @@ std::filesystem::path LogDirectory(std::string_view applicationName);
 
 uint64_t CurrentProcessId() noexcept;
 
-// Big.LITTLE Linux/Android: keep the calling thread off the cores with the lowest maximum clock, where
-// schedulers otherwise often place the game thread. Returns a log line, empty when nothing was done.
+// Big.LITTLE Linux/Android: keep the calling thread, and every thread it starts from then on, off the slow
+// cores (fast_cores.h), where schedulers otherwise often place the game thread. Returns a log line, empty when
+// nothing was done.
 std::string PinCurrentThreadToFastCores();
 
 } // namespace RuntimePlatform
