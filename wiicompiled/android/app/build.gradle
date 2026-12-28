@@ -14,6 +14,13 @@ android {
             applicationIdSuffix '.test'
             manifestPlaceholders = [appLabel: 'Super Paper Mario (test)']
         }
+        // -PtrainerBuild (app-deploy.sh TRAINER=1): the PGO recording build as its own app beside
+        // the real one, so a profile can be captured without replacing the app it will tune.
+        if (project.hasProperty('trainerBuild')) {
+            applicationIdSuffix '.trainer'
+            manifestPlaceholders = [appLabel: 'Super Paper Mario (Trainer)']
+            versionNameSuffix '-trainer'
+        }
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
         minSdk 30
         targetSdk 34
