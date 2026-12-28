@@ -1,3 +1,4 @@
+#include "fps_counter.h"
 #include "frontend/runtime_mode.h"
 #include <aurora/aurora.h>
 #include <aurora/imgui.h>
@@ -2037,13 +2038,22 @@ void DrawFpsOverlay() {
         g_frameTimes[g_frameTimeNext] = dt > 0.0f && dt < 1.0f ? dt * 1000.0f : 0.0f;
         g_frameTimeNext = (g_frameTimeNext + 1) % kFrameTimeCount;
     }
-    if (!g_showFps && !g_frameGraph) {
+#if SPM_TOUCH_UI
+    const bool textHere = false;  // DrawFpsNumber's: this plain box is too small to read on a phone
+#else
+    const bool textHere = g_showFps;
+#endif
+    if (!textHere && !g_frameGraph) {
         return;
     }
 
     const ImGuiIO& io = ImGui::GetIO();
     constexpr float kMargin = 10.0f;
+#if SPM_TOUCH_UI
+    const float top = g_showFps ? io.DisplaySize.y * 0.14f : kMargin;  // the graph hangs under the number
+#else
     const float top = OverlayMenuVisible() ? ImGui::GetFrameHeight() + kMargin : kMargin;
+#endif
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - kMargin, top), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
     ImGui::SetNextWindowBgAlpha(0.55f);
     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
@@ -2054,7 +2064,7 @@ void DrawFpsOverlay() {
                                          ImGuiWindowFlags_NoNav |
                                          ImGuiWindowFlags_NoSavedSettings;
     if (ImGui::Begin("FPS Overlay", nullptr, kFlags)) {
-        if (!g_showFps) {
+        if (!textHere) {
         } else if (presentTiming.sampleCount == 0) {
             ImT::TextUnformatted("FPS: --");
         } else {
@@ -5738,7 +5748,13 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"V-Sync", OnOff(g_vsync.load()), [](int) { SetVSync(!g_vsync.load()); },
                         "Stops screen tearing. Turn it off only if your screen syncs itself (G-Sync, FreeSync)."});
 #endif
-        rows.push_back({"FPS counter", OnOff(g_showFps), [](int) { SetShowFps(!g_showFps); }, "Shows the frame rate in a corner of the screen."});
+        rows.push_back({"FPS counter", OnOff(g_showFps), [](int) { SetShowFps(!g_showFps); }, 
+#if SPM_TOUCH_UI
+                        "Shows the frame rate at the top right. The dot turns orange when the game falls behind."
+#else
+                        "Shows the frame rate in a corner of the screen."
+#endif
+                        });
 #if SPM_PORT_UI
         // The CRT post filter and its companion vignette, applied by the deko3d
         // present to the finished picture: JSRF NX's steps and scale, off by
@@ -6848,6 +6864,54 @@ float TouchMeasure(const std::string& text, float size) {
     return ImGui::GetFont()->CalcTextSizeA(size * 0.9f, FLT_MAX, 0.0f, text.c_str()).x;
 }
 
+// The FPS counter: just the number, outlined so it reads over any scene, with a dot that turns orange when the
+// game falls behind (the look picked on Dec 28). Top right, below the screen's rounded corner and right of the
+// game's coins; a camera cutout sits halfway down the short edge, well below it. Sizes are for a picture 1080
+// high. On the background list, so the start-up cover and Options go over it.
+void DrawFpsNumber() {
+    static fps_counter::Readout s_readout;
+    if (!g_showFps) {
+        s_readout = {};
+        return;
+    }
+    AuroraPresentTiming timing{};
+    aurora_get_present_timing(&timing);
+    const uint32_t made = aurora_get_frame_interpolation_fps();  // after the screen's own limit; 0 when off
+    s_readout.Update(timing.framesPerSecond, timing.effectiveFramesPerSecond, made > 60 ? made : 60,
+                     timing.sampleCount > 0, int64_t(TouchNow() * 1000.0));
+    const ImVec2 size = ImGui::GetMainViewport()->Size;
+    const float k = size.y / 1080.0f;
+    if (k <= 0.0f) return;
+    ImDrawList* list = ImGui::GetBackgroundDrawList();
+    const GameLayout::Font* font = TouchFont().get();
+    const bool gameFont = GameLayout::FontReady(font);
+    GameLayout::View pixels;  // screen pixels, y up from the top edge
+    // Outlined text ending at `right`; returns where it starts.
+    const auto Txt = [&](const std::string& text, float right, float y, float px, float outline) {
+        const auto wide = GameLayout::Utf16(text);
+        const float width = TouchMeasure(text, px), left = right - width;
+        for (int i = 0; i <= 16; ++i) {  // sixteen steps of ink round it, then the white on top
+            const float a = float(i) * 0.3926991f, dx = i < 16 ? std::cos(a) * outline : 0.0f,
+                        dy = i < 16 ? std::sin(a) * outline : 0.0f;
+            const uint32_t rgba = i < 16 ? 0x18120CFFu : 0xFFFFFFFFu;
+            if (gameFont) {
+                GameLayout::DrawText(list, pixels, *font, wide, left + dx, -(y + dy), px, rgba, rgba, 1.0f, 0, 1);
+            } else {
+                list->AddText(ImGui::GetFont(), px * 0.9f, ImVec2(left + dx, y + dy - px * 0.45f),
+                              i < 16 ? IM_COL32(24, 18, 12, 255) : IM_COL32(255, 255, 255, 255), text.c_str());
+            }
+        }
+        return left;
+    };
+    float x = Txt("FPS", size.x - 58.0f * k, 101.0f * k, 32.0f * k, 5.0f * k);
+    x = Txt(s_readout.shown < 0 ? "--" : std::to_string(s_readout.shown), x - 15.0f * k, 95.0f * k, 58.0f * k, 6.0f * k);
+    const ImVec2 dot(x - 32.0f * k, 98.0f * k);
+    list->AddCircleFilled(dot, 15.0f * k, IM_COL32(24, 18, 12, 255), 32);
+    list->AddCircleFilled(dot, 11.0f * k, s_readout.shown < 0 ? IM_COL32(150, 140, 125, 255)
+                                          : s_readout.slow    ? IM_COL32(242, 140, 40, 255)
+                                                              : IM_COL32(76, 176, 88, 255), 32);
+}
+
 options_touch::Screen TouchScreen() {
     const ImVec2 size = ImGui::GetMainViewport()->Size;
     return {size.x, size.y, g_touchInsetL.load() * size.x, g_touchInsetR.load() * size.x};
@@ -7521,6 +7585,9 @@ void Draw() noexcept {
     UpdateRadial();
     UpdateGameSpeed();
     DrawFpsOverlay();
+#if SPM_TOUCH_UI
+    DrawFpsNumber();
+#endif
     DrawDebugHud();
     DrawMainWindow();
     DrawTopBar();
