@@ -96,6 +96,14 @@ struct ViewBox {
   float left = 0.f, bottom = 0.f, right = 0.f, top = 0.f;
 };
 
+// Sized for a 4:3 picture in the game's own 16:9 view, where 4:3 ends at 0.75 to each side: as wide as that
+// picture, or the full height of the view with an edge there. For the log that finds what the game never widened.
+inline bool sized_for_4x3(const ViewBox& box) {
+  const auto at = [](float x, float edge) { return x > edge - 0.012f && x < edge + 0.012f; };
+  const bool left = at(box.left, -0.75f), right = at(box.right, 0.75f);
+  return (left && right) || ((left || right) && box.bottom <= -0.99f && box.top >= 0.99f);
+}
+
 // `overlay`: drawn over everything (no depth test). `plain`: one colour, no picture on it.
 inline Reach reach_edges(const ViewBox& box, float widen, bool overlay, bool plain) {
   if (widen >= 1.f || !(box.right > box.left)) return {};

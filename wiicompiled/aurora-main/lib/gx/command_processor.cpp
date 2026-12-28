@@ -509,14 +509,15 @@ float g_spmProjWiden = 1.f;    // the horizontal factor the current projection w
 float g_spmScreenWiden = 1.f;  // the same for the last screen-sized 16:9 view (texture copies use it)
 float g_spmScreenCentre = 320.f;  // and that view's centre, in EFB columns: SPM's screen is 608 of the 640
 spm::DrawnBox g_spmDrawnBox;   // what the game's bounding box was drawn with (spm_widen.hpp)
-static bool g_spmWidenLog = false;
+static bool g_spmWidenLog = std::getenv("SPM_WIDE_LOG") != nullptr;  // (the map sweep's way in; widelog on a device)
+static std::set<std::array<int, 6>> g_spmWidenSeen;
 
-// SPM diagnostic (widelog in spm_diag.txt): each different camera, screen copy and clip rectangle seen while the
-// view is wider than 16:9, once, with the factor it got. Doors, flips and crowds go wrong when two that belong
+// SPM diagnostic (widelog in spm_diag.txt): each different camera at any aspect, what is sized for 4:3, and past
+// 16:9 each screen copy, clip rectangle and stretched fill, once per map in a sweep, with the factor it got. Doors, flips and crowds go wrong when two that belong
 // together got different ones.
 void spm_widen_note(const char* what, int a, int b, int c, int d, float widen) {
   if (!g_spmWidenLog) return;
-  static std::set<std::array<int, 6>> seen;
+  auto& seen = g_spmWidenSeen;
   if (seen.size() >= 400 || !seen.insert({what[0], a, b, c, d, static_cast<int>(widen * 1000.f)}).second) return;
   std::fprintf(stderr, "[wide] %s %d %d %d %d x%.3f (view x%.3f)\n", what, a, b, c, d, widen, g_spmScreenWiden);
 }
@@ -545,6 +546,12 @@ static void apply_xf_projection() {
                    static_cast<int>(-vp[1] * 2.f), widen);
   } else if (wide <= 0.0f) {
     g_spmScreenWiden = 1.0f;
+    if (g_spmWidenLog && raw[0] != 0.0f) {
+      const auto& vp = g_gxState.xfViewport;
+      spm_widen_note(g_gxState.projType == GX_PERSPECTIVE ? "camera 3D" : "2D camera",
+                     static_cast<int>(raw[2] / raw[0] * 1000.f), static_cast<int>(vp[3] - vp[0] - 342.f),
+                     static_cast<int>(vp[0] * 2.f), static_cast<int>(-vp[1] * 2.f), 1.f);
+    }
   }
   if (g_spmProjWiden != widen) {
     g_spmProjWiden = widen;
@@ -3226,10 +3233,13 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
   // fade curtains) or runs to its edge (letterbox bars, side curtains) is stretched to the picture's edge instead of
   // leaving the margins open (spm_widen.hpp); the camera widening still applies to everything else.
   spm::Reach reach;
-  if (g_spmProjWiden != 1.f && vtxCount == 4 &&
+  if ((g_spmProjWiden != 1.f || g_spmWidenLog) && vtxCount == 4 &&
       (prim == GX_QUADS || prim == GX_TRIANGLESTRIP || prim == GX_TRIANGLEFAN)) {
     float e[7];
     if (spm_draw_ndc_extent(fmt, data + pos, vtxCount, vtxSize, bigEndian, e)) {
+      if (g_spmWidenLog && g_gxState.xfViewport[0] * 2.f >= 600.f && spm::sized_for_4x3({e[0], e[1], e[2], e[3]}))
+        spm_widen_note("4:3 sized", static_cast<int>(e[0] * 100.f), static_cast<int>(e[1] * 100.f),
+                       static_cast<int>(e[2] * 100.f), static_cast<int>(e[3] * 100.f), g_spmProjWiden);
       const bool overlay = !g_gxState.depthCompare || g_gxState.depthFunc == GX_ALWAYS;
       reach = spm::reach_edges({e[0], e[1], e[2], e[3]}, g_spmProjWiden, overlay, g_gxState.numTexGens == 0);
       if (reach.changed) {
@@ -4537,6 +4547,13 @@ extern "C" void AuroraTakeGxStats(uint64_t* processNanos, uint64_t* lockNanos, u
 }
 
 extern "C" void aurora_spm_widen_log(bool on) { aurora::gx::fifo::g_spmWidenLog = on; }
+// A new map in a sweep: say everything again. (Only while its log is on, which keeps the decoder on this thread's heels.)
+extern "C" void aurora_spm_widen_log_map(const char* map) {
+  if (!aurora::gx::fifo::g_spmWidenLog) return;
+  aurora::gx::fifo::sync();
+  aurora::gx::fifo::g_spmWidenSeen.clear();
+  std::fprintf(stderr, "[wide] map %s\n", map);
+}
 extern "C" void AuroraSetWidePerspectiveAspect(float aspect) {
   aurora::gx::fifo::g_widePerspectiveAspect.store(aspect, std::memory_order_relaxed);
 }

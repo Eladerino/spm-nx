@@ -100,7 +100,20 @@ static void check_reach(float widen) {
   expect("ground in the scene stays", {-1.f, -1.f, 1.f, -0.5f}, false, true, -w, w);
 }
 
+// What the log calls sized for 4:3, in the game's own 16:9 view.
+static void check_4x3() {
+  const auto expect = [](const char* what, const ViewBox& box, bool want) {
+    near(sized_for_4x3(box) ? 1.f : 0.f, want ? 1.f : 0.f, what, 16.f / 9.f);
+  };
+  expect("a 4:3 backdrop", {-0.75f, -1.f, 0.75f, 1.f}, true);
+  expect("a 4:3 wide band", {-0.75f, 0.2f, 0.75f, 0.6f}, true);
+  expect("a wall ending at the 4:3 edge", {-0.2f, -1.f, 0.75f, 1.f}, true);
+  expect("a full backdrop", {-1.f, -1.f, 1.f, 1.f}, false);
+  expect("a small sprite that happens to end there", {0.6f, -0.1f, 0.75f, 0.1f}, false);
+}
+
 int main() {
+  check_4x3();
   for (const float widen : {1.f, 0.889f, 0.821f, 0.744f}) check_reach(widen);
   // 4:3 and 16:10 tablets, 16:9, 18:9, the S25's 19.5:9 whole and without a cutout strip on one side, 21:9, 2.39:1.
   for (const float surface : {4.f / 3.f, 1.6f, 16.f / 9.f, 2.f, 2340.f / 1080.f, (2340.f - 90.f) / 1080.f, 21.f / 9.f, 2.39f})

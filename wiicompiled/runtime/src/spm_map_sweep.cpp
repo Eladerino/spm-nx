@@ -1,4 +1,5 @@
 extern "C" unsigned g_spmAudit[8];
+extern "C" void aurora_spm_widen_log_map(const char* map);
 extern "C" unsigned g_spmGameClear;
 extern "C" int g_spmSweepDump;
 #include "spm_map_sweep.h"
@@ -504,6 +505,7 @@ struct Sweep {
                     sampling = true;
                     for (unsigned& c : g_spmAudit) c = 0;
                     RT_LOGF(RT_TAG_RUNTIME, "[spmsweep] loaded %s\n", name.c_str());
+                    aurora_spm_widen_log_map(name.c_str());
                 }
                 {   // draw dump of 2 frames, SPM_SWEEP_DUMP_FRAME (default 200) frames after load, for the map named in SPM_SWEEP_DUMP
                     static const char* dumpMap = std::getenv("SPM_SWEEP_DUMP");
