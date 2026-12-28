@@ -329,6 +329,7 @@ struct Sweep {
     bool enabled = false, pending = false, changed = false, sampling = false;
     bool startOnly = false;  // start_map.txt: one warp for the player, no sampling, no exits
     int startGsw0 = -1;
+    std::string startDoor;
     std::vector<std::string> maps;
     size_t next = 0;
     uint32_t buffer = 0, firstFrame = 0;
@@ -338,12 +339,13 @@ struct Sweep {
     Sweep() {
         const char* path = std::getenv("SPM_MAP_SWEEP_FILE");
         if (!path || !*path) {
-            // start_map.txt next to the exe: "<map> [gsw0]". Once the player is in any map, warp there once and delete
+            // start_map.txt next to the exe: "<map> [gsw0 [door]]". Once the player is in any map, warp there once and delete
             // the file (a test shortcut; saving afterwards keeps the story value it sets).
             std::ifstream start("start_map.txt");
             std::string map;
             if (start >> map && map.size() < 32 && map.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string::npos) {
                 if (!(start >> startGsw0)) startGsw0 = -1;
+                if (start >> startDoor && startDoor.size() >= 32) startDoor.clear();  // a door the map's own entrance scene plays at
                 enabled = startOnly = true;
                 maps.push_back(map);
                 RT_LOGF(RT_TAG_RUNTIME, "[spmstart] will warp to %s (gsw0 %d) once a map is loaded\n", map.c_str(), startGsw0);
@@ -492,6 +494,10 @@ struct Sweep {
             call.gpr[3] = 3;  // seqSetSeq(SEQ_MAPCHANGE, mapName, nullptr).
             call.gpr[4] = buffer;
             call.gpr[5] = 0;
+            if (startOnly && !startDoor.empty()) {  // the name goes in the second half of the 64 bytes
+                for (uint32_t i = 0; i < 32; ++i) Memory::Write8(buffer + 32 + i, i < startDoor.size() ? startDoor[i] : 0);
+                call.gpr[5] = buffer + 32;
+            }
             InvokeIndirectCpu(0x8017B3C8, &call);
             if (startOnly) enabled = false;  // the game takes it from here
             return;

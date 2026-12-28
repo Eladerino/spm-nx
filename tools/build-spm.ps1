@@ -115,6 +115,21 @@ if (-not $SkipTranslate) {
         '--native-source-dir', 'runtime/src', '--out', 'generated/build_shards') $workspace
 }
 
+# The hook for actors waiting past the 4:3 edge (SPM_WINGS, and the [actor] lines of SPM_WIDE_LOG; both off by default).
+# The rest of the game doesn't need it, so a miss is reported and the build goes on.
+if (-not $Pal) {
+    $py = Get-Command py, python -ErrorAction SilentlyContinue | Select-Object -First 1
+    $patched = $false
+    if ($py) {
+        $ErrorActionPreference = 'Continue'
+        & $py.Source (Join-Path $root 'switch\scripts\patch-stage-wings.py') (Join-Path $workspace 'generated') *>&1 |
+            ForEach-Object { "$_" } | Out-File -LiteralPath (Join-Path $logs 'stage-wings.log') -Encoding utf8
+        $patched = $LASTEXITCODE -eq 0
+        $ErrorActionPreference = 'Stop'
+    }
+    if ($patched) { Set-Status 'stage wings: hooked' } else { Set-Status 'stage wings: NOT hooked, SPM_WINGS will do nothing (see build-logs\stage-wings.log)' }
+}
+
 # 3. Configure and compile with the portable toolchain on a scrubbed PATH
 $env:PATH = Get-MkwToolchainPath $toolchain
 $bin = Join-Path $toolchain 'llvm-mingw\bin'

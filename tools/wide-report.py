@@ -21,8 +21,15 @@ def main():
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     folder = Path(sys.argv[1])
-    cameras, sized = collections.defaultdict(set), collections.defaultdict(list)
-    for log in sorted(folder.glob('launch-*.err.log')):
+    print(report(folder))
+
+
+def report(folder):
+    """The report's text. A sweep keeps its lines in launch-*.err.log and the game's own console.log; both are read."""
+    out = []
+    say = out.append
+    cameras, sized = collections.defaultdict(set), collections.defaultdict(dict)
+    for log in sorted([*folder.rglob('launch-*.err.log'), *folder.rglob('console.log')]):
         current = '(before the first map)'
         for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
             if line.startswith('[wide] map '):
@@ -32,19 +39,20 @@ def main():
                 if 'camera' in what and 'copy' not in what and 1300 < a < 1370 and c >= 600:
                     cameras['flat' if what.startswith('2D') else '3D'].add(current)
                 elif what == '4:3 sized':
-                    sized[current].append(f'{a / 100:.2f} to {c / 100:.2f} across, {b / 100:.2f} to {d / 100:.2f} up')
+                    sized[current][f'{a / 100:.2f} to {c / 100:.2f} across, {b / 100:.2f} to {d / 100:.2f} up'] = True
     for kind, maps in sorted(cameras.items()):
-        print(f'4:3 {kind} camera over the whole screen, {len(maps)} maps: {" ".join(sorted(maps))}')
-    print(f'\nSized for 4:3 in a 16:9 view, {len(sized)} maps:')
+        say(f'4:3 {kind} camera over the whole screen, {len(maps)} maps: {" ".join(sorted(maps))}')
+    say(f'\nSized for 4:3 in a 16:9 view, {len(sized)} maps:')
     for name, boxes in sorted(sized.items()):
-        print(f'  {name}: ' + '; '.join(boxes[:6]) + (f'; {len(boxes) - 6} more' if len(boxes) > 6 else ''))
+        say(f'  {name}: ' + '; '.join(list(boxes)[:6]) + (f'; {len(boxes) - 6} more' if len(boxes) > 6 else ''))
     results = folder / 'results.json'
     if results.is_file():
         bare = [(r.get('undrawn') or 0, r['map']) for r in json.loads(results.read_text(encoding='utf-8'))['results']]
-        print('\nPicture nothing drew on, 1% and up:')
+        say('\nPicture nothing drew on, 1% and up:')
         for share, name in sorted(bare, reverse=True):
             if share >= 0.01:
-                print(f'  {name}: {share:.0%}')
+                say(f'  {name}: {share:.0%}')
+    return '\n'.join(out)
 
 
 if __name__ == '__main__':

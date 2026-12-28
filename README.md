@@ -191,7 +191,8 @@ For Android and macOS (USA disc only), see
 
 `build-spm.ps1` translates the game and compiles it into `Play\SuperPaperMario.exe`; `package-spm.ps1` assembles the
 release folder in `dist\` (`-Zip` also writes the zip). `tools\sweep-spm-maps.py` loads every map and screenshots it
-for regression checks.
+for regression checks. `tools\wide-survey.py` finds what the game leaves at the sides of a wide picture: its own
+help lists the steps.
 
 | Folder | What it is |
 |---|---|
