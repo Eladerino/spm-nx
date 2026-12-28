@@ -420,7 +420,14 @@ bool OptionsMenuVisible() { return g_optOpen; }
 // Faster menus / loading.
 bool g_fasterMenus = RuntimeConfigFile::FasterMenus(true);
 bool g_saveAnywhere = RuntimeConfigFile::SaveAnywhere(true);
-bool g_stickClickRadial = RuntimeConfigFile::StickClickRadial(false);  // Cycle until the radial is proven
+// What the swap buttons, L3 and R3 do until the player picks: the ring on a touch screen, where a button that
+// cycles with one hero and no Pixl yet looks dead (Dec 27 hands-on); straight cycling elsewhere.
+#if SPM_TOUCH_UI
+constexpr bool kRadialByDefault = true;
+#else
+constexpr bool kRadialByDefault = false;
+#endif
+bool g_stickClickRadial = RuntimeConfigFile::StickClickRadial(kRadialByDefault);
 // Options > Cheats (this session only) and Options > Controls captures.
 bool g_cheatHp = false, g_cheatCoins = false;
 bool g_cheatFlip = false, g_cheatTokens = false;
@@ -3300,6 +3307,9 @@ std::atomic<bool> g_radialCancelRequest{false};  // the phone's Back while the r
 std::atomic<bool> g_radialClosePending{false};  // a close the input filter has not captured yet
 SpmRadial::InputGuard g_radialGuard;             // game thread only (FilterMenuInput)
 
+#if SPM_TOUCH_UI
+Clock::time_point g_nothingToSwapUntil{};  // the touch button found nothing to pick from: say so (DrawNothingToSwap)
+#endif
 int64_t RadialNowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
 }
@@ -3355,7 +3365,7 @@ void BeginRadial(bool pixl, SDL_JoystickID pad) {
         RT_LOGF(RT_TAG_RUNTIME, "[radial] %s refused: Prepare graphics is running\n", RadialWhat(pixl));
         return;
     }
-    if (!SpmMapSweep::RequestRadialSnapshot(pixl)) return;
+    if (!SpmMapSweep::RequestRadialSnapshot(pixl, pad == 0)) return;  // (pad 0: the touch buttons)
     g_radialPending = true;
     g_radialPendingPixl = pixl;
     g_radialPad = pad;
@@ -3381,6 +3391,9 @@ void UpdateRadial() {
             return;
         }
         g_radialPending = false;
+#if SPM_TOUCH_UI
+        if (taken == -2 && g_radialPad == 0) g_nothingToSwapUntil = Clock::now() + std::chrono::milliseconds(2200);
+#endif
         if (taken < 0) return;  // refused on the game thread, with its log line there
         g_radial = snapshot;
         int current = 0;
@@ -5293,8 +5306,8 @@ void ResetAllSettings() {
     RuntimeConfigFile::SetFasterMenus(true);
     g_saveAnywhere = true;
     RuntimeConfigFile::SetSaveAnywhere(true);
-    g_stickClickRadial = false;
-    RuntimeConfigFile::SetStickClickRadial(false);
+    g_stickClickRadial = kRadialByDefault;
+    RuntimeConfigFile::SetStickClickRadial(kRadialByDefault);
 #if SPM_REGION_PAL
     RuntimeConfigFile::SetLanguage("en");
 #endif
@@ -6488,6 +6501,16 @@ void DrawPrepareCard(const SpmPrepareGraphics::Status& pg, bool finished, double
 // Prepare graphics: while a sweep runs, the opaque full-screen card (DrawPrepareCard); while
 // it waits for a save, a banner at the bottom of the picture; its end message for a while
 // after; and, once, on the title screen of an install that never ran it, where to find it.
+#if SPM_TOUCH_UI
+// A swap button pressed before there is a hero or Pixl to pick: a word instead of nothing.
+void DrawNothingToSwap() {
+    if (Clock::now() >= g_nothingToSwapUntil || g_optOpen || g_radialOpen) return;
+    static const std::shared_ptr<GameLayout::Font> font = GameLayout::LoadFont("papermarioset_US.bfn");
+    if (!GameLayout::FontReady(font.get())) return;
+    DrawPaperNotice(*font, {g_radialPendingPixl ? "No Pixl to swap to right now" : "No one to swap with yet"}, 150.0f, 0.0f);
+}
+#endif
+
 // The banners share the update notice's paper style.
 void DrawPrepareGraphicsNotice() {
     if (StartupScreenVisible()) return;
@@ -7509,6 +7532,9 @@ void Draw() noexcept {
     DrawOptionsMenu();
     DrawUpdateNotice();
     DrawPrepareGraphicsNotice();
+#if SPM_TOUCH_UI
+    DrawNothingToSwap();
+#endif
     DrawStartupScreen();
 #if SPM_TOUCH_UI
     g_overlayState = (g_optOpen ? 1u : 0u) | (g_radialOpen || g_radialPending ? 2u : 0u) |
