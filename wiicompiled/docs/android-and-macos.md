@@ -134,7 +134,7 @@ Credits names everyone instead.
 
 `package.py` also draws the controller prompts (Xbox, PlayStation and Nintendo) from the CC0 art in
 `tools/button-art`, which needs Pillow and ImageMagick. `pipeline.py translate` runs the Switch
-build's five patches (`switch/scripts/patch-*.py`) over the translated code.
+build's six patches (`switch/scripts/patch-*.py`) over the translated code.
 
 **A trained profile (optional).** As on the Switch, in two builds:
 

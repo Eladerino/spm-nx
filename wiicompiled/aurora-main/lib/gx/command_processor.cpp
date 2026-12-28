@@ -4550,6 +4550,10 @@ extern "C" void AuroraTakeGxStats(uint64_t* processNanos, uint64_t* lockNanos, u
 }
 
 extern "C" void aurora_spm_widen_log(bool on) { aurora::gx::fifo::g_spmWidenLog = on; }
+extern "C" float aurora_spm_picture_edge() {
+  const float wide = aurora::gx::fifo::g_widePerspectiveAspect.load(std::memory_order_relaxed);
+  return wide > 16.f / 9.f ? wide / (16.f / 9.f) : 1.f;
+}
 extern "C" bool aurora_spm_widen_log_on() { return aurora::gx::fifo::g_spmWidenLog; }
 // A new map in a sweep: say everything again. (Only while its log is on, which keeps the decoder on this thread's heels.)
 extern "C" void aurora_spm_widen_log_map(const char* map) {
