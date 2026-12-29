@@ -2,9 +2,10 @@
 // animPoseDrawMtx (switch/scripts/patch-stage-wings.py), which draws every paper actor. The wings switch moves what
 // waits past the edge out of the picture; widelog only says who stands there ("[actor]" lines). Game thread only.
 //
-// What it takes from the game: r3 the pose, r4 the 3x4 matrix it is drawn with (the function's name and TTYD's own
-// signature; NOT yet confirmed on SPM, so the switch is off), camGetCurPtr's camera (view at 0x54, projection at 0x94,
-// its type at 0x158: the 2D map cull's audited offsets), and who has control.
+// What it takes from the game: r3 the pose, r4 the 3x4 matrix it is drawn with, camGetCurPtr's camera (view at 0x54,
+// projection at 0x94, its type at 0x158: the 2D map cull's audited offsets), and who has control. The matrix is in
+// the world: in the PC survey of Dec 28 six actors in Mario's house came out at 1.03 on either side when read that
+// way, and behind the camera when read as camera space.
 #include "abi_bridge.h"
 #include "memory_access.h"
 #include "ppc_runtime.h"
@@ -35,6 +36,15 @@ constexpr uint32_t kCamGetCurPtr = 0x80055A20;
 std::atomic<bool> g_wings{std::getenv("SPM_WINGS") != nullptr};  // (the PC build's way in)
 StageWings::Stage g_stage;
 bool g_inMap = false, g_control = true;
+uint32_t g_frame = 0;
+struct Watched {  // the game draws through more than one 16:9 camera
+    uint32_t camera = 0, frame = 0;
+    bool flat = false;
+    float view[12] = {}, proj[16] = {};
+    StageWings::CameraWatch watch;
+    StageWings::Camera state = StageWings::Camera::Still;
+};
+Watched g_watched[4];
 int g_depth = 0;  // a pose can draw another one linked to it, with the matrix already moved
 
 bool Floats(uint32_t at, float* out, int count) {
@@ -52,17 +62,53 @@ bool Across(const float proj[16], bool flat, const float eye[3], float& x, float
     return std::isfinite(x);
 }
 
-void Log(uint32_t pose, float x, float seen, float move) {
+// Whether this camera stands, travels or has cut, judged once a frame by where the point `at` comes out.
+StageWings::Camera Judge(uint32_t camera, const float view[12], const float proj[16], bool flat, const float at[3], float x) {
+    Watched* slot = nullptr;
+    for (Watched& w : g_watched)
+        if (w.camera == camera) slot = &w;
+    if (!slot) {
+        slot = &g_watched[0];
+        for (Watched& w : g_watched)
+            if (w.frame < slot->frame) slot = &w;
+        *slot = {};
+        slot->camera = camera;
+    } else if (slot->frame == g_frame) {
+        return slot->state;
+    } else {
+        float eye[3], before = 1e9f, unused = 1.f;
+        for (int i = 0; i < 3; ++i)
+            eye[i] = slot->view[i * 4] * at[0] + slot->view[i * 4 + 1] * at[1] + slot->view[i * 4 + 2] * at[2] + slot->view[i * 4 + 3];
+        if (!Across(slot->proj, slot->flat, eye, before, unused)) before = 1e9f;
+        bool takeReference = false;
+        slot->state = slot->watch.Frame(x, before, takeReference);
+        if (slot->state == StageWings::Camera::Cut) g_stage.Cut();
+        if (!takeReference) {
+            slot->frame = g_frame;
+            return slot->state;
+        }
+    }
+    slot->frame = g_frame;
+    slot->flat = flat;
+    std::memcpy(slot->view, view, sizeof slot->view);
+    std::memcpy(slot->proj, proj, sizeof slot->proj);
+    return slot->state;
+}
+
+void Log(uint32_t pose, float x, float seen, float move, StageWings::Camera camera) {
     static char last[64][48] = {};  // one line per pose and tenth of the view it stands in
+    static constexpr const char* kParts[] = {"new", "on stage", "belongs", "waiting"};
+    static constexpr const char* kCameras[] = {"still", "moving", "cut"};
+    const char* part = kParts[static_cast<int>(g_stage.PartOf(pose))];
     char line[48];
-    std::snprintf(line, sizeof line, "%u %.1f %.1f %d", pose, x, seen, move != 0.f);
+    std::snprintf(line, sizeof line, "%u %.1f %.1f %d %s", pose, x, seen, move != 0.f, part);
     char* slot = last[pose % 64];
     if (std::strcmp(slot, line) == 0) return;
     std::memcpy(slot, line, sizeof line);
     char place[48] = {};
     SpmMapSweep::CurrentPlace(place, sizeof place);
-    std::fprintf(stderr, "[actor] %s pose %u at %.2f (%.2f if the matrix is in camera space) control %d moved %.2f\n", place,
-                 pose, x, seen, g_control, move);
+    std::fprintf(stderr, "[actor] %s pose %u at %.2f (%.2f if the matrix is in camera space) control %d moved %.2f, %s, camera %s, frame %u\n",
+                 place, pose, x, seen, g_control, move, part, kCameras[static_cast<int>(camera)], g_frame);
 }
 
 } // namespace
@@ -71,10 +117,16 @@ void Log(uint32_t pose, float x, float seen, float move) {
 void SpmStageWingsFrame(CpuContext* cpu) {
     if (!g_wings.load(std::memory_order_relaxed) && !aurora_spm_widen_log_on()) return;
     const bool inMap = cpu && SpmMapSweep::Seq() == 2;
-    if (inMap && !g_inMap) g_stage.Map();
+    if (inMap && !g_inMap) {
+        g_stage.Map();
+        for (Watched& w : g_watched) w = {};
+    }
     g_inMap = inMap;
+    ++g_frame;
     g_control = !inMap || SpmMapSweep::MarioHasControl(cpu);
-    g_stage.Frame(g_control);
+    char place[48] = {};
+    if (inMap && !g_control) SpmMapSweep::CurrentPlace(place, sizeof place);
+    g_stage.Frame(g_control, StageWings::StagedFromTheStart(place));
 }
 
 extern "C" void spm_stage_wings_set(bool on) { g_wings.store(on, std::memory_order_relaxed); }
@@ -95,10 +147,11 @@ SpmStageActor::SpmStageActor(CpuContext* ctx) {
     float eye[3], x = 0.f, w = 1.f, seen = 0.f, unused = 1.f;
     for (int i = 0; i < 3; ++i) eye[i] = view[i * 4] * m[3] + view[i * 4 + 1] * m[7] + view[i * 4 + 2] * m[11] + view[i * 4 + 3];
     if (!Across(proj, flat, eye, x, w)) return;
-    const float own[3] = {m[3], m[7], m[11]};
-    if (!Across(proj, flat, own, seen, unused)) seen = 0.f;
-    const float move = std::fabs(x) < 3.f ? g_stage.Offset(pose, x, aurora_spm_picture_edge()) : 0.f;
-    if (aurora_spm_widen_log_on() && std::fabs(x) > 0.7f && std::fabs(x) < 1.6f) Log(pose, x, seen, on ? move : 0.f);
+    const float middle[3] = {m[3], m[7], m[11]};
+    if (!Across(proj, flat, middle, seen, unused)) seen = 0.f;
+    const StageWings::Camera state = Judge(camera, view, proj, flat, middle, x);
+    const float move = std::fabs(x) < 3.f ? g_stage.Offset(pose, x, aurora_spm_picture_edge(), state) : 0.f;
+    if (aurora_spm_widen_log_on() && std::fabs(x) > 0.7f && std::fabs(x) < 1.6f) Log(pose, x, seen, on ? move : 0.f, state);
     if (!on || move == 0.f) return;
     matrix = at;
     const float step = move * w / proj[0];  // along the camera's own right, in the world

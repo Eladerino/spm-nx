@@ -14,11 +14,14 @@ static void expect(bool ok, const char* what, float edge) {
     std::printf("FAILED %s, picture edge %.3f\n", what, edge);
 }
 
-static void check(float edge) {
+constexpr bool kPlay = true, kScene = false;
+constexpr float kParked = kStageEdge + kActorHalf;
+
+static void draw(float edge) {
     expect(Draw(0.f, edge) == 0.f && Draw(0.7f, edge) == 0.7f && Draw(-0.75f, edge) == -0.75f, "on stage: left alone", edge);
-    const float parked = kStageEdge + kActorHalf;
-    expect(Draw(parked, edge) - kActorHalf >= edge - 1e-4f, "waiting on the right: out of the picture", edge);
-    expect(Draw(-parked, edge) + kActorHalf <= -edge + 1e-4f, "waiting on the left: out of the picture", edge);
+    expect(Draw(kParked, edge) - kActorHalf >= edge - 1e-4f, "waiting on the right: out of the picture", edge);
+    expect(Draw(-kParked, edge) + kActorHalf <= -edge + 1e-4f, "waiting on the left: out of the picture", edge);
+    expect(Draw(1.03f, edge) - kActorHalf > edge && Draw(-1.03f, edge) + kActorHalf < -edge, "Mario's house, 1.03: out of the picture", edge);
     bool grows = true, smooth = true;
     for (float x = 0.f; x < 2.f; x += 0.001f) {
         const float step = Draw(x + 0.001f, edge) - Draw(x, edge);
@@ -27,29 +30,113 @@ static void check(float edge) {
     }
     expect(grows, "never passes another actor", edge);
     expect(smooth, "walks in without a jump", edge);
+}
 
-    Stage stage;
-    stage.Map();
-    for (int i = 0; i < 30; ++i) stage.Frame(true);
-    expect(stage.Offset(1, 0.9f, edge) == 0.f, "a villager at the side, in play", edge);
-    stage.Frame(false);
-    expect(stage.Offset(1, 0.9f, edge) == 0.f, "the same villager, in a talk", edge);
-    expect(stage.Offset(2, 0.9f, edge) > 0.f, "someone new past the edge, in a scene", edge);
-    expect(stage.Offset(2, 0.5f, edge) == 0.f, "once on stage", edge);
-    float last = stage.Offset(2, 0.9f, edge);
-    bool eases = true;
-    for (uint32_t i = 0; i < Stage::kEaseFrames; ++i) {
-        stage.Frame(true);
-        const float now = stage.Offset(2, 0.9f, edge);
-        eases &= now < last;
-        last = now;
+// A stage that has run `frames` frames since the map loaded, with actor 1 drawn at x all along.
+static void run(Stage& stage, int frames, bool control, float x, float edge, Camera camera = Camera::Still, bool staged = false) {
+    for (int i = 0; i < frames; ++i) {
+        stage.Frame(control, staged);
+        stage.Offset(1, x, edge, camera);
     }
-    expect(eases && last == 0.f, "eases back when the scene ends", edge);
-    expect(stage.Offset(Stage::kActors, 0.9f, edge) == 0.f, "an unknown actor", edge);
+}
+
+static void who(float edge) {
+    {
+        Stage s; s.Map();
+        run(s, 60, kPlay, 0.9f, edge);
+        run(s, 60, kScene, 0.9f, edge);
+        expect(s.Offset(1, 0.9f, edge, Camera::Still) == 0.f, "a villager seen in play, then in a talk", edge);
+        expect(s.Offset(2, kParked, edge, Camera::Still) + kParked - kActorHalf >= edge - 1e-4f, "someone who turns up mid-scene waits outside", edge);
+        s.Frame(kScene, false);
+        expect(s.Offset(2, 0.5f, edge, Camera::Still) == 0.f, "once on stage", edge);
+        s.Frame(kScene, false);
+        expect(s.Offset(2, 0.8f, edge, Camera::Still) > 0.f, "and off again", edge);
+    }
+    {
+        Stage s; s.Map();
+        run(s, 600, kScene, 0.9f, edge);
+        expect(s.Offset(1, 0.9f, edge, Camera::Still) == 0.f, "a villager there on arrival by a door", edge);
+        s.Frame(kScene, false);
+        expect(s.Offset(1, -0.9f, edge, Camera::Still) < 0.f, "put on the other side by the scene: waits", edge);
+    }
+    {
+        Stage s; s.Map();
+        run(s, 1, kScene, 1.03f, edge, Camera::Still, true);
+        expect(1.03f + s.Offset(1, 1.03f, edge, Camera::Still) - kActorHalf > edge, "Mario's house, from the first frame", edge);
+    }
+    {
+        Stage s; s.Map();
+        run(s, 60, kScene, 0.f, edge);
+        s.Frame(kScene, false);
+        expect(s.Offset(3, 0.9f, edge, Camera::Moving) == 0.f, "someone a pan comes to stays put", edge);
+        for (int i = 0; i < 90; ++i) { s.Frame(kScene, false); s.Offset(3, 0.9f, edge, Camera::Still); }
+        expect(s.Offset(3, 0.9f, edge, Camera::Still) == 0.f, "also once the camera has stopped", edge);
+    }
+    for (const bool pan : {true, false}) {  // the camera sets off, or the scene ends
+        Stage s; s.Map();
+        run(s, 60, kScene, 0.f, edge);
+        s.Frame(kScene, false);
+        float last = s.Offset(2, 0.9f, edge, Camera::Still), biggest = 0.f;
+        const float whole = last;
+        expect(whole > 0.f, "waits", edge);
+        for (uint32_t i = 0; i < Stage::kEaseFrames + 1; ++i) {
+            s.Frame(pan ? kScene : kPlay, false);
+            const float now = s.Offset(2, 0.9f, edge, pan ? Camera::Moving : Camera::Still);
+            biggest = std::fmax(biggest, std::fabs(now - last));
+            last = now;
+        }
+        expect(last == 0.f && biggest < whole * 0.08f, "goes back to its own place without a jump", edge);
+        s.Frame(kScene, false);
+        expect(s.Offset(2, 0.9f, edge, Camera::Still) == 0.f, "and stays there", edge);
+    }
+    {
+        Stage s; s.Map();
+        run(s, 60, kScene, 0.f, edge);
+        s.Frame(kScene, false);
+        s.Offset(2, edge + 0.3f, edge, Camera::Still);
+        s.Frame(kPlay, false);
+        expect(s.Offset(2, edge + 0.3f, edge, Camera::Still) == 0.f, "far outside: goes back at once, unseen", edge);
+        s.Cut();
+        s.Frame(kScene, false);
+        expect(s.Offset(1, 0.9f, edge, Camera::Cut) == 0.f, "after a cut, whoever is in the shot stays", edge);
+        s.Frame(kScene, false);
+        expect(s.Offset(Stage::kActors, 0.9f, edge, Camera::Still) == 0.f, "an unknown actor", edge);
+        const float once = s.Offset(4, 0.8f, edge, Camera::Still);
+        expect(once == s.Offset(4, 0.8f, edge, Camera::Still), "the same however often it is drawn in a frame", edge);
+    }
+}
+
+static void camera() {
+    bool take = false;
+    CameraWatch c;
+    expect(c.Frame(0.3f, 0.3f, take) == Camera::Still && !take, "a map starts with the camera standing", 1.f);
+    float at = 0.f, reference = 0.f;
+    int moving = 0;
+    for (int i = 0; i < 120; ++i) {  // a slow pan: 0.002 of the view a frame
+        at += 0.002f;
+        moving += c.Frame(at, reference, take) == Camera::Moving;
+        if (take) reference = at;
+    }
+    expect(moving > 100, "a slow pan is a move", 1.f);
+    int still = 0;
+    for (int i = 0; i < 60; ++i) still += c.Frame(at, reference, take) == Camera::Still;
+    expect(still >= 29 && still <= 42, "standing again after half a second", 1.f);
+    bool shaken = false;
+    reference = at;
+    for (int i = 0; i < 60; ++i) shaken |= c.Frame(at + (i % 2 ? 0.015f : -0.004f), reference, take) != Camera::Still;
+    expect(!shaken, "a small shake is not a move", 1.f);
+    expect(c.Frame(at + 2.f, reference, take) == Camera::Cut && take, "a cut", 1.f);
+    expect(c.Frame(at + 2.f, at + 2.f, take) == Camera::Still, "which stands at once", 1.f);
+    expect(StagedFromTheStart("aa1_01 2D") && StagedFromTheStart("aa1_02") && !StagedFromTheStart("aa4_01") && !StagedFromTheStart("he1_01")
+               && !StagedFromTheStart("") && !StagedFromTheStart(nullptr), "which maps start staged", 1.f);
 }
 
 int main() {
-    for (const float edge : {1.f, 1.125f, 1.219f, 1.344f}) check(edge);
+    camera();
+    for (const float edge : {1.f, 1.125f, 1.219f, 1.344f}) {
+        draw(edge);
+        who(edge);
+    }
     std::printf("stage_wings: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;
 }

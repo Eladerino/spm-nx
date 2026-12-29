@@ -82,7 +82,7 @@ constexpr Switch kSwitches[] = {
     {"poselog", false, spm_pose_log_set},
     {"rttlog", false, spm_rtt_log_set},
     {"widelog", false, aurora_spm_widen_log},  // from spm_diag.txt only
-    {"wings", false, spm_stage_wings_set},     // actors waiting past the 4:3 edge (stage_wings.h); from spm_diag.txt only
+    {"wings", true, spm_stage_wings_set},      // actors waiting past the 4:3 edge (stage_wings.h)
     {"perftimer", false, [](bool on) { aurora::gfx::stage_timers_set_enabled(on); }},
     {"dlprobe", false, spm_dlprobe_set},
     {"reverboff", false, spm_reverboff_set},

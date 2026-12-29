@@ -176,7 +176,7 @@ def write_report(out, maps, results, original_unchanged, reason=''):
     (out / 'REPORT.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
-def prepare(root, out, exe, disc):
+def prepare(root, out, exe, disc, saves=True):  # saves=False: as on a first start, for a new game
     play = out / 'Play'
     play.mkdir(parents=True, exist_ok=False)
     original = root / 'Play'
@@ -193,7 +193,7 @@ def prepare(root, out, exe, disc):
         shutil.copytree(original / 'game_files', play / 'game_files')
     data = play / 'UserData'
     data.mkdir()
-    for name in ('Saves', 'NAND', 'mods', 'cheats', 'button_icons') + (('texture_replacements',) if os.environ.get('SPM_SWEEP_HDPACK') else ()):
+    for name in (('Saves', 'NAND') if saves else ()) + ('mods', 'cheats', 'button_icons') + (('texture_replacements',) if os.environ.get('SPM_SWEEP_HDPACK') else ()):
         if (original / 'UserData' / name).exists():
             shutil.copytree(original / 'UserData' / name, data / name)
     config = (original / 'UserData/Config.toml').read_text(encoding='utf-8')

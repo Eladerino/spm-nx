@@ -4642,6 +4642,8 @@ constexpr DiagRow kDiagRows[] = {
      "Re-uploads every draw's vertex arrays instead of using Aurora's cached copies. Slower; tests for stale vertex data."},
     {"wiisuppress", "Hide the tutorial's Wii Remote (wiisuppress)", nullptr,
      "On by default. Skips the Wii Remote model the tutorials wave about, so only the prompt is left."},
+    {"wings", "Actors wait off screen (wings)", nullptr,
+     "On by default. In story scenes, whoever waits just past the edge of the game's own picture waits past the edge of yours. Turn it off if someone goes missing at the side."},
     {"uvlog", "UV trace (uvlog)", "Logs",
      "Logs staged textures whose coordinate scale and size disagree. For textures that sample the wrong place."},
     {"mtxlog", "Matrix trace (mtxlog)", nullptr,
