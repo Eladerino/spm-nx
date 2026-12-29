@@ -12,7 +12,8 @@ sweep = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sweep)  # the sweep's guarded main does not run on import
 
 ap = argparse.ArgumentParser()
-ap.add_argument('--map', required=True)
+ap.add_argument('--map', help='warp there (or --new-game)')
+ap.add_argument('--new-game', action='store_true', help='no save and no warp: the story from its first scene')
 ap.add_argument('--gsw0', type=int, default=-1)
 ap.add_argument('--door', default='', help='the door to arrive by (wiicompiled/runtime/src/spm_warp_rooms.inc names them); needs --gsw0')
 ap.add_argument('--input', default='')
@@ -21,12 +22,15 @@ ap.add_argument('--seconds', type=float, default=40)
 ap.add_argument('--out', type=Path, required=True)
 ap.add_argument('--disc', type=Path)
 args = ap.parse_args()
+if bool(args.map) == args.new_game:
+    ap.error('give --map or --new-game')
 
 out = args.out.resolve()
 out.mkdir(parents=True, exist_ok=False)
 disc = (args.disc or root / 'Disc/DATA').resolve()
-play = sweep.prepare(root, out, root / 'Play/SuperPaperMario.exe', disc)
-(play / 'start_map.txt').write_text(f'{args.map} {args.gsw0} {args.door}\n' if args.gsw0 >= 0 else f'{args.map}\n')
+play = sweep.prepare(root, out, root / 'Play/SuperPaperMario.exe', disc, saves=not args.new_game)
+if args.map:
+    (play / 'start_map.txt').write_text(f'{args.map} {args.gsw0} {args.door}\n' if args.gsw0 >= 0 else f'{args.map}\n')
 if os.environ.get('SPM_PLAY_DRAWDUMP'):  # draw list of that presented frame (vi.cpp reads drawdump.txt)
     (play / 'drawdump.txt').write_text(os.environ['SPM_PLAY_DRAWDUMP'] + '\n')
 env = os.environ.copy()

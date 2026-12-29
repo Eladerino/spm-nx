@@ -12,9 +12,9 @@ into this tree; it changes nothing in the other one and downloads nothing. The a
 autotest/wide-survey-<time>/send-back-*.txt: log lines and numbers, no pictures and no game data. The pictures stay
 in the same folder's shots.
 
-Scenes: Mario's house (outside and in) and the start of chapter 1-1 from the beginning of the story, which are staged
-for the game's own picture, and an ordinary door and pipe to compare them with. Each runs at 16:9 and at a 19.5:9
-phone's shape; the story ones again with SPM_WINGS=1, which moves waiting actors past the edge.
+Scenes: a new game from its first scene (Mario's house), the start of chapter 1-1, both staged for the game's own
+picture, and an ordinary door and pipe to compare them with. Each runs at 16:9 and at a 19.5:9 phone's shape; the
+story ones again with SPM_WINGS=1, which keeps waiting actors past the edge. --scenes new-game runs only that one.
 """
 import argparse
 import collections
@@ -30,10 +30,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FREE_GB = 30
 WINDOWS = {'16x9': '1280x720', 'phone': '1560x720'}
-# name, map, story value, door, seconds, a story scene
+# name, map, story value (None: a new game, no warp), door, seconds, a story scene
 SCENES = [
-    ('house-outside', 'aa1_01', 0, '', 200, True),
-    ('house-inside', 'aa1_02', 0, '', 200, True),
+    ('new-game', 'aa1_01', None, '', 300, True),
     ('chapter-start', 'he1_01', 11, 'doa1_l', 200, True),
     ('door', 'he1_02', 20, 'doa1_l', 100, False),
     ('pipe', 'he1_03', 20, 'dokan_1', 100, False),
@@ -154,6 +153,8 @@ def scene_report(folder, map_name):
         out.append(f'[actor] {place} pose {pose}: {len(seen)} spots, at {xs[0]:.2f} first, {min(xs):.2f} to {max(xs):.2f} '
                    f'(camera space {eyes[0]:.2f} first, {min(eyes):.2f} to {max(eyes):.2f}), control {"/".join(sorted({s[2] for s in seen}))}, '
                    f'moved {min(moves):.2f} to {max(moves):.2f}')
+    raw = [l for l in lines if l.startswith('[actor]')]  # who does what in which order
+    out += ['in order:'] + raw[:60] + ([f'... {len(raw) - 60} more [actor] lines'] if len(raw) > 60 else []) if raw else []
     if len(actors) > 60:
         out.append(f'... {len(actors) - 60} more actors')
     wide = list(collections.OrderedDict.fromkeys(l for l in lines if l.startswith('[wide]')))
@@ -172,17 +173,19 @@ def survey_env(window, wings=False):
     return env
 
 
-def scenes(out, windows):
+def scenes(out, windows, only=None):
     runs = [(f'{name}-{shape}{"-wings" if wings else ""}', map_name, gsw0, door, seconds, size, wings)
             for shape, size in WINDOWS.items() for name, map_name, gsw0, door, seconds, story in SCENES
+            if not only or name in only.split(',')
             for wings in ([False, True] if story else [False])]
-    presses = ','.join(f'{ms}:TWO:100' for ms in range(1000, 260000, 2000)) + ',5000:PLUS:100'
+    presses = ','.join(f'{ms}:TWO:100' for ms in range(1000, 320000, 2000)) + ',5000:PLUS:100'
     waiting, running, parts = list(runs), [], {}
     while waiting or running:
         while waiting and len(running) < windows:
             run = waiting.pop(0)
             name, map_name, gsw0, door, seconds, size, wings = run
-            cmd = [sys.executable, str(ROOT / 'tools/play-script.py'), '--map', map_name, '--gsw0', str(gsw0), '--input', presses,
+            start = ['--new-game'] if gsw0 is None else ['--map', map_name, '--gsw0', str(gsw0)]
+            cmd = [sys.executable, str(ROOT / 'tools/play-script.py'), *start, '--input', presses,
                    '--seconds', str(seconds), '--shots', ','.join(map(str, range(30, seconds, 3))), '--out', str(out / 'scenes' / name)]
             if door:
                 cmd += ['--door', door]
@@ -196,7 +199,7 @@ def scenes(out, windows):
         text = scene_report(out / 'scenes' / name, map_name)
         if code:
             text += '\nFAILED: ' + (out / 'scenes' / f'{name}.txt').read_text(errors='replace').strip()[-600:]
-        parts[name] = f'## {name}: {map_name}, story {gsw0}, door {door or "none"}, {size}\n{text}'
+        parts[name] = f'## {name}: {map_name}, {"new game" if gsw0 is None else f"story {gsw0}"}, door {door or "none"}, {size}\n{text}'
         print(f'done    {name}: {text.splitlines()[0]}', flush=True)
     return [parts[run[0]] for run in runs]
 
@@ -247,6 +250,7 @@ def main():
     ap.add_argument('step', choices=['setup', 'check', 'run'])
     ap.add_argument('--from', dest='source', type=Path, help='setup: a tree that already builds the PC or Switch version')
     ap.add_argument('--only', choices=['scenes', 'maps'])
+    ap.add_argument('--scenes', help='run: these scenes only, comma-separated; maps are left out')
     ap.add_argument('--maps', help='run: these maps only, comma-separated (a quick try)')
     ap.add_argument('--windows', type=int, default=3, help='run: how many copies of the game at once')
     args = ap.parse_args()
@@ -266,8 +270,8 @@ def main():
     parts = []
     try:
         if args.only != 'maps':
-            parts += scenes(out, max(1, args.windows))
-        if args.only != 'scenes':
+            parts += scenes(out, max(1, args.windows), args.scenes)
+        if args.only != 'scenes' and not args.scenes:
             parts += maps(out, max(1, args.windows), args.maps)
     finally:  # whatever finished is worth sending
         send_back(out, parts)

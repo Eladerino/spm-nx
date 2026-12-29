@@ -32,7 +32,9 @@ if 'SPM_MAP_SWEEP_FILE' in os.environ:
         say(f'[runtime] [spmsweep] sampled {{name}} frames=180')
     time.sleep(30)
 else:
-    name, gsw0, *door = Path('start_map.txt').read_text().split()
+    new = not Path('start_map.txt').exists()
+    assert new != Path('UserData/Saves/save').exists(), 'a new game has no save, a warp has one'
+    name, gsw0, *door = ['aa1_01', '0'] if new else Path('start_map.txt').read_text().split()
     say('[scene] frame 5 seq 1 map - ctrl -1 keyoff -1 message 0 flags 00000000 cameras ................')
     say(f'[scene] frame 90 seq 2 map {{name}} ctrl 0 keyoff 1 message 0 flags 00000000 cameras 3...............')
     say(f'[actor] {{name}} 2D pose 7 at 0.81 (3.20 if the matrix is in camera space) control 0 moved '
@@ -95,11 +97,11 @@ def main():
         assert run('run', '--windows', 8) == 0
         out = next((new / 'autotest').iterdir())
         text = ''.join(p.read_text() for p in sorted(out.glob('send-back-*.txt')))
-        for wanted in ('stage wings hooked: yes', '## house-inside-16x9: aa1_02', '## chapter-start-phone-wings: he1_01, story 11, door doa1_l',
+        for wanted in ('stage wings hooked: yes', '## new-game-16x9: aa1_01, new game', '## chapter-start-phone-wings: he1_01, story 11, door doa1_l',
                        'reached he1_03: yes', 'moved 0.40 to 0.40', 'x0.821', '[wide] door doa1_l', '2/2 maps',
                        'he1_01: -0.75 to 0.75 across, -1.00 to 1.00 up', '4:3 3D camera over the whole screen, 2 maps: he1_01 mac_01'):
             assert wanted in text, f'{wanted!r} not in:\n{text}'
-        assert text.count('reached') == 16 and 'reached aa1_01: no' not in text and 'FAILED' not in text, text
+        assert text.count('reached') == 12 and 'reached aa1_01: no' not in text and 'FAILED' not in text, text
         assert temp not in text, 'no folder of this PC in what is sent back'
         assert (old / 'Disc/DATA/sys/boot.bin').is_file()
     print('wide_survey: setup, check and a whole run from a clean checkout, 0 failed')
