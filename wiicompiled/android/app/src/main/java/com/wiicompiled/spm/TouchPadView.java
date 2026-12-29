@@ -49,6 +49,18 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
     private static final int INK = Color.rgb(70, 70, 74), WHITE = Color.WHITE, PICKED = Color.rgb(255, 224, 92);
     /* The Paper look: discs cut out of cream paper, one colour for each control, brown ink. */
     private static final int PAPER = Color.rgb(255, 248, 224), BROWN = Color.rgb(58, 40, 34), KNOB = Color.rgb(240, 132, 52);
+    /* The Paper D-pad's recessed inner well: warm cream base, lighter top band, tan edge, soft shadow. */
+    private static final int DPAD_FACE = Color.rgb(247, 236, 203), DPAD_TOP = Color.rgb(255, 251, 236),
+            DPAD_EDGE = Color.rgb(204, 182, 148);
+    private static final float[] DPAD_SH_OFF = {0.020f, 0.013f, 0.007f},
+            DPAD_SH_WIDTH = {0.072f, 0.044f, 0.024f};
+    private static final int[] DPAD_SH_ALPHA = {12, 18, 26};
+    /* Subtle hand-cut corner offsets and edge bows for the twelve-corner cross, in shares of r. */
+    private static final float[][] DPAD_BOW = {
+        {0f, -0.018f}, {0.010f, 0f}, {0f, -0.008f}, {0.022f, 0f}, {0f, 0.008f}, {0.008f, 0f},
+        {0f, 0.016f}, {-0.010f, 0f}, {0f, 0.008f}, {-0.022f, 0f}, {0f, -0.008f}, {-0.008f, 0f}
+    };
+    private static final int[] DPAD_BITS = {PadModel.RIGHT, PadModel.DOWN, PadModel.LEFT, PadModel.UP};
     private static final int[] COLOUR = {0, Color.rgb(226, 72, 56), Color.rgb(56, 128, 214), Color.rgb(64, 164, 84),
             Color.rgb(246, 184, 38), SwapArt.HERO, SwapArt.PIXL, 0, 0, 0};
 
@@ -61,7 +73,8 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
     private final DashPathEffect dashes;
     private final SwapArt art;
     private final RectF box = new RectF();
-    private final Path arrow = new Path(), cut = new Path();
+    private final Path arrow = new Path(), cut = new Path(), inset = new Path();
+    private final float[][] dpadPts = new float[12][2];
     private TouchSettings set = new TouchSettings();
     private boolean menu;
     private float insetL, insetR;
@@ -492,16 +505,7 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         line.setColor(BROWN);
         line.setStrokeWidth(1.6f * dp);
         if (pad.dpad()) {
-            cross(x + 3 * dp, y + 4 * dp, r);
-            fill.setColor(Color.argb(72, 0, 0, 0));
-            c.drawPath(arrow, fill);
-            cross(x, y, r);
-            fill.setColor(PAPER);
-            c.drawPath(arrow, fill);
-            line.setPathEffect(dashed ? dashes : null);
-            c.drawPath(arrow, line);
-            line.setPathEffect(null);
-            drawWays(c, x, y, r, 0.86f, 0.56f, 0.2f, BROWN, KNOB);
+            drawPaperDpad(c, x, y, r, dashed);
             return;
         }
         // The base is thin paper: the game shows through it, more than through the knob.
@@ -517,6 +521,125 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         line.setPathEffect(null);
         drawWays(c, x, y, r, 0.74f, 0.58f, 0.1f, fade(BROWN, 0.6f), 0);
         piece(c, x + pad.stickX() * r * 0.75f, y + pad.stickY() * r * 0.75f, r * 0.44f, r * 0.44f, KNOB, 5, false, false);
+    }
+
+    /** A hand-cut cross with softly rounded corners and slightly bowed arm edges. */
+    private Path handCutCross(Path out, float x, float y, float r, float rim) {
+        final float arm = r * 0.365f - rim, tip = r - rim;
+        final float cr = Math.max(1f, r * 0.036f - rim * 0.10f), er = Math.max(1f, r * 0.048f);
+        final float[][] p = dpadPts;
+        p[0][0] = -arm;                 p[0][1] = -tip + r * 0.008f;
+        p[1][0] = arm;                  p[1][1] = -tip - r * 0.010f;
+        p[2][0] = arm;                  p[2][1] = -arm;
+        p[3][0] = tip + r * 0.008f;     p[3][1] = -arm;
+        p[4][0] = tip - r * 0.006f;     p[4][1] = arm;
+        p[5][0] = arm;                  p[5][1] = arm;
+        p[6][0] = arm - r * 0.006f;     p[6][1] = tip;
+        p[7][0] = -arm - r * 0.004f;    p[7][1] = tip - r * 0.008f;
+        p[8][0] = -arm;                 p[8][1] = arm;
+        p[9][0] = -tip - r * 0.010f;    p[9][1] = arm + r * 0.008f;
+        p[10][0] = -tip + r * 0.006f;   p[10][1] = -arm - r * 0.006f;
+        p[11][0] = -arm;                p[11][1] = -arm;
+
+        out.rewind();
+        final int n = p.length;
+        float lastX = 0f, lastY = 0f;
+        for (int i = 0; i < n; ++i) {
+            final float[] prev = p[(i + n - 1) % n], curr = p[i], next = p[(i + 1) % n];
+            final float rad = (i % 3) == 2 ? er : cr;
+            final float v1x = curr[0] - prev[0], v1y = curr[1] - prev[1];
+            final float l1 = (float) Math.hypot(v1x, v1y);
+            final float v2x = next[0] - curr[0], v2y = next[1] - curr[1];
+            final float l2 = (float) Math.hypot(v2x, v2y);
+            final float a1x = curr[0] - v1x / l1 * rad, a1y = curr[1] - v1y / l1 * rad;
+            final float a2x = curr[0] + v2x / l2 * rad, a2y = curr[1] + v2y / l2 * rad;
+            if (i == 0) {
+                out.moveTo(x + a1x, y + a1y);
+            } else {
+                final float[] b = DPAD_BOW[i - 1];
+                out.quadTo(x + (lastX + a1x) * 0.5f + b[0] * r, y + (lastY + a1y) * 0.5f + b[1] * r,
+                        x + a1x, y + a1y);
+            }
+            out.quadTo(x + curr[0], y + curr[1], x + a2x, y + a2y);
+            lastX = a2x;
+            lastY = a2y;
+        }
+        final float[] prev0 = p[n - 1], curr0 = p[0], b0 = DPAD_BOW[n - 1];
+        final float v1x = curr0[0] - prev0[0], v1y = curr0[1] - prev0[1];
+        final float l1 = (float) Math.hypot(v1x, v1y);
+        final float endX = curr0[0] - v1x / l1 * cr, endY = curr0[1] - v1y / l1 * cr;
+        out.quadTo(x + (lastX + endX) * 0.5f + b0[0] * r, y + (lastY + endY) * 0.5f + b0[1] * r,
+                x + endX, y + endY);
+        out.close();
+        return out;
+    }
+
+    /** The Paper D-pad: wobbly cut-paper cross, recessed well with top-left shade, outlined knob-orange held arrows. */
+    private void drawPaperDpad(Canvas c, float x, float y, float r, boolean dashed) {
+        final int heldBits = editing() ? 0 : pad.dpadHeld();
+        final boolean held = heldBits != 0;
+        if (!held) {
+            fill.setColor(Color.argb(72, 0, 0, 0));
+            c.drawPath(handCutCross(cut, x + 3 * dp, y + 4 * dp, r, 0f), fill);
+        } else {
+            // Sinks onto its shadow while any direction is held, matching piece().
+            x += 2 * dp;
+            y += 2.5f * dp;
+        }
+        final float rim = r * 0.074f;
+        handCutCross(cut, x, y, r, 0f);
+        handCutCross(inset, x, y, r, rim);
+        fill.setColor(PAPER);
+        c.drawPath(cut, fill);
+        c.save();
+        c.clipPath(inset);
+        fill.setColor(DPAD_FACE);
+        c.drawPath(inset, fill);
+        fill.setColor(DPAD_TOP);
+        c.drawRect(x - r, y - r, x + r, y - r * 0.12f, fill);
+        line.setPathEffect(null);
+        line.setStrokeJoin(Paint.Join.ROUND);
+        for (int s = 0; s < DPAD_SH_OFF.length; ++s) {
+            final float off = r * DPAD_SH_OFF[s];
+            c.save();
+            c.translate(off, off * 1.15f);
+            line.setColor(Color.argb(DPAD_SH_ALPHA[s], 105, 76, 48));
+            line.setStrokeWidth(r * DPAD_SH_WIDTH[s]);
+            c.drawPath(inset, line);
+            c.restore();
+        }
+        c.restore();
+        line.setColor(DPAD_EDGE);
+        line.setStrokeWidth(Math.max(1f * dp, r * 0.022f));
+        c.drawPath(inset, line);
+        line.setColor(BROWN);
+        line.setStrokeWidth(Math.max(1.6f * dp, r * 0.026f));
+        line.setPathEffect(dashed ? dashes : null);
+        c.drawPath(cut, line);
+        line.setPathEffect(null);
+        drawPaperWays(c, x, y, r, heldBits);
+        line.setStrokeJoin(Paint.Join.MITER);
+    }
+
+    private void drawPaperWays(Canvas c, float x, float y, float r, int held) {
+        final float tip = r * 0.835f, foot = r * 0.510f, half = r * 0.210f;
+        line.setColor(BROWN);
+        line.setStrokeWidth(Math.max(1.2f * dp, r * 0.022f));
+        line.setPathEffect(null);
+        line.setStrokeJoin(Paint.Join.ROUND);
+        for (int way = 0; way < 4; ++way) {
+            c.save();
+            c.rotate(way * 90, x, y);
+            arrow.rewind();
+            arrow.moveTo(x + tip, y);
+            arrow.lineTo(x + foot, y - half);
+            arrow.lineTo(x + foot, y + half);
+            arrow.close();
+            fill.setColor((held & DPAD_BITS[way]) != 0 ? KNOB : BROWN);
+            c.drawPath(arrow, fill);
+            c.drawPath(arrow, line);
+            c.restore();
+        }
     }
 
     private void drawArea(Canvas c) {
