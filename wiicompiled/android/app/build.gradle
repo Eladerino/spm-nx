@@ -8,7 +8,7 @@ android {
 
     defaultConfig {
         applicationId 'com.wiicompiled.spm'
-        manifestPlaceholders = [appLabel: '@string/app_name']
+        manifestPlaceholders = [appLabel: '@string/app_name', appIcon: '@mipmap/ic_launcher']
         // -PtestBuild (app-deploy.sh TEST=1): a second app beside the real one, with its own files and saves.
         if (project.hasProperty('testBuild')) {
             applicationIdSuffix '.test'
@@ -18,7 +18,8 @@ android {
         // the real one, so a profile can be captured without replacing the app it will tune.
         if (project.hasProperty('trainerBuild')) {
             applicationIdSuffix '.trainer'
-            manifestPlaceholders = [appLabel: 'Super Paper Mario (Trainer)']
+            // The trainer wears the same icon art with a T badge drawn in (ic_launcher_trainer).
+            manifestPlaceholders = [appLabel: 'Super Paper Mario (Trainer)', appIcon: '@mipmap/ic_launcher_trainer']
             versionNameSuffix '-trainer'
         }
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
