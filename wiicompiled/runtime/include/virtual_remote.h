@@ -40,6 +40,9 @@ enum TouchButton : uint32_t {
 };
 // `stickX` is how far the on-screen stick is pushed across (-1..1), for the games that steer by tilting.
 void SetTouchState(uint32_t touchButtons, bool shake, float tilt, float stickX = 0.0f);
+// The on-screen stick's whole vector for the omni prototype, in the game's screen frame
+// (x right, y down, -1..1); the app sends (0, 0) while its pad is in D-pad mode.
+void SetTouchMove(float x, float y);
 // A touchscreen finger steering the pointer, fed by the Android on-screen
 // controls (whose touches land on the app's control layer, where SDL cannot
 // see them): normalised surface fractions, taken by the TouchTippi path.

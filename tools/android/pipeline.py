@@ -18,7 +18,7 @@ ORIGINAL = '0d7487bc387ee1e905be335acc1e25300eb28bb8949667f753f038dbd9cf53b3'
 PATCHED = 'cd3b5662f61369d5ff946098033be69de8084a20b0dfd3c3d4f4819eed6d21ac'
 # The Switch build's fixes to its copy of the translated code, in its order (switch/scripts/build-switch.sh
 # says what each does). Each one stops the build if the code it expects is not there.
-PATCHES = [ROOT / 'switch/scripts' / f'patch-{name}.py' for name in ('anim-draw', 'npc-guard', 'bboxcache', 'sqrt', 'hitindex', 'stage-wings')]
+PATCHES = [ROOT / 'switch/scripts' / f'patch-{name}.py' for name in ('anim-draw', 'npc-guard', 'bboxcache', 'sqrt', 'hitindex', 'stage-wings', 'omni')]
 DAWN = '0e63e8cbf53551f703f582d1306f4257c0380353f66b53369d96952ce6d9f934'
 
 

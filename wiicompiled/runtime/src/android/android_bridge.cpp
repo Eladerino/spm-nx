@@ -50,6 +50,14 @@ JNIEXPORT void JNICALL Java_com_wiicompiled_spm_GameActivity_nativeSetTouchState
     VirtualRemote::SetTouchState(static_cast<uint32_t>(buttons), shake == JNI_TRUE, tilt, stickX);
 }
 
+// GameActivity.nativeSetTouchMove: the on-screen stick's whole vector for the omni prototype,
+// in the game's screen frame (x right, y down). From the UI thread.
+JNIEXPORT void JNICALL Java_com_wiicompiled_spm_GameActivity_nativeSetTouchMove(
+    JNIEnv*, jclass, jfloat x, jfloat y)
+{
+    VirtualRemote::SetTouchMove(x, y);
+}
+
 // GameActivity.nativeMenuTouch: a finger while a menu is up. phase 0 down, 1 move, 2 up, 3 cancelled.
 JNIEXPORT void JNICALL Java_com_wiicompiled_spm_GameActivity_nativeMenuTouch(
     JNIEnv*, jclass, jint id, jint phase, jfloat x, jfloat y)
