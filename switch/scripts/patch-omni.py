@@ -3,7 +3,7 @@
 
 func_80150128 is the sampler marioMain calls every frame: it invents MarioWork's pseudo-joystick
 pair (+790/+791) from the direction buttons, then applies the game's own locks and axis masks.
-This puts one object at the top of its body: the constructor does nothing, and its destructor,
+This puts one object at the top of its body: the constructor only asks whether Mario is in 3D, and its destructor,
 on whichever return, runs after all of that - with the omni switch on it overwrites the pair
 with the stick vector VirtualRemote published for the frame (runtime/src/spm_omni.cpp), unless
 the sampler left the pair at (0, 0), which is its lock/mask verdict. The rules are in

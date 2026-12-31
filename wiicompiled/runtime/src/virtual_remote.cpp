@@ -40,7 +40,7 @@
 #include <vector>
 
 // Player 1's analog move vector, published per sample to the omni prototype (spm_omni.cpp).
-extern "C" void spm_omni_set_move(float x, float y);
+extern "C" void spm_omni_set_move(float x, float y, bool heldX, bool heldY);
 
 namespace VirtualRemote {
 namespace {
@@ -1049,7 +1049,10 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
     sample = {};
     sample.hold = intent.buttons;
     if (chan == 0) g_lastButtons.store(intent.buttons, std::memory_order_relaxed);
-    if (chan == 0) spm_omni_set_move(intent.moveX, intent.moveY);
+    if (chan == 0) {
+        spm_omni_set_move(intent.moveX, intent.moveY, (intent.buttons & (kScreenLeft | kScreenRight)) != 0,
+                          (intent.buttons & (kScreenUp | kScreenDown)) != 0);
+    }
     ApplyMotion(g_motion[chan], intent, sample);
     if (chan == 0) UpdatePointer(sample);
     return true;

@@ -169,8 +169,8 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
             sentStick = x;
             listener.onPad(buttons, shake, x);
         }
-        final float mx = pad.dpad() ? 0f : pad.stickX();
-        final float my = pad.dpad() ? 0f : pad.stickY();
+        final float mx = pad.moveX();
+        final float my = pad.moveY();
         if (mx != sentMoveX || my != sentMoveY) {
             sentMoveX = mx;
             sentMoveY = my;

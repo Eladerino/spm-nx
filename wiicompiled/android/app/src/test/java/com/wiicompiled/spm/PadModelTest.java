@@ -198,12 +198,32 @@ public final class PadModelTest {
         check(r.pad.shown(PadModel.STICK), "and is always drawn");
         r.up(1);
 
+        // Analog movement steers wherever the stick presses a direction, whatever its dead zone, and nowhere else.
+        for (int dead = 0; dead < PadModel.STICK_DEAD.length; ++dead) {
+            r.set.set(TouchSettings.STICK_DEAD, dead);
+            r.pad.settings(r.set);
+            r.on(1, PadModel.STICK);
+            boolean same = true, whole = true;
+            for (int i = 0; i <= 40; ++i) {
+                r.to(1, r.pad.x(PadModel.STICK) + reach * i * 0.03f, r.pad.y(PadModel.STICK) + reach * i * 0.01f);
+                final boolean moves = r.pad.moveX() != 0 || r.pad.moveY() != 0;
+                same &= moves == (r.pad.buttons() != 0);
+                whole &= !moves || (r.pad.moveX() == r.pad.stickX() && r.pad.moveY() == r.pad.stickY());
+            }
+            check(same && whole, "analog movement and the buttons start together");
+            check(r.pad.moveX() != 0, "and it steers");
+            r.up(1);
+            check(r.pad.moveX() == 0 && r.pad.moveY() == 0, "let go");
+        }
+        r.set.set(TouchSettings.STICK_DEAD, 1);
+
         r.set.set(TouchSettings.MOVE_WITH, TouchSettings.DPAD);
         r.pad.settings(r.set);
         r.on(1, PadModel.STICK);
         check(r.pad.buttons() == 0, "the middle of the D-pad");
         r.to(1, r.pad.x(PadModel.STICK), r.pad.y(PadModel.STICK) - reach * 0.7f);
         check(r.pad.buttons() == PadModel.UP, "D-pad up");
+        check(r.pad.moveX() == 0 && r.pad.moveY() == 0, "a D-pad steers by its buttons");
         r.to(1, r.pad.x(PadModel.STICK) - reach * 0.6f, r.pad.y(PadModel.STICK) - reach * 0.6f);
         check(r.pad.buttons() == (PadModel.UP | PadModel.LEFT), "D-pad up and left");
         r.up(1);

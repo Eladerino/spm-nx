@@ -21,13 +21,13 @@ static void pairIs(float sx, float sy, bool active, int x, int y, const char* wh
 }
 
 int main() {
-    // The dead zone is the quantizers' own radial threshold, 48 of 127 (~0.378): below it the
-    // stick is not steering, on it the pair engages.
+    // The dead zone is the source's business: it hands over (0, 0). Whatever it does hand over steers,
+    // and counts for at least 48 of 127 at its own angle.
     pairIs(0.f, 0.f, false, 0, 0, "centred: inactive");
-    pairIs(0.37f, 0.f, false, 0, 0, "just inside the dead zone: inactive");
-    pairIs(-0.2f, 0.2f, false, 0, 0, "a small diagonal: inactive");
-    pairIs(kDeadZone, 0.f, true, 48, 0, "on the dead zone edge: active at the threshold value");
-    pairIs(0.38f, 0.f, true, 48, 0, "just outside the dead zone: active");
+    pairIs(0.2f, 0.f, true, 48, 0, "the touch stick's small dead zone: 48, not the buttons' 127");
+    pairIs(-0.2f, 0.2f, true, -34, 34, "a small diagonal keeps its angle");
+    pairIs(kLeast, 0.f, true, 48, 0, "at the least");
+    pairIs(0.4f, 0.f, true, 51, 0, "past the least: proportional");
 
     // Cardinals at full tilt are the buttons' own values.
     pairIs(1.f, 0.f, true, 127, 0, "full right");
@@ -66,6 +66,21 @@ int main() {
     expect(flipped.active && flipped.x == -64 && flipped.y == 127, "flipped: both axes invert");
     const Pair plain = ForFrame(PseudoJoystick(0.5f, -1.f), false);
     expect(plain.active && plain.x == 64 && plain.y == -127, "unflipped: the pair passes through");
+
+    // A scripted mask on one axis: its button is held and the sampler still says 0.
+    const Pair both = PseudoJoystick(0.7f, 0.7f);
+    Pair kept = Allowed(both, 127, 0, true, true, true);
+    expect(kept.x == 89 && kept.y == 0, "masked down: stays 0 while right steers");
+    kept = Allowed(both, 0, 127, true, true, true);
+    expect(kept.x == 0 && kept.y == 89, "masked across: stays 0 while down steers");
+    // Right and a little down, only right held: steering in 3D, no ducking in 2D.
+    const Pair low = PseudoJoystick(0.95f, 0.3f);
+    kept = Allowed(low, 127, 0, true, false, true);
+    expect(kept.x == 121 && kept.y == 38, "3D: the small part steers too");
+    kept = Allowed(low, 127, 0, true, false, false);
+    expect(kept.x == 121 && kept.y == 0, "2D: a thumb running right a little low doesn't duck");
+    kept = Allowed(both, 127, 127, true, true, false);
+    expect(kept.x == 89 && kept.y == 89, "2D: a clear push down still counts");
 
     // The lock rule: only a pair the sampler left non-zero may be overwritten.
     const Pair live = PseudoJoystick(1.f, 0.f);

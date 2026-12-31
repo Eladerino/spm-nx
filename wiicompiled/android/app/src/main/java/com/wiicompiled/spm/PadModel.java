@@ -204,6 +204,10 @@ final class PadModel {
     boolean stickHeld() { return stick.held(); }
     float stickX() { return stick.x(); }
     float stickY() { return stick.y(); }
+    /** The stick for analog movement: nothing where it presses nothing either (its own dead zone), or as a D-pad. */
+    float moveX() { return steers() ? stick.x() : 0f; }
+    float moveY() { return steers() ? stick.y() : 0f; }
+    private boolean steers() { return !dpad() && stickBits() != 0; }
     float stickCentreX() { return stick.held() ? stick.centreX() : cx[STICK]; }
     float stickCentreY() { return stick.held() ? stick.centreY() : cy[STICK]; }
     int dpadHeld() { return dpadBits; }

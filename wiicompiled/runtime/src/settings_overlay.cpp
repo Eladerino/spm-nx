@@ -4645,7 +4645,7 @@ constexpr DiagRow kDiagRows[] = {
     {"wings", "Actors wait off screen (wings)", nullptr,
      "On by default. In story scenes, whoever waits just past the edge of the game's own picture waits past the edge of yours. Turn it off if someone goes missing at the side."},
     {"omni", "Analog movement (omni)", nullptr,
-     "Off by default. A stick steers at any angle, not just the eight ways its buttons give, and pushes only as far as you tilt it. Buttons and the D-pad behave exactly as before. Try walking a slow circle in a flipped (3D) area."},
+     "Off by default. A stick steers at any angle, not just the eight ways its buttons give, and pushes only as far as you tilt it. Buttons and the D-pad behave exactly as before. In 2D, up and down still need a clear push. Try walking a slow circle in a flipped (3D) area."},
     {"uvlog", "UV trace (uvlog)", "Logs",
      "Logs staged textures whose coordinate scale and size disagree. For textures that sample the wrong place."},
     {"mtxlog", "Matrix trace (mtxlog)", nullptr,

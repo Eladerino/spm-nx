@@ -12,11 +12,12 @@
 // it with no game: a stick vector in the sampler's own screen frame (x right, y DOWN, -1..1)
 // becomes the pair, under the port's own rules:
 //
-// - The dead zone is the radial threshold every quantizer in virtual_remote.cpp already uses
-//   (48 of +-127, the touch pad's middle STICK_DEAD setting too). Below it the pair is not ours
-//   to write: no direction buttons were synthesized either, so D-pad and keyboard play stays
-//   bit-identical.
-// - Above it the values are proportional (round(127 * axis)), clamped to +-127. Nothing rescales
+// - The dead zone belongs to whatever the stick is on: a source hands over (0, 0) wherever it
+//   presses no direction either, and then the pair is not ours to write, so D-pad and keyboard
+//   play stays bit-identical. Pads use 48 of 127; the touch stick's is a setting, and its small
+//   one is less. A tilt below 48 keeps its angle and counts as 48: before that, the buttons'
+//   full +-127 stood there, so a lighter push ran at full strength in eight ways only.
+// - From there on the values are proportional (round(127 * axis)), clamped to +-127. Nothing rescales
 //   them after the dead zone: the game's getter compares magnitudes against its own constants,
 //   and a diagonal at full tilt comes out (90, 90), magnitude ~127 like a cardinal - where the
 //   buttons' diagonal is (127, 127), magnitude ~180. Which of those the game prefers is its
@@ -31,6 +32,11 @@
 //   pair: resurrecting a zeroed one would undo locks and scripted axis masks, and writing over a
 //   centred stick's (0, 0) would invent input nobody gave.
 //
+// - Allowed keeps two things the buttons had. An axis whose button is held and that the sampler
+//   still left at 0 is masked by a script on that axis alone: it stays 0. And in 2D an axis with
+//   no button held stays 0, because there up and down are doors and ducking, not steering: a
+//   thumb running right a little low must not duck.
+//
 // The one sampler product the hook does not touch: the float at +808 it computes from its own
 // synthesized pair before returning. Predicates that read it (func_801508B0, the walk-to-dash
 // gate among them) keep judging the buttons' version in this prototype; the pair's consumers
@@ -41,9 +47,9 @@
 
 namespace OmniMove {
 
-// The radial dead zone, as a fraction of full tilt: virtual_remote.cpp's kStickThreshold (48)
-// over aurora's +-127 stick range.
-constexpr float kDeadZone = 48.0f / 127.0f;
+// The least a stick counts for, as a fraction of full tilt: virtual_remote.cpp's kStickThreshold
+// (48) over aurora's +-127 stick range.
+constexpr float kLeast = 48.0f / 127.0f;
 
 // A pseudo-joystick pair to write, or nothing to write (active false).
 struct Pair {
@@ -60,11 +66,16 @@ inline int Axis(float v) {
 }
 
 // The pair for a stick at (sx, sy) in the sampler's screen frame, or inactive when the stick is
-// inside the dead zone or not finite.
+// centred (or inside its source's dead zone, which arrives as centred) or not finite.
 inline Pair PseudoJoystick(float sx, float sy) {
     Pair pair;
     if (!std::isfinite(sx) || !std::isfinite(sy)) return pair;
-    if (sx * sx + sy * sy < kDeadZone * kDeadZone) return pair;
+    const float tilt = std::sqrt(sx * sx + sy * sy);
+    if (tilt < 0.01f) return pair;
+    if (tilt < kLeast) {
+        sx *= kLeast / tilt;
+        sy *= kLeast / tilt;
+    }
     pair.active = true;
     pair.x = Axis(sx);
     pair.y = Axis(sy);
@@ -85,6 +96,14 @@ inline Pair ForFrame(Pair pair, bool flipped) {
         pair.x = -pair.x;
         pair.y = -pair.y;
     }
+    return pair;
+}
+
+// The pair with the axes left out that must stay as the sampler has them (see the header comment).
+// `heldX`, `heldY`: a direction button of that axis is held; `currentX`, `currentY`: the sampler's.
+inline Pair Allowed(Pair pair, int currentX, int currentY, bool heldX, bool heldY, bool in3d) {
+    if (currentX == 0 && (heldX || !in3d)) pair.x = 0;
+    if (currentY == 0 && (heldY || !in3d)) pair.y = 0;
     return pair;
 }
 
