@@ -59,4 +59,19 @@ private:
     std::optional<Clock::time_point> m_lastReopen;
 };
 
+// After an open that failed, this long before the next one. The game asks for the output with every 3 ms
+// block, and opening a phone's audio device takes longer than that, so asking each time would hold the game up
+// for as long as no output can be opened.
+inline constexpr std::chrono::milliseconds kOpenRetry{1000};
+
+class OpenRetry {
+public:
+    bool Allowed(Clock::time_point now) const { return !m_failed || now - *m_failed >= kOpenRetry; }
+    void Failed(Clock::time_point now) { m_failed = now; }
+    void Reset() { m_failed.reset(); }
+
+private:
+    std::optional<Clock::time_point> m_failed;
+};
+
 } // namespace audio_stall

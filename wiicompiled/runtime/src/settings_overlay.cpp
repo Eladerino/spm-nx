@@ -4648,6 +4648,8 @@ constexpr DiagRow kDiagRows[] = {
      "Logs staged textures whose coordinate scale and size disagree. For textures that sample the wrong place."},
     {"mtxlog", "Matrix trace (mtxlog)", nullptr,
      "Logs the texture matrices staged for each draw. For textures transformed wrongly; the log can get large."},
+    {"widelog", "Wide picture log (widelog)", nullptr,
+     "Logs how each view and screen copy is fitted to a wide screen, and any copy that stands still. For a frozen strip in the 3D flip: turn it on, flip, then share the logs. Changes nothing on screen."},
     {"poselog", "Anim pose log (poselog)", nullptr,
      "Logs each Wii Remote teaching pose drawn once, with its map and sequence. Changes nothing on screen."},
     {"rttlog", "Return to title log (rttlog)", nullptr,

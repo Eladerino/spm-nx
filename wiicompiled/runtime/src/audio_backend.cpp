@@ -52,7 +52,18 @@ bool AudioBackend::EnsureInitializedLocked(uint32_t sampleRate, uint32_t channel
     if (m_initialized && m_sampleRate == sampleRate && m_channels == channels) {
         return true;
     }
+    if (!m_openRetry.Allowed(audio_stall::Clock::now())) {
+        return false;
+    }
+    if (OpenLocked(sampleRate, channels)) {
+        m_openRetry.Reset();
+        return true;
+    }
+    m_openRetry.Failed(audio_stall::Clock::now());
+    return false;
+}
 
+bool AudioBackend::OpenLocked(uint32_t sampleRate, uint32_t channels) {
     if (m_stream) {
         SDL_DestroyAudioStream(m_stream);
         m_stream = nullptr;
@@ -113,6 +124,7 @@ void AudioBackend::Shutdown() {
     m_channels = 0;
     m_reportedDroppedBlock = false;
     m_stallWatch.Reset();
+    m_openRetry.Reset();
     m_convertBuffer.clear();
 }
 

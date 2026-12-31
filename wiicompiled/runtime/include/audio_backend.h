@@ -33,6 +33,7 @@ private:
     AudioBackend& operator=(const AudioBackend&) = delete;
 
     bool EnsureInitializedLocked(uint32_t sampleRate, uint32_t channels);
+    bool OpenLocked(uint32_t sampleRate, uint32_t channels);
     bool ReopenStreamLocked();
     bool QueueHasCapacityLocked(int incomingBytes);
     uint32_t QueueLimitBytesLocked() const;
@@ -51,5 +52,6 @@ private:
     bool m_muted = false;
     bool m_reportedDroppedBlock = false;
     audio_stall::StallWatch m_stallWatch;
+    audio_stall::OpenRetry m_openRetry;
     std::vector<int16_t> m_convertBuffer;
 };

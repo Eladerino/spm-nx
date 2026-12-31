@@ -70,6 +70,17 @@ int main() {
         Check(watch.Observe(true, start + 4100ms), "after reset there is no cooldown");
     }
 
+    // No output to open: one try a second, not one with every 3 ms block, and at once again after a reset.
+    {
+        audio_stall::OpenRetry retry;
+        int tries = 0;
+        for (auto now = start; now < start + 10s; now += 3ms)
+            if (retry.Allowed(now)) { ++tries; retry.Failed(now); }
+        Check(tries == 10, "ten seconds without an output: ten tries");
+        retry.Reset();
+        Check(retry.Allowed(start + 10s), "after an open that worked the next one doesn't wait");
+    }
+
     std::printf("audio_stall: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;
 }
