@@ -37,6 +37,7 @@ public final class GameActivity extends SDLActivity
 
     /* runtime/src/android/android_bridge.cpp */
     static native void nativeSetTouchState(int buttons, boolean shake, float tilt, float stickX);
+    static native void nativeSetTouchMove(float x, float y);
     static native void nativeSetTouchPointer(float x, float y, boolean down);
     static native void nativeMenuTouch(int id, int phase, float x, float y);
     static native void nativeSetInsets(float left, float right);
@@ -295,6 +296,8 @@ public final class GameActivity extends SDLActivity
         padStickX = stickX;
         push();
     }
+
+    @Override public void onMove(float x, float y) { if (nativeReady) nativeSetTouchMove(x, y); }
 
     @Override
     public void onMotion(float tilt, boolean shake) {

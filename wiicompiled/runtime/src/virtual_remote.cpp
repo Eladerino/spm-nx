@@ -39,6 +39,9 @@
 #include <string>
 #include <vector>
 
+// Player 1's analog move vector, published per sample to the omni prototype (spm_omni.cpp).
+extern "C" void spm_omni_set_move(float x, float y);
+
 namespace VirtualRemote {
 namespace {
 
@@ -77,6 +80,11 @@ struct Intent {
     uint32_t buttons = 0;  // WPAD bits, already in the sideways layout
     bool shake = false;
     float tilt = 0.0f;     // -1 counter-clockwise (left) .. 1 clockwise (right)
+    // The stick's real vector, in the game's own screen frame (x right, y DOWN, -1..1), for
+    // the omni prototype: it rides beside the buttons the same stick was quantized into, and
+    // the buttons are synthesized exactly as before either way.
+    float moveX = 0.0f;
+    float moveY = 0.0f;
     // Player 1's real accelerometer, when the pad has a live one: the gravity
     // direction in the sideways remote's frame, in g (rest 0, -1, 0). Filled by
     // GamepadIntent from the SDL sensor; hasImu false means no live sample.
@@ -100,6 +108,10 @@ std::atomic<float> g_touchTilt{0.0f};
 
 // How far the on-screen stick is pushed left or right, for the games that steer by tilting.
 std::atomic<float> g_touchStickX{0.0f};
+// The on-screen stick's whole vector for the omni prototype (SetTouchMove), in the game's
+// screen frame: x right, y down. The app sends (0, 0) while its pad is in D-pad mode.
+std::atomic<float> g_touchMoveX{0.0f};
+std::atomic<float> g_touchMoveY{0.0f};
 // The on-screen controls were used after any controller was: the prompts then show the game's own
 // Wii Remote art, whose 2, 1 and A are what the buttons on the glass are called.
 std::atomic<bool> g_touchInUse{false};
@@ -547,6 +559,8 @@ Intent GamepadIntent() {
         const float sy = -SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f;  // +y up
         constexpr float kStickMin = kStickThreshold / 127.0f;
         if (sx * sx + sy * sy >= kStickMin * kStickMin) {
+            intent.moveX = sx;
+            intent.moveY = -sy;  // the stick's y is up, the sampler's frame has y down
             if (std::fabs(sx) >= kDiagonalSlope * std::fabs(sy)) intent.buttons |= sx < 0 ? kScreenLeft : kScreenRight;
             if (std::fabs(sy) >= kDiagonalSlope * std::fabs(sx)) intent.buttons |= sy < 0 ? kScreenDown : kScreenUp;
         }
@@ -593,6 +607,8 @@ Intent TouchIntent() {
     intent.shake = g_touchShake.load(std::memory_order_relaxed) ||
                    g_touchShakeSinceRead.exchange(false, std::memory_order_relaxed);
     intent.tilt = std::clamp(g_touchTilt.load(std::memory_order_relaxed), -1.0f, 1.0f);
+    intent.moveX = g_touchMoveX.load(std::memory_order_relaxed);
+    intent.moveY = g_touchMoveY.load(std::memory_order_relaxed);
     // The arcade games steer by tilting the remote: there the stick tilts it too, as a pad's does.
     const float stick = g_touchStickX.load(std::memory_order_relaxed);
     if (std::fabs(stick) >= kTiltDeadZone && InArcade()) intent.tilt = std::clamp(stick, -1.0f, 1.0f);
@@ -609,6 +625,8 @@ Intent PadIntent(const PADStatus& pad) {
     const int sx = pad.stickX;
     const int sy = pad.stickY;  // +y up
     if (sx * sx + sy * sy >= kStickThreshold * kStickThreshold) {
+        intent.moveX = sx / 127.0f;
+        intent.moveY = -sy / 127.0f;  // pad y is up, the sampler's frame has y down
         if (std::abs(sx) >= kDiagonalSlope * std::abs(sy)) intent.buttons |= sx < 0 ? kScreenLeft : kScreenRight;
         if (std::abs(sy) >= kDiagonalSlope * std::abs(sx)) intent.buttons |= sy < 0 ? kScreenDown : kScreenUp;
     }
@@ -698,6 +716,10 @@ void SetTouchState(uint32_t touchButtons, bool shake, float tilt, float stickX) 
         g_touchShakeSinceRead.store(true, std::memory_order_relaxed);
     }
     g_touchTilt.store(std::isfinite(tilt) ? tilt : 0.0f, std::memory_order_relaxed);
+}
+void SetTouchMove(float x, float y) {
+    g_touchMoveX.store(std::isfinite(x) ? std::clamp(x, -1.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+    g_touchMoveY.store(std::isfinite(y) ? std::clamp(y, -1.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
 }
 void SetTouchPointer(float x, float y, bool down) {
     g_touchPointerX.store(std::isfinite(x) ? std::clamp(x, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
@@ -996,6 +1018,14 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         if (other.tilt != 0.0f) {
             intent.tilt = other.tilt;
         }
+        // The analog vector comes from whichever source pushes it furthest; a centred
+        // stick never wipes a deflected one.
+        const float otherMag = other.moveX * other.moveX + other.moveY * other.moveY;
+        const float intentMag = intent.moveX * intent.moveX + intent.moveY * intent.moveY;
+        if (otherMag > intentMag) {
+            intent.moveX = other.moveX;
+            intent.moveY = other.moveY;
+        }
         if (other.hasImu) {
             intent.hasImu = true;
             intent.imu[0] = other.imu[0];
@@ -1019,6 +1049,7 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
     sample = {};
     sample.hold = intent.buttons;
     if (chan == 0) g_lastButtons.store(intent.buttons, std::memory_order_relaxed);
+    if (chan == 0) spm_omni_set_move(intent.moveX, intent.moveY);
     ApplyMotion(g_motion[chan], intent, sample);
     if (chan == 0) UpdatePointer(sample);
     return true;

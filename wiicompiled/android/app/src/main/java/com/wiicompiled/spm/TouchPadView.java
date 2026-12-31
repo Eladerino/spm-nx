@@ -33,6 +33,8 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
     interface Listener {
         /** PadModel's bits (VirtualRemote::TouchButton), SHAKE, and how far the stick is pushed across. */
         void onPad(int buttons, boolean shake, float stickX);
+        /** The stick's whole vector for analog movement; (0, 0) while the pad is a D-pad. */
+        void onMove(float x, float y);
         void onAim(float x, float y, boolean down);
         void onMenuButton();
         void onSwap(boolean pixl);
@@ -81,6 +83,7 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
     private int sentButtons;
     private boolean sentShake;
     private float sentStick;
+    private float sentMoveX, sentMoveY;
 
     TouchPadView(Context context, Listener listener) {
         super(context);
@@ -165,6 +168,13 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
             sentShake = shake;
             sentStick = x;
             listener.onPad(buttons, shake, x);
+        }
+        final float mx = pad.dpad() ? 0f : pad.stickX();
+        final float my = pad.dpad() ? 0f : pad.stickY();
+        if (mx != sentMoveX || my != sentMoveY) {
+            sentMoveX = mx;
+            sentMoveY = my;
+            listener.onMove(mx, my);
         }
         removeCallbacks(shakeOver);
         if (shake && !pad.held(PadModel.SHAKE)) postDelayed(shakeOver, 20);
