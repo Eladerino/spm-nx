@@ -120,6 +120,38 @@ static void check_reach(float widen) {
   expect("ground in the scene stays", {-1.f, -1.f, 1.f, -0.5f}, false, true, -w, w);
 }
 
+// The title screen: its backdrop, 2% short at the top and bottom, and the bands of hills and block clouds that run
+// along it. The numbers are from a recording on a 19.5:9 phone.
+static void check_title(float widen) {
+  const Reach sky = reach_edges({-1.008f, -0.96f, 1.008f, 0.96f}, widen, true, false, true);
+  near(sky.scaleY * 0.96f + sky.shiftY, widen < 1.f ? 1.f : 0.96f, "the sky's top", widen, 0.0001f);
+  near(sky.scaleY * -0.96f + sky.shiftY, widen < 1.f ? -1.f : -0.96f, "the sky's bottom", widen, 0.0001f);
+  const Reach whole = reach_edges({-1.f, -1.f, 1.f, 1.f}, widen, true, false, true);
+  check_true(whole.scaleY == 1.f && whole.shiftY == 0.f, "a whole fill keeps its height", widen);
+  const ViewBox hills{-1.008f, -1.f, 1.008f, -0.2f};
+  check_true(!reach_edges(hills, widen, true, false, true).changed, "a band is not a fill", widen);
+  check_true(spans_view(hills) && !spans_view({-0.9f, -1.f, 0.9f, -0.2f}) && !spans_view({-1.3f, -1.f, 1.3f, -0.2f}),
+             "which bands go from edge to edge", widen);
+  if (widen < 1.f) {
+    const Reach on{true, 1.f, 0.f};
+    for (const float from : {0.f, 0.4f, -7.3f}) {  // 1.25 pictures across the view, wherever they have run to
+      const float per = 1.25f / 2.016f;
+      const auto hill = [&](float x) { return from + (x + 1.008f) * per; };
+      const Place place = keep_place(hills, on, widen, hill(-1.008f), hill(1.008f));
+      for (const float x : {-1.f, 0.f, 0.6f}) {  // in the game's view, so at x * widen in the picture
+        const float s = hill(x * widen);         // (the stretched band has the old coordinate of x * widen there)
+        near(place.scale * s + place.shift, hill(x), "the hills stay where they were", widen, 0.001f);
+      }
+    }
+  }
+  Running running;
+  int clouds = 0, still = 0;
+  check_true(!running.see(&clouds, 1, 0.f) && !running.see(&still, 1, 0.f), "nothing runs at first sight", widen);
+  check_true(running.see(&clouds, 1, 0.001f), "moved: it runs", widen);
+  check_true(running.see(&clouds, 1, 0.001f) && running.see(&clouds, 1, 0.f), "and still does, paused or back at its start", widen);
+  check_true(!running.see(&still, 1, 0.f) && !running.see(&clouds, 2, 0.5f), "others don't", widen);
+}
+
 // Pictures on a fill stretched over the whole picture: fitted ones stretch with it, placed ones keep their place.
 static void check_pictures(float widen) {
   check_true(picture_fits(0.f, 1.f) && picture_fits(1.f, 0.f) && picture_fits(0.f, 0.95f), "a picture made for the fill", widen);
@@ -160,6 +192,7 @@ int main() {
   for (const float widen : {1.f, 0.889f, 0.821f, 0.744f}) {
     check_reach(widen);
     check_pictures(widen);
+    check_title(widen);
   }
   // 4:3 and 16:10 tablets, 16:9, 18:9, the S25's 19.5:9 whole and without a cutout strip on one side, 21:9, 2.39:1.
   for (const float surface : {4.f / 3.f, 1.6f, 16.f / 9.f, 2.f, 2340.f / 1080.f, (2340.f - 90.f) / 1080.f, 21.f / 9.f, 2.39f})

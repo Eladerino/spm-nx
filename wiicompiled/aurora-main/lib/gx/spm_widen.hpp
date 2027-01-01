@@ -101,6 +101,7 @@ inline Span clip(const Span& scissor, const Span& viewport, float widen) {
 struct Reach {
   bool changed = false;
   float scale = 1.f, shift = 0.f;
+  float scaleY = 1.f, shiftY = 0.f;
 };
 
 struct ViewBox {
@@ -132,12 +133,15 @@ inline Reach reach_edges(const ViewBox& box, float widen, bool overlay, bool pla
   const bool whole = left && right && box.bottom <= -edge && box.top >= edge;
   // A fill made for the view (backdrop, sky, fade, curtain): the whole picture. Larger ones may be close-up
   // sprites, which must not change shape. The title screen's backdrop stops 2% short of the top.
+  // What it is short of at the top and bottom is taken up as well, or the wide picture has a black strip there.
   const bool tall = box.bottom <= -0.93f && box.top >= 0.93f;
-  if (left && right && tall && box.left >= -1.05f && box.right <= 1.05f) return {true, 1.f, 0.f};
+  const bool strip = tall && box.bottom > -1.02f && box.top < 1.02f && (box.bottom > -edge || box.top < edge);
+  const float scaleY = strip ? 2.f / (box.top - box.bottom) : 1.f, shiftY = strip ? -1.f - scaleY * box.bottom : 0.f;
+  if (left && right && tall && box.left >= -1.05f && box.right <= 1.05f) return {true, 1.f, 0.f, scaleY, shiftY};
   // One drawn over everything that stops just short of both sides too.
   if (overlay && tall && box.left <= -0.92f && box.right >= 0.92f && box.left >= -1.05f && box.right <= 1.05f) {
     const float scale = 2.f / (box.right - box.left);
-    return {true, scale, -1.f - scale * box.left};
+    return {true, scale, -1.f - scale * box.left, scaleY, shiftY};
   }
   // Drawn over everything: a larger fill that still stops short, and plain bars and panels from an edge (letterbox
   // bars, curtains closing from the sides). The edge they reach goes out; their other edge stays with the view.
@@ -158,6 +162,37 @@ inline bool picture_fits(float uLeft, float uRight) {
   const float low = uLeft < uRight ? uLeft : uRight, high = uLeft < uRight ? uRight : uLeft;
   return low > -0.03f && low < 0.03f && high > 0.9f && high < 1.03f;
 }
+
+// A band from the view's left edge to its right edge. One with a picture that repeats and runs along it (the title
+// screen's hills and block clouds) has more to show, so it goes on to the picture's edges. Any other stays.
+inline bool spans_view(const ViewBox& box) {
+  return box.left <= -0.99f && box.left >= -1.05f && box.right >= 0.99f && box.right <= 1.05f;
+}
+
+// Remembers which pictures run along what they are drawn on. At the moment one comes round to its start it looks
+// like a still one made to fit, and the band would jump back for a few frames.
+struct Running {
+  struct Seen {
+    const void* picture = nullptr;
+    unsigned size = 0;
+    float u = 0.f;
+    bool runs = false;
+  };
+  Seen seen[16];
+  unsigned next = 0;
+
+  bool see(const void* picture, unsigned size, float u) {
+    for (Seen& s : seen)
+      if (s.picture == picture && s.size == size) {
+        if (u - s.u > 0.00001f || s.u - u > 0.00001f) s.runs = true;
+        s.u = u;
+        return s.runs;
+      }
+    seen[next] = {picture, size, u, false};
+    next = (next + 1) % 16;
+    return false;
+  }
+};
 
 struct Place {  // the coordinate s that goes into the texture matrix becomes scale * s + shift
   float scale = 1.f, shift = 0.f;
