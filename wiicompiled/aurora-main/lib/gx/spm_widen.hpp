@@ -65,13 +65,23 @@ struct DrawnBox {
   }
 };
 
+// A copy of the whole screen: from its left edge to the right edge of the game's picture (608 of the EFB's 640
+// columns, the Fort Francis elevator's too) or of the EFB. One that runs on past them is no screen copy: it is the
+// box of a piece of scenery drawn on its own, which the game lets reach 1024. In the 3D flip those are up to 1024
+// wide and start anywhere, so their width alone says nothing.
+inline bool whole_screen(const Span& copy, float screenWidth) {
+  const float right = copy.x + copy.width;
+  return copy.x <= screenWidth * 0.05f && right >= screenWidth * 0.9f &&
+         (right <= screenWidth * 0.9625f || right == screenWidth);
+}
+
 // The factor of a screen copy. A copy of a drawn box goes with that drawing. Any other copy of part of the screen
-// goes with the 16:9 view. Full-width copies stay full-width, since what they're drawn back with covers the whole
-// screen; near-full ones too (the Fort Francis elevator's is 608 of 640 wide).
+// goes with the 16:9 view. Whole-screen copies stay as they are, since what they're drawn back with covers the
+// whole screen.
 inline float copy_widen(const Span& copy, float screenWidth, float screenWiden, const DrawnBox& box) {
   if (screenWiden >= 1.f) return 1.f;
   if (box.covers(copy)) return box.widen;
-  return copy.width < screenWidth * 0.75f ? screenWiden : 1.f;
+  return whole_screen(copy, screenWidth) ? 1.f : screenWiden;
 }
 
 // A clip rectangle over a widened camera's viewport. An edge on (or within 5% of) the edge of the view means "to

@@ -1286,6 +1286,15 @@ void mark_copy_texture_sampled(const void* copyDest, GXState::CopyTextureRef& co
     it->second.sampledThisFrame = true;
   }
 
+  // SPM (widelog): the box of a piece of scenery that ran past the EFB, and the camera it is drawn back with. The two
+  // have to have the same factor.
+  if ((copyRef.width > 640 || copyRef.height > 528) && g_gxState.xfProjection[0] != 0.0f) {
+    fifo::spm_widen_note(g_gxState.projType == GX_PERSPECTIVE ? "drawn back, 3D camera" : "Drawn back, 2D camera",
+                         static_cast<int>(copyRef.width), static_cast<int>(copyRef.height),
+                         static_cast<int>(g_gxState.xfProjection[2] / g_gxState.xfProjection[0] * 1000.0f),
+                         static_cast<int>(g_gxState.xfViewport[0] * 2.0f), fifo::g_spmProjWiden);
+  }
+
   // SPM (widelog): a screen copy still drawn a second after it was made is a picture that stands still. Its size,
   // the camera it is drawn with and that camera's factor say which effect holds it.
   if (frame - copyRef.lastProducedFrame > 60 && g_gxState.xfProjection[0] != 0.0f) {

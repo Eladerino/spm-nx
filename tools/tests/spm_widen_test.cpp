@@ -48,6 +48,15 @@ static void check(float surface) {
   near(copy_widen({0.f, 640.f}, kWidth, view.screen, {}), 1.f, "full copy", surface);
   near(copy_widen({0.f, 608.f}, kWidth, view.screen, {}), 1.f, "near-full copy", surface);
 
+  // The 3D flip: scenery drawn on its own, its box copied, and the copy drawn back over the same place. The boxes
+  // are those of a run on a 19.5:9 phone; the ones past the screen's edge used to be taken for whole-screen copies.
+  for (const Span& box : {Span{448.f, 576.f}, Span{208.f, 816.f}, Span{216.f, 414.f}, Span{0.f, 1024.f}, Span{0.f, 630.f},
+                          Span{60.f, 500.f}}) {
+    const Span got = squeeze(box, kCentre, copy_widen(box, kWidth, view.screen, {}));
+    near(got.x, shown(box.x, effects.projection), "flip scenery, left edge", surface);
+    near(got.x + got.width, shown(box.x + box.width, effects.projection), "flip scenery, right edge", surface);
+  }
+
   // A paper character: drawn, its box read, the box copied. With its own flat camera and with the view's.
   for (const float drawn : {1.f, view.projection}) {
     DrawnBox box;
