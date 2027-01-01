@@ -5,12 +5,14 @@
  */
 package com.wiicompiled.spm;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Insets;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -77,6 +79,10 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
     private final RectF box = new RectF();
     private final Path arrow = new Path(), cut = new Path(), inset = new Path();
     private final float[][] dpadPts = new float[12][2];
+    /* The Paper D-pad's lean toward the held ways, and the square it bends, kept so a frame allocates nothing. */
+    private final PadTilt tilt = new PadTilt();
+    private final Matrix lean = new Matrix();
+    private final float[] flat = new float[8], bent = new float[8];
     private TouchSettings set = new TouchSettings();
     private boolean menu;
     private float insetL, insetR;
@@ -584,18 +590,27 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         return out;
     }
 
-    /** The Paper D-pad: wobbly cut-paper cross, recessed well with top-left shade, outlined knob-orange held arrows. */
+    /** The Paper D-pad: wobbly cut-paper cross, recessed well with top-left shade, outlined knob-orange held arrows, leaning toward what is held. */
     private void drawPaperDpad(Canvas c, float x, float y, float r, boolean dashed) {
         final int heldBits = editing() ? 0 : pad.dpadHeld();
-        final boolean held = heldBits != 0;
-        if (!held) {
-            fill.setColor(Color.argb(72, 0, 0, 0));
-            c.drawPath(handCutCross(cut, x + 3 * dp, y + 4 * dp, r, 0f), fill);
-        } else {
-            // Sinks onto its shadow while any direction is held, matching piece().
-            x += 2 * dp;
-            y += 2.5f * dp;
+        if (tilt.step(heldBits, SystemClock.uptimeMillis(), !ValueAnimator.areAnimatorsEnabled())) postInvalidateOnAnimation();
+        // Its middle goes down a little too: half of what a pressed button does.
+        final float midX = x + dp * tilt.amount(), midY = y + 1.25f * dp * tilt.amount();
+        for (int n = 0; n < 4; ++n) {
+            flat[2 * n] = x + r * PadTilt.cornerX(n);
+            flat[2 * n + 1] = y + r * PadTilt.cornerY(n);
         }
+        c.save();
+        tilt.shadow(midX, midY, r, 3 * dp, 4 * dp, bent);
+        lean.setPolyToPoly(flat, 0, bent, 0, 4);
+        c.concat(lean);
+        fill.setColor(Color.argb(72, 0, 0, 0));
+        c.drawPath(handCutCross(cut, x, y, r, 0f), fill);
+        c.restore();
+        c.save();
+        tilt.face(midX, midY, r, bent);
+        lean.setPolyToPoly(flat, 0, bent, 0, 4);
+        c.concat(lean);
         final float rim = r * 0.074f;
         handCutCross(cut, x, y, r, 0f);
         handCutCross(inset, x, y, r, rim);
@@ -622,12 +637,17 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         line.setColor(DPAD_EDGE);
         line.setStrokeWidth(Math.max(1f * dp, r * 0.022f));
         c.drawPath(inset, line);
+        // The light is at the top left: leaning that way the paper catches it, the other way it dims.
+        final float lit = -(tilt.x() * 0.6f + tilt.y() * 0.8f);
+        fill.setColor(lit > 0 ? Color.argb(Math.round(90 * lit), 255, 255, 255) : Color.argb(Math.round(-40 * lit), 58, 40, 34));
+        c.drawPath(cut, fill);
         line.setColor(BROWN);
         line.setStrokeWidth(Math.max(1.6f * dp, r * 0.026f));
         line.setPathEffect(dashed ? dashes : null);
         c.drawPath(cut, line);
         line.setPathEffect(null);
         drawPaperWays(c, x, y, r, heldBits);
+        c.restore();
         line.setStrokeJoin(Paint.Join.MITER);
     }
 
