@@ -42,9 +42,11 @@ def patch(text):
         i += 1
     if not hooked:
         return text, 0, nameless
-    last = max((n for n, line in enumerate(out) if line.startswith('#include') and n < 40), default=-1)
+    # A shard is many functions one after the other, each with includes of its own, so the last include may come after the
+    # first hook. Right after the first include is before them all, and the header needs nothing else.
+    first = next((n for n, line in enumerate(out) if line.startswith('#include')), -1)
     ending = '\r\n' if out[0].endswith('\r\n') else '\n'
-    out.insert(last + 1, INCLUDE + ending)
+    out.insert(first + 1, INCLUDE + ending)
     return ''.join(out), hooked, nameless
 
 

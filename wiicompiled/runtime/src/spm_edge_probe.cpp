@@ -52,6 +52,9 @@ void SpmEdgeProbeFrame(CpuContext* cpu) {
     t_game = true;
     float at[2] = {};
     const bool up = spm_pointer_at(at);
+    // A warp from the title has no save behind it, and the game keeps Tippi away until the story brings her.
+    static int waiting = 0;
+    if (!up && SpmMapSweep::Seq() == 2 && ++waiting % 60 == 0) SpmMapSweep::SetTippi(true);
     if (!g_spot.Frame(up, at[0], at[1])) return;
     static std::FILE* out = std::fopen(std::getenv("SPM_EDGE_PROBE"), "w");
     if (!out) return;

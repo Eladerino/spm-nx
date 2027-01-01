@@ -40,6 +40,9 @@ extern "C" void func_80002000(CpuContext* MKW_RESTRICT ctx)
 {
     func_80002000_gqr_impl<true>(ctx);
 }
+#line 1 "func_80003000.cpp"
+#include <cstdint>
+#include "abi_bridge.h"
 extern "C" void named(CpuContext* MKW_RESTRICT ctx)
 {
 }
@@ -63,7 +66,7 @@ def main():
         assert hooked == 3 and nameless == ['named'], (hooked, nameless)
         assert new.count('SpmEdgeProbe spmEdgeProbe(0x80001000u, &ctx->gpr[3]);') == 1
         assert new.count('SpmEdgeProbe spmEdgeProbe(0x80001000u, nullptr);') == 1
-        assert new.index('_traits.h"') < new.index('edge_probe_hook.h') < new.index('func_80001000')
+        assert new.index('abi_bridge.h') < new.index('edge_probe_hook.h') < new.index('SpmEdgeProbe spm') < new.index('#line 1')
         assert patcher.patch(new) == (new, 0, []), 'twice is once'
         assert ('\r\n' in text) == (new.count('\n') == new.count('\r\n')), 'line ends kept'
     with tempfile.TemporaryDirectory() as temp:
@@ -75,7 +78,7 @@ def main():
             subprocess.run([sys.executable, REPO / script, temp], check=True, stdout=subprocess.DEVNULL)
         assert shard.read_text().count('SpmEdgeProbe spm') == 4 and 'SpmStageActor spmStageActor(ctx);' in shard.read_text()
         # It compiles and links as the build would: the real hook header, a stand-in context.
-        (temp / 'abi_bridge.h').write_text('#include <cstdint>\nstruct CpuContext { uint32_t gpr[32]; };\n#define MKW_RESTRICT\n'
+        (temp / 'abi_bridge.h').write_text('#pragma once\n#include <cstdint>\nstruct CpuContext { uint32_t gpr[32]; };\n#define MKW_RESTRICT\n'
                                            '#define MKW_PPC_NO_INLINE __attribute__((noinline))\n')
         (temp / 'shard_x_traits.h').write_text('')
         subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-Wno-unused-parameter', '-fsyntax-only', f'-I{temp}',
