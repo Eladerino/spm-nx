@@ -60,6 +60,33 @@ int main() {
     check(!spot.Frame(false, 1.1f, 0.1f) && rest(1.1f, kSettleFrames + kCountFrames) == 0, "putting the pointer away starts over");
     for (int i = 0; i < 300; ++i) check(!spot.Frame(true, 0.001f * float(i), 0.1f), "a moving pointer is never counted");
 
+    // Her work memory: the pick clears the word, then finds something inside the edge.
+    uint8_t work[kWatchBytes] = {};
+    Watch watch;
+    work[0x10] = 1;
+    watch.Start(work);
+    watch.Look(work, 1);
+    check(watch.Changes().empty() && watch.Holds(0x10) && !watch.Holds(0x14), "nothing has changed yet");
+    work[0x10] = 0;
+    watch.Look(work, 2);
+    work[0x13] = 9;
+    work[kWatchBytes - 1] = 5;
+    watch.Look(work, 3);
+    work[0x13] = 8;
+    watch.Look(work, 3);
+    const auto changed = [&](uint32_t who, uint32_t at, Watch::Change how) {
+        const auto it = watch.Changes().find(uint64_t(who) << 32 | at | how);
+        return it == watch.Changes().end() ? 0u : it->second;
+    };
+    check(changed(2, 0x10, Watch::kCleared) == 1 && changed(3, 0x10, Watch::kSet) == 1, "who cleared it and who set it");
+    check(changed(3, 0x10, Watch::kOther) == 1 && changed(3, kWatchBytes - 4, Watch::kSet) == 1 && watch.Changes().size() == 4, "and who changed it after");
+    watch.Start(work);
+    check(watch.Changes().empty() && watch.Holds(0x10), "the next spot starts clean");
+    Spot arriving;
+    arriving.Frame(true, 0.2f, 0.f);
+    check(arriving.Arrived() && !arriving.Frame(true, 0.2f, 0.f) && !arriving.Arrived(), "arrived for one frame");
+    check(!arriving.Frame(false, 0.2f, 0.f) && !arriving.Arrived(), "a pointer put away arrives nowhere");
+
     Stack s;
     const int outer = s.Enter(1), lost = s.Enter(2);
     s.Enter(3);  // leaves without returning

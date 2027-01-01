@@ -3,14 +3,16 @@
 
     python tools/wide-survey.py setup --from C:\\path\\to\\the\\spm\\tree     once, in a tree kept for tests
     powershell -ExecutionPolicy Bypass -File tools\\build-spm.ps1 -EdgeProbe
-    python tools/edge-probe.py run                                            about two and a half minutes
+    python tools/edge-probe.py run                                            about three minutes
     python tools/edge-probe.py report autotest\\edge-probe-...\\calls.txt      the report again, no game
 
-The run warps a private copy to Flipside, rests the scripted pointer just inside and just outside the view's edge, left
-and right at two heights, twice over, and counts every call the game makes at each spot. The report lists the calls
-that only happen on one side of the edge and who made them: the test for the edge sits in a function that still runs
-on both sides but stops calling something, or starts to. Off screen and muted. report.txt holds addresses, names from
-MAP.txt and numbers, no pictures and no game data; the pictures stay in the run's folder.
+The run warps a private copy to Flipside and walks Mario along the street in short steps, so that houses come to lie
+across the edge. At each stop the scripted pointer rests in the middle, then just inside and just outside the view's
+edge on both sides. Every call the game makes there is counted, and every change to Tippi's own work memory is put down
+to the function that made it. What she does with a house under the pointer happens at some of the stops and not at
+others; what the edge stops happens at some spots inside it and at none outside. The report lists the second kind.
+Off screen and muted. report.txt holds addresses, names from MAP.txt and numbers, no pictures and no game data; the
+pictures stay in the run's folder.
 """
 import argparse
 import collections
@@ -24,19 +26,27 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GAIN = 0.5275  # the pointer value that puts the cursor on the view's edge (the phone recording of Jan 1, 13 stills)
-INSIDE, OUTSIDE = (0.90, 0.96), (1.06, 1.12)
-HEIGHTS = (0.25, -0.35)
-START_MS, REST_MS = 45000, 3000
+INSIDE, OUTSIDE = 0.92, 1.08
+HEIGHT = -0.1  # a little above the middle: on the houses, clear of the ground and the signs
+START_MS, FIRST_MS, REST_MS = 45000, 2000, 1700  # she needs a moment to fly out at the first
+AWAY_MS, WALK_MS, STAND_MS = 2000, 700, 600  # she flies back before Mario can walk
+STEPS = ('DOWN',) * 4 + ('UP',) * 6  # the remote is held sideways: its DOWN is the screen's right
 
 
 def script():
-    """The input script, and the spots in order as (x, y) in views."""
+    """The input script, the spots in order as (x, y) in views, and when it is over in ms."""
     events = [f'{ms}:TWO:100' for ms in range(1000, 36000, 2000)]
-    spots = [(side * x, y) for _ in range(2) for y in HEIGHTS for side in (1, -1)
-             for x in (INSIDE[0], OUTSIDE[0], INSIDE[1], OUTSIDE[1])]
-    for i, (x, y) in enumerate(spots):
-        events.append(f'{START_MS + i * REST_MS}:P{x * GAIN:.4f}_{y * GAIN:.4f}:{REST_MS}')
-    return ','.join(events), spots
+    spots, now = [], START_MS
+    for step in (None, *STEPS):
+        if step:
+            events.append(f'{now + AWAY_MS}:{step}:{WALK_MS}')
+            now += AWAY_MS + WALK_MS + STAND_MS
+        for x in (0.0, INSIDE, OUTSIDE, -INSIDE, -OUTSIDE):
+            rest = FIRST_MS if x == 0 else REST_MS
+            events.append(f'{now}:P{x * GAIN:.4f}_{HEIGHT * GAIN:.4f}:{rest}')
+            spots.append((x, HEIGHT))
+            now += rest
+    return ','.join(events), spots, now
 
 
 def symbols():
@@ -51,14 +61,26 @@ def symbols():
 
 
 def read(path):
-    """[(x, y, control, place, frames, {(caller, callee): (count, nonzero, first)})], x and y in views"""
+    """[{x, y, control, mario, place, seen}], x and y in views; seen: {what happened: how early in the frame}"""
     spots = []
     for line in Path(path).read_text(encoding='utf-8', errors='replace').splitlines():
         part = line.split()
-        if line.startswith('spot ') and len(part) >= 7:
-            spots.append((float(part[1]) / GAIN, float(part[2]) / GAIN, int(part[4]), ' '.join(part[7:]), int(part[6]), {}))
-        elif spots and len(part) == 5:
-            spots[-1][5][part[0], part[1]] = tuple(map(int, part[2:]))
+        if line.startswith('spot ') and len(part) >= 9:
+            spots.append(dict(x=float(part[1]) / GAIN, y=float(part[2]) / GAIN, control=int(part[4]), frames=int(part[6]),
+                              mario=float(part[8]), place=' '.join(part[9:]), seen={}))
+        elif not spots:
+            continue
+        elif part[0] == 'write' and len(part) == 5:
+            spots[-1]['seen'][part[3], part[1], part[2]] = 0
+        elif part[0] == 'holds' and len(part) == 2:
+            spots[-1]['seen']['holds', part[1]] = 0
+        elif len(part) == 5 and int(part[2]) >= spots[-1]['frames'] / 2:
+            count, nonzero, first = map(int, part[2:])
+            spots[-1]['seen']['calls', part[0], part[1]] = first
+            if nonzero >= 0.95 * count:
+                spots[-1]['seen']['gets something from', part[0], part[1]] = first
+            elif nonzero <= 0.05 * count:
+                spots[-1]['seen']['gets 0 from', part[0], part[1]] = first
     return spots
 
 
@@ -68,58 +90,51 @@ def report(spots, names=None):
     def call(address):
         return f'{address} {names[address]}' if address in names else address
 
-    lines = [f'{len(spots)} spots counted at {spots[0][3] if spots else "no map"}']
-    groups = collections.defaultdict(lambda: ([], []))  # one side at one height: what ran inside, what ran outside
-    for x, y, control, place, frames, calls in spots:
-        lines.append(f'  {x:+.2f} across, {y:+.2f} down: {len(calls)} kinds of call, {"Tippi is NOT out" if control else "Tippi is out"}')
-        if not control:
-            groups['right' if x > 0 else 'left', round(y, 1)][abs(x) > 1].append((frames, calls))
-    groups = {k: v for k, v in groups.items() if len(v[0]) >= 2 and len(v[1]) >= 2}
-    if not groups:
-        return '\n'.join(lines + ['NO ANSWER: no side of the screen was counted both inside and outside the edge with Tippi out'])
+    def words(what):
+        if what[0] == 'holds':
+            return f"Tippi's work +{what[1]} is not 0"
+        if what[0] in ('sets', 'clears', 'changes'):
+            return f"{call(what[1])} {what[0]} Tippi's work +{what[2]}"
+        return f'{call(what[1])} {what[0]} {call(what[2])}'
 
-    found = collections.defaultdict(list)  # (kind, caller, callee) -> how early in the frame, in each group
-    gone = collections.Counter()  # functions nobody calls any more on one side of the edge, by group count
-    for inside, outside in groups.values():
-        keys = {k for _, calls in inside + outside for k in calls}
+    lines = [f'{len(spots)} spots counted at {", ".join(sorted({s["place"] for s in spots})) or "no map"}, '
+             f'{len(script()[1])} planned, Tippi NOT out at {sum(s["control"] for s in spots)}']
+    spots = [s for s in spots if not s['control']]
+    middle = [s['seen'] for s in spots if abs(s['x']) < 0.5]
+    inside = [s['seen'] for s in spots if 0.5 <= abs(s['x']) < 1]
+    outside = [s['seen'] for s in spots if abs(s['x']) >= 1]
+    lines.append('Mario stood at ' + ', '.join(f'{x:g}' for x in dict.fromkeys(round(s['mario']) for s in spots)))
+    lines.append(f'{len(middle)} spots in the middle, {len(inside)} inside the edge, {len(outside)} outside')
+    if len(inside) < 8 or len(outside) < 8:
+        return '\n'.join(lines + ['NO ANSWER: too few spots with Tippi out'])
 
-        def rate(side, key):
-            return [calls.get(key, (0, 0, 0))[0] / frames for frames, calls in side]
+    def count(side):
+        return collections.Counter(what for seen in side for what in seen)
 
-        def returns(side, key):
-            return [calls[key][1] / calls[key][0] if key in calls else -1 for _, calls in side]
+    mid, near, far = count(middle), count(inside), count(outside)
+    when = {}
+    for seen in middle + inside + outside:
+        for what, first in seen.items():
+            when[what] = min(first, when.get(what, first))
+    lost = {w for w in near if near[w] >= 3 and not far[w]}
+    instead = {w for w in far if far[w] == len(outside) and near[w] <= len(inside) - 3}
+    both = {w for w in near if 3 <= near[w] <= len(inside) - 3 and 3 <= far[w] <= len(outside) - 3}
+    gone = {w[2] for w in lost if w[0] == 'calls'} - {w[2] for w in far if w[0] == 'calls'}  # nobody runs these outside
 
-        totals = {}
-        for key in keys:
-            a, b = totals.setdefault(key[1], ([0] * len(inside), [0] * len(outside)))
-            for n, r in enumerate(rate(inside, key)):
-                a[n] += r
-            for n, r in enumerate(rate(outside, key)):
-                b[n] += r
-        for address, (a, b) in totals.items():
-            if (min(a) >= 0.5 and max(b) <= 0.02) or (min(b) >= 0.5 and max(a) <= 0.02):
-                gone[address] += 1
-        for key in keys:
-            a, b = rate(inside, key), rate(outside, key)
-            kind = 'stops' if min(a) >= 0.5 and max(b) <= 0.02 else 'starts' if min(b) >= 0.5 and max(a) <= 0.02 else None
-            if not kind and min(a + b) >= 0.5:
-                a, b = returns(inside, key), returns(outside, key)
-                kind = 'now returns 0' if min(a) >= 0.95 and 0 <= max(b) <= 0.05 else 'no longer returns 0' if min(b) >= 0.95 and 0 <= max(a) <= 0.05 else None
-            if kind:
-                found[kind, *key].append(min(calls[key][2] for _, calls in inside + outside if key in calls))
+    def show(title, which, most):
+        lines.extend(['', f'{title} ({len(which)})'])
+        for w in sorted(which, key=lambda w: (-max(near[w], len(inside) - near[w] if w in instead else 0), when[w], w))[:most]:
+            lines.append(f'  inside {near[w]} of {len(inside)}, outside {far[w]} of {len(outside)}, middle {mid[w]} of {len(middle)}, '
+                         f'call {when[w]}: {words(w)}')
 
-    lines.append(f'{len(groups)} sides and heights compared (right and left, upper and lower)')
-    if not found:
-        return '\n'.join(lines + ['NO ANSWER: nothing the game calls changes at the edge, so the test sits inside one function that calls '
-                                  'the same things either way, or nothing was under the pointer'])
-    # The callers that run on both sides are where it is decided; what those no longer call is only the result.
-    decided = {k: v for k, v in found.items() if not gone[k[1]]}
-    lines += ['', 'WHERE IT IS DECIDED: the caller runs on both sides of the edge. Most places first, then the earliest in the frame.']
-    for (kind, caller, callee), when in sorted(decided.items(), key=lambda kv: (-len(kv[1]), min(kv[1])))[:60]:
-        lines.append(f'  {len(when)} of {len(groups)}, call {min(when)}: {call(caller)} -> {call(callee)} {kind} outside the edge')
-    rest = sorted((k for k in found if k not in decided), key=lambda k: (-len(found[k]), min(found[k])))
-    lines += ['', f'WHAT FOLLOWS FROM IT: {len(rest)} calls below those']
-    lines += [f'  {len(found[k])} of {len(groups)}: {call(k[1])} -> {call(k[2])} {k[0]}' for k in rest[:60]]
+    writes = ('sets', 'clears', 'changes', 'holds')
+    show('ONLY INSIDE, in her work memory: what the edge takes away', {w for w in lost if w[0] in writes}, 30)
+    show('ONLY INSIDE, by a function that runs outside too: where it is decided', {w for w in lost if w[0] not in writes and w[1] not in gone}, 40)
+    show('ONLY INSIDE, by a function that only runs there: what follows', {w for w in lost if w[0] not in writes and w[1] in gone}, 20)
+    show('ALWAYS OUTSIDE, not always inside: what happens instead', instead, 30)
+    show('AT SOME STOPS ON BOTH SIDES: something under the pointer, seen past the edge too', both, 30)
+    if not lost and not instead:
+        lines += ['', 'NO ANSWER: nothing stops at the edge. ' + ('Something was under the pointer on both sides.' if both else 'Nothing was ever under the pointer.')]
     return '\n'.join(lines)
 
 
@@ -136,15 +151,15 @@ def run(args):
         return 1
     out = ROOT / 'autotest' / f'edge-probe-{datetime.datetime.now():%Y%m%d-%H%M%S}'
     out.parent.mkdir(exist_ok=True)
-    presses, spots = script()
-    end = (START_MS + len(spots) * REST_MS) // 1000 + 15
+    presses, spots, over = script()
+    end = over // 1000 + 15
     env = survey.survey_env('1560x720')  # a 19.5:9 phone's shape
     counted = out.with_suffix('.calls')
     env['SPM_EDGE_PROBE'] = str(counted)
     print(f'about {end} seconds', flush=True)
     code = subprocess.run([sys.executable, str(ROOT / 'tools/play-script.py'), '--map', 'mac_02', '--gsw0', str(args.story),
                            '--door', 'dokan_1', '--input', presses, '--seconds', str(args.seconds or end),
-                           '--shots', ','.join(map(str, range(40, 100, 2))), '--out', str(out)], cwd=ROOT, env=env).returncode
+                           '--shots', ','.join(map(str, range(50, end, 2))), '--out', str(out)], cwd=ROOT, env=env).returncode
     if code or not counted.is_file():
         print(f'FAILED: exit {code}, {"no calls were written, see" if not code else "see"} {out / "run.log"}')
         return 1

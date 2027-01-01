@@ -49,13 +49,29 @@ extern "C" void named(CpuContext* MKW_RESTRICT ctx)
 '''
 
 
-def spots(tool, change):
-    """What the run writes: each spot of the script, with `change(right, inside)` giving its calls."""
-    out = ''
+STEP, HOUSES = 0.5, ((-2.35, -1.55), (-0.45, 0.45), (1.0, 1.9), (2.6, 3.4))  # in half views, along the street
+
+
+def run(tool, limit, tippi=True):
+    """What a run writes: houses under the pointer at some stops, and a pick that stops past `limit`."""
+    out, mario = '', 0.0
     for event in tool.script()[0].split(',')[18:]:
-        x, y = map(float, re.search(r'P(-?[\d.]+)_(-?[\d.]+)', event).groups())
-        out += f'spot {x:.4f} {y:.4f} control 0 frames 60 mac_02\n'
-        out += ''.join(f'{a} {b} {n} {r} {o}\n' for a, b, n, r, o in change(x > 0, abs(x) < tool.GAIN))
+        token = event.split(':')[1]
+        if token in ('DOWN', 'UP'):
+            mario += STEP if token == 'DOWN' else -STEP
+            continue
+        x, y = map(float, re.match(r'P(-?[\d.]+)_(-?[\d.]+)', token).groups())
+        over = any(a < mario + x / tool.GAIN < b for a, b in HOUSES)
+        picked = over and abs(x) / tool.GAIN < limit
+        out += f'spot {x:.4f} {y:.4f} control {0 if tippi else 1} frames 30 mario {mario * 304:.1f} mac_02 2D\n'
+        out += '00000000 8011F278 30 0 5\n8011F278 8011F9B0 30 30 6\nwrite 8011F9B0 020 changes 30\nholds 020\n'
+        out += f'8011F9B0 80056948 30 {30 if over else 0} 9\n'
+        if over:
+            out += '80056948 8006ED14 30 30 10\n'
+        if picked:
+            out += '8011F9B0 80120B94 30 30 12\n80120B94 80120C20 30 0 13\nwrite 80120B94 034 sets 1\nholds 034\n'
+        else:
+            out += '8011F9B0 80120EA4 30 0 12\n'
     return out
 
 
@@ -85,24 +101,29 @@ def main():
                         f'-I{REPO / "wiicompiled/runtime/include"}', shard], check=True)
 
         names = {'8011F9B0': 'runMode2Main'}
-        always = [('00000000', '8011F278', 60, 0, 5), ('8011F278', '8011F9B0', 60, 60, 6)]
 
-        def asked(change):
-            (temp / 'calls.txt').write_text(spots(tool, change))
+        def asked(text):
+            (temp / 'calls.txt').write_text(text)
             return tool.report(tool.read(temp / 'calls.txt'), names)
 
-        text = asked(lambda right, inside: always + ([('8011F9B0', '80056948', 120, 120, 9), ('80056948', '8006ED14', 600, 0, 10)] if inside else []))
-        decided, follows = text.split('WHAT FOLLOWS')
-        assert '4 of 4, call 9: 8011F9B0 runMode2Main -> 80056948 stops' in decided and '80056948 -> 8006ED14' not in decided, text
-        assert '80056948 -> 8006ED14 stops' in follows, text
-        text = asked(lambda right, inside: always + [('8011F9B0', '80056948', 60, 60 if inside or not right else 0, 9)])
-        assert '2 of 4, call 9: 8011F9B0 runMode2Main -> 80056948 now returns 0' in text, text
-        assert 'NO ANSWER: nothing' in asked(lambda right, inside: always)
-        (temp / 'calls.txt').write_text(spots(tool, lambda r, i: always).replace('control 0', 'control 1'))
-        assert 'NO ANSWER: no side' in tool.report(tool.read(temp / 'calls.txt')), 'Tippi never came out'
+        text = asked(run(tool, 1.0))
+        memory, decided, follows, instead, both = text.split('\n\n')[1:]
+        assert "80120B94 sets Tippi's work +034" in memory and '+020' not in memory, text
+        assert '8011F9B0 runMode2Main calls 80120B94' in decided and '80120C20' not in decided, text
+        assert '80120B94 calls 80120C20' in follows and 'outside 22 of 22' in instead and 'calls 80120EA4' in instead, text
+        assert 'gets something from 80056948' in both and '80056948 calls 8006ED14' in both, text
+        text = asked(run(tool, 9.0))
+        assert 'NO ANSWER: nothing stops at the edge. Something was under the pointer on both sides.' in text, text
+        HOUSES_KEPT = globals()['HOUSES']
+        globals()['HOUSES'] = ()
+        assert 'Nothing was ever under the pointer.' in asked(run(tool, 1.0))
+        globals()['HOUSES'] = HOUSES_KEPT
+        assert 'Tippi NOT out at 55' in asked(run(tool, 1.0, tippi=False)) and 'too few spots' in asked(run(tool, 1.0, tippi=False))
         assert 'NO ANSWER' in tool.report([])
-    events, places = tool.script()
-    assert len(places) == 32 and '45000:P0.4748_0.1319:3000' in events, events
+    events, places, over = tool.script()
+    assert len(places) == 55 and '45000:P0.0000_-0.0527:2000,47000:P0.4853_-0.0527:1700' in events, events
+    times = [(int(a), int(c)) for a, _, c in (e.split(':') for e in events.split(','))]
+    assert all(a + c <= b for (a, c), (b, _) in zip(times, times[1:])) and sum(times[-1]) == over < 175000, 'one thing at a time'
     assert all(abs(x) * tool.GAIN < 1 for x, _ in places)
     print('edge_probe: hooks, script and report, 0 failed')
     return 0
