@@ -20,6 +20,7 @@
 
 extern "C" {
 bool aurora_spm_widen_log_on();
+bool spm_pointer_up();  // kpad.cpp
 float aurora_spm_picture_edge();  // the picture's edge across the game's 16:9 view: 1, or more on a wider screen
 }
 
@@ -126,7 +127,10 @@ void SpmStageWingsFrame(CpuContext* cpu) {
     g_control = !inMap || SpmMapSweep::MarioHasControl(cpu);
     char place[48] = {};
     if (inMap && !g_control) SpmMapSweep::CurrentPlace(place, sizeof place);
-    g_stage.Frame(g_control, StageWings::StagedFromTheStart(place));
+    const bool tippi = g_stage.Tippi();
+    g_stage.Frame(g_control, StageWings::StagedFromTheStart(place), inMap && spm_pointer_up());
+    if (aurora_spm_widen_log_on() && g_stage.Tippi() != tippi)
+        std::fprintf(stderr, "[actor] Tippi %s, frame %u\n", tippi ? "away: control is back" : "out: nobody waits", g_frame);
 }
 
 extern "C" void spm_stage_wings_set(bool on) { g_wings.store(on, std::memory_order_relaxed); }
@@ -151,7 +155,7 @@ SpmStageActor::SpmStageActor(CpuContext* ctx) {
     if (!Across(proj, flat, middle, seen, unused)) seen = 0.f;
     const StageWings::Camera state = Judge(camera, view, proj, flat, middle, x);
     const float move = std::fabs(x) < 3.f ? g_stage.Offset(pose, x, aurora_spm_picture_edge(), state) : 0.f;
-    if (aurora_spm_widen_log_on() && std::fabs(x) > 0.7f && std::fabs(x) < 1.6f) Log(pose, x, seen, on ? move : 0.f, state);
+    if (aurora_spm_widen_log_on() && !g_stage.Tippi() && std::fabs(x) > 0.7f && std::fabs(x) < 1.6f) Log(pose, x, seen, on ? move : 0.f, state);
     if (!on || move == 0.f) return;
     matrix = at;
     const float step = move * w / proj[0];  // along the camera's own right, in the world

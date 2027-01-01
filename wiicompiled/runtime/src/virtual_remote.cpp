@@ -951,7 +951,9 @@ void UpdatePointer(WiiRemoteInput::KpadSample& sample) {
                     // The later fit on the Switch's own glass (Nov 11: the game's gain measured
                     // 1.70 to 1.83 across, about 1.89 down from one hold). [touch] aim_x and aim_y
                     // in Config.toml, in thousandths, retune it for a phone without a new build.
-                    static const float kScaleX = static_cast<float>(RuntimeConfigFile::TouchSetting("aim_x", 575)) / 1000.0f;
+                    // Across, 575 put the light 1.09 times as far from the middle as the finger (13 stills of a
+                    // recording of Jan 1, both sides, 1.08 to 1.10), so it was off by half a finger near the edges.
+                    static const float kScaleX = static_cast<float>(RuntimeConfigFile::TouchSetting("aim_x", 527)) / 1000.0f;
                     static const float kScaleY = static_cast<float>(RuntimeConfigFile::TouchSetting("aim_y", 525)) / 1000.0f;
                     pos[0] *= kScaleX;
                     pos[1] *= kScaleY;

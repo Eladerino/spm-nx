@@ -12,6 +12,10 @@
 // scene starts on arrival are named (StagedFromTheStart). When the camera sets off or the scene ends, the actor
 // goes back to its own place.
 //
+// Tippi takes control from the player too, with the camera standing, and the pieces of the circle around her light are
+// drawn like actors: they passed the edge, were taken for waiting ones and sprang outward. So when control goes while
+// the pointer is up, that is her and not a scene, until the player has it back (her words come with the pointer gone).
+//
 // Positions are across the game's own 16:9 view, -1 to 1. No other header: tools/tests/run_host_tests.sh checks it.
 
 #include <cmath>
@@ -65,20 +69,29 @@ private:
 
 class Stage {
 public:
-    static constexpr uint32_t kActors = 512, kEaseFrames = 24, kArrivalFrames = 30, kForgetFrames = 30;
+    static constexpr uint32_t kActors = 512, kEaseFrames = 24, kArrivalFrames = 30, kForgetFrames = 30,
+                              kPointerFrames = 30;
     enum class Part : uint8_t { New, Onstage, Belongs, Waiting };
 
     void Map() {
-        for (Actor& a : actors_) a = {};
-        sinceArrival_ = 0;
+        Cut();
+        control_ = tippi_ = false;
     }
-    void Frame(bool playerHasControl, bool stagedFromTheStart) {
+    void Frame(bool playerHasControl, bool stagedFromTheStart, bool pointerUp = false) {
+        if (pointerUp) sincePointer_ = 0;
+        else if (sincePointer_ <= kPointerFrames) ++sincePointer_;
+        if (playerHasControl) tippi_ = false;
+        else if (control_ && sincePointer_ <= kPointerFrames) tippi_ = true;
         control_ = playerHasControl;
         staged_ = stagedFromTheStart;
         ++frame_;
         if (sinceArrival_ < kArrivalFrames) ++sinceArrival_;
     }
-    void Cut() { Map(); }  // another shot: whoever is in it is where it was framed
+    void Cut() {  // another shot: whoever is in it is where it was framed
+        for (Actor& a : actors_) a = {};
+        sinceArrival_ = 0;
+    }
+    bool Tippi() const { return tippi_; }
 
     // How far to move the drawing of an actor whose middle is at x. Any number of times a frame.
     float Offset(uint32_t actor, float x, float pictureEdge, Camera camera) {
@@ -103,7 +116,7 @@ private:
     };
 
     void Step(Actor& a, float x, float pictureEdge, bool still) {
-        const bool scene = !control_ && still;
+        const bool scene = !control_ && !tippi_ && still;
         if (!(std::fabs(x) > kStageEdge)) {
             a.part = Part::Onstage;
             a.out = 0.f;
@@ -123,8 +136,8 @@ private:
     }
 
     Actor actors_[kActors] = {};
-    bool control_ = true, staged_ = false;
-    uint32_t frame_ = 0, sinceArrival_ = 0;
+    bool control_ = false, staged_ = false, tippi_ = false;
+    uint32_t frame_ = 0, sinceArrival_ = 0, sincePointer_ = kPointerFrames + 1;
 };
 
 } // namespace StageWings

@@ -106,6 +106,60 @@ static void who(float edge) {
     }
 }
 
+// The circle around Tippi's light, as in the log of Jan 1: 16 pieces that go round it, drawn like actors, while the
+// player has no control and the camera stands.
+static float ring(Stage& s, float light, float edge, int frame) {
+    float most = 0.f;
+    for (uint32_t i = 0; i < 16; ++i) {
+        const float x = light + 0.32f * std::cos(0.02f * static_cast<float>(frame) + 0.3927f * static_cast<float>(i));
+        most = std::fmax(most, std::fabs(s.Offset(43 + i, x, edge, Camera::Still)));
+    }
+    return std::fmax(most, std::fabs(s.Offset(59, light, edge, Camera::Still)));  // the cross in the middle
+}
+static void tippi(float edge) {
+    for (const int late : {0, 2, 20}) {  // control goes a moment after the pointer comes up, or the pointer was brief
+        Stage s; s.Map();
+        run(s, 60, kPlay, 0.f, edge);
+        for (int i = 0; i < late; ++i) s.Frame(kPlay, false, i < 3);
+        float most = 0.f;
+        for (int i = 0; i < 600; ++i) {
+            s.Frame(kScene, false, i < 400 && late != 20);  // then her words, with the pointer gone
+            most = std::fmax(most, ring(s, -1.2f + 0.004f * static_cast<float>(i), edge, i));
+        }
+        expect(s.Tippi() && most == 0.f, "the circle around Tippi's light stays round", edge);
+        s.Frame(kPlay, false);
+        expect(!s.Tippi(), "she is put away", edge);
+        for (int i = 0; i < 60; ++i) s.Frame(kPlay, false);
+        s.Frame(kScene, false);
+        s.Offset(2, 0.5f, edge, Camera::Still);
+        s.Frame(kScene, false);
+        expect(!s.Tippi() && s.Offset(2, 0.9f, edge, Camera::Still) > 0.f, "the next scene has its wings back", edge);
+    }
+    {
+        Stage s; s.Map();
+        run(s, 60, kPlay, 0.f, edge);
+        run(s, 60, kScene, 0.f, edge);
+        for (int i = 0; i < 60; ++i) { s.Frame(kScene, false, true); s.Offset(2, 0.5f, edge, Camera::Still); }
+        s.Frame(kScene, false, true);
+        expect(!s.Tippi() && s.Offset(2, 0.9f, edge, Camera::Still) > 0.f, "touching the screen in a scene changes nothing", edge);
+    }
+    {
+        Stage s;
+        for (int i = 0; i < 60; ++i) s.Frame(kPlay, false, true);
+        s.Map();
+        s.Frame(kScene, true, true);
+        expect(!s.Tippi() && s.Offset(1, 1.03f, edge, Camera::Still) > 0.f, "nor does a finger held into Mario's house", edge);
+    }
+    {
+        Stage s; s.Map();
+        run(s, 60, kPlay, 0.f, edge);
+        s.Frame(kScene, false, true);
+        s.Cut();
+        s.Frame(kScene, false, true);
+        expect(s.Tippi(), "still her after a jump of the camera", edge);
+    }
+}
+
 static void camera() {
     bool take = false;
     CameraWatch c;
@@ -136,6 +190,7 @@ int main() {
     for (const float edge : {1.f, 1.125f, 1.219f, 1.344f}) {
         draw(edge);
         who(edge);
+        tippi(edge);
     }
     std::printf("stage_wings: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;
