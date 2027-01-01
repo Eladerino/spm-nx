@@ -639,7 +639,7 @@ final class TouchPadView extends View implements PadModel.Out, PadModel.Store {
         c.drawPath(inset, line);
         // The light is at the top left: leaning that way the paper catches it, the other way it dims.
         final float lit = -(tilt.x() * 0.6f + tilt.y() * 0.8f);
-        fill.setColor(lit > 0 ? Color.argb(Math.round(90 * lit), 255, 255, 255) : Color.argb(Math.round(-40 * lit), 58, 40, 34));
+        fill.setColor(lit > 0 ? Color.argb(Math.round(60 * lit), 255, 255, 255) : Color.argb(Math.round(-28 * lit), 58, 40, 34));
         c.drawPath(cut, fill);
         line.setColor(BROWN);
         line.setStrokeWidth(Math.max(1.6f * dp, r * 0.026f));

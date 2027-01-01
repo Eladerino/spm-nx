@@ -8,7 +8,9 @@ package com.wiicompiled.spm;
  */
 final class PadTilt {
     /** Radians at a full lean. */
-    static final float LEAN = 0.36f;
+    static final float LEAN = 0.23f;
+    /** How much of its height above the table an edge loses, or the far one gains. */
+    static final float DROP = 0.7f;
     /** How far the eye is, in shares of the cross's radius: less is a stronger perspective. */
     private static final float EYE = 3f;
     private static final float TAU_MS = 32f, DIAGONAL = 0.70710678f;
@@ -60,12 +62,12 @@ final class PadTilt {
 
     /**
      * The same corners of its shadow, which falls (offX, offY) from a flat cross: at the pressed
-     * edge it closes up, as that edge is down on the table, and under the lifted one it spreads.
+     * edge it closes up, as that edge is nearly down on the table, and under the lifted one it spreads.
      */
     void shadow(float cx, float cy, float r, float offX, float offY, float[] out) {
         face(cx, cy, r, out);
         for (int n = 0; n < 4; ++n) {
-            final float high = 1f - cornerX(n) * x - cornerY(n) * y;
+            final float high = 1f - DROP * (cornerX(n) * x + cornerY(n) * y);
             out[2 * n] += offX * high;
             out[2 * n + 1] += offY * high;
         }

@@ -55,16 +55,16 @@ public final class PadTiltTest {
             final int far = (way + 2) % 4, side = (way + 1) % 4, other = (way + 3) % 4;
             check(near(t.amount(), 1f), "a full lean, way " + way);
             t.face(0, 0, 1, c);
-            check(reach(c, way) < 0.9f, "the pressed edge goes away, way " + way + ": " + reach(c, way));
-            check(reach(c, far) > 1f && reach(c, far) < 1.15f, "the far edge comes up, way " + way + ": " + reach(c, far));
-            check(edge(c, way) < edge(c, far) - 0.3f, "and is drawn bigger, way " + way);
+            check(reach(c, way) > 0.88f && reach(c, way) < 0.93f, "the pressed edge goes away, way " + way + ": " + reach(c, way));
+            check(reach(c, far) > 1.03f && reach(c, far) < 1.15f, "the far edge comes up, way " + way + ": " + reach(c, far));
+            check(edge(c, way) < edge(c, far) - 0.25f, "and is drawn bigger, way " + way);
             check(near(reach(c, side), reach(c, other)), "no lean to either side, way " + way);
             t.shadow(0, 0, 1, 0.3f, 0.3f, s);
             final float[] none = new float[8];
             t.shadow(0, 0, 1, 0, 0, none);
             final int a = new int[] {1, 2, 3, 0}[way], b = (a + 1) % 4, e = (a + 2) % 4;
-            check(near(s[2 * a], none[2 * a]) && near(s[2 * b + 1], none[2 * b + 1]), "no shadow past the pressed edge, way " + way);
-            check(near(s[2 * e], none[2 * e] + 0.6f), "twice the shadow under the lifted one, way " + way);
+            check(near(s[2 * a], none[2 * a] + 0.09f) && near(s[2 * b + 1], none[2 * b + 1] + 0.09f), "little shadow past the pressed edge, way " + way);
+            check(near(s[2 * e], none[2 * e] + 0.51f), "more shadow under the lifted one, way " + way);
         }
 
         final int[][] corners = {{U | L, 0}, {U | R, 1}, {D | R, 2}, {D | L, 3}};
@@ -74,7 +74,7 @@ public final class PadTiltTest {
             t.face(0, 0, 1, c);
             final int n = k[1], f = (n + 2) % 4, p = (n + 1) % 4, q = (n + 3) % 4;
             final double down = Math.hypot(c[2 * n], c[2 * n + 1]), up = Math.hypot(c[2 * f], c[2 * f + 1]);
-            check(down < 1.25 && up > 1.45, "toward the corner between the two ways, " + n + ": " + down + " " + up);
+            check(down < 1.33 && up > 1.45, "toward the corner between the two ways, " + n + ": " + down + " " + up);
             check(near((float) Math.hypot(c[2 * p], c[2 * p + 1]), (float) Math.hypot(c[2 * q], c[2 * q + 1])), "evenly, " + n);
         }
         check(leaning(L | R).amount() == 0f && leaning(U | D).amount() == 0f, "two opposite ways stay flat");
