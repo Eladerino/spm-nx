@@ -656,6 +656,9 @@ void GXCopyTex(void* dest, GXBool clear) {
   handle.width = logicalDstWidth;
   handle.height = logicalDstHeight;
   handle.format = texCopyFmt;
+  handle.wholeScreen = !g_gxState.texCopySrcRenderSpace &&
+                       aurora::gx::spm::whole_screen(copySpan, static_cast<float>(aurora::gx::logical_fb_size().x)) &&
+                       g_gxState.texCopySrc.height >= 440;
   handle.dataSize = GXGetTexBufferSize(static_cast<u16>(logicalDstWidth), static_cast<u16>(logicalDstHeight), texCopyFmt, GX_FALSE, 0);
   aurora::gx::notify_copy_texture_created();
   g_gxState.copyTextures[dest] = handle;

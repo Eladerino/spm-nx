@@ -16,6 +16,8 @@ static void near(float got, float want, const char* what, float aspect, float sl
   std::printf("FAILED %s at %.3f: got %.3f, wanted %.3f\n", what, aspect, got, want);
 }
 
+static void check_true(bool ok, const char* what, float aspect) { near(ok ? 1.f : 0.f, 1.f, what, aspect); }
+
 constexpr float kWidth = 640.f;
 static float kPort = 640.f, kCentre = 320.f;  // the game's screen: SPM's is 608 of the EFB's 640 columns
 // Where a point the game puts at screen x ends up in the picture, through a camera with this factor.
@@ -96,6 +98,10 @@ static void check_reach(float widen) {
   };
   const float w = widen;
   expect("backdrop", {-1.f, -1.f, 1.f, 1.f}, false, false, -1.f, 1.f);
+  expect("title backdrop, 456 of 480 lines", {-1.008f, -1.f, 1.008f, 0.95f}, true, false, -1.008f, 1.008f);
+  expect("one just short of the sides", {-0.932f, -1.f, 0.932f, 0.96f}, true, false, widen < 1.f ? -1.f : -0.932f,
+         widen < 1.f ? 1.f : 0.932f);
+  expect("a wall in the scene that happens to span it", {-0.94f, -1.f, 0.94f, 0.96f}, false, false, -0.94f * w, 0.94f * w);
   expect("fade", {-1.f, -1.f, 1.f, 1.f}, true, true, -1.f, 1.f);
   expect("close-up sprite keeps its shape", {-1.1f, -1.4f, 1.1f, 1.4f}, false, false, -1.1f * w, 1.1f * w);
   const float big = 1.1f * w < 1.f ? 1.f : 1.1f * w;
@@ -114,6 +120,29 @@ static void check_reach(float widen) {
   expect("ground in the scene stays", {-1.f, -1.f, 1.f, -0.5f}, false, true, -w, w);
 }
 
+// Pictures on a fill stretched over the whole picture: fitted ones stretch with it, placed ones keep their place.
+static void check_pictures(float widen) {
+  check_true(picture_fits(0.f, 1.f) && picture_fits(1.f, 0.f) && picture_fits(0.f, 0.95f), "a picture made for the fill", widen);
+  check_true(!picture_fits(-1.2f, 2.2f) && !picture_fits(0.3f, 0.7f) && !picture_fits(0.5f, 1.5f), "a picture placed on it", widen);
+  // Tippi's light: a round picture 0.4 of the view wide on a sheet over the whole view, its middle where she points.
+  for (const ViewBox& box : {ViewBox{-1.f, -1.f, 1.f, 1.f}, ViewBox{-1.1f, -1.1f, 1.1f, 1.1f}})
+    for (const float pointed : {-1.1f, -0.9f, 0.f, 0.35f, 1.04f}) {
+      const Reach reach = reach_edges(box, widen, true, false, true);
+      const auto light = [&](float x) { return (x - pointed) / 0.4f + 0.5f; };  // across the picture, 0 to 1
+      const float sLeft = light(box.left), sRight = light(box.right);
+      const Place place = keep_place(box, reach, widen, sLeft, sRight);
+      const float from = reach.changed ? reach.scale * box.left + reach.shift : box.left * widen;
+      const float to = reach.changed ? reach.scale * box.right + reach.shift : box.right * widen;
+      if (!reach.changed) continue;
+      const auto seen = [&](float x) {  // the light's coordinate at x of the wide picture
+        const float s = sLeft + (sRight - sLeft) * (x - from) / (to - from);
+        return place.scale * s + place.shift;
+      };
+      near(seen(pointed * widen), 0.5f, "the light is where she points", widen, 0.001f);
+      near(seen((pointed + 0.2f) * widen), 1.f, "and as wide as the view makes it", widen, 0.001f);
+    }
+}
+
 // What the log calls sized for 4:3, in the game's own 16:9 view.
 static void check_4x3() {
   const auto expect = [](const char* what, const ViewBox& box, bool want) {
@@ -128,7 +157,10 @@ static void check_4x3() {
 
 int main() {
   check_4x3();
-  for (const float widen : {1.f, 0.889f, 0.821f, 0.744f}) check_reach(widen);
+  for (const float widen : {1.f, 0.889f, 0.821f, 0.744f}) {
+    check_reach(widen);
+    check_pictures(widen);
+  }
   // 4:3 and 16:10 tablets, 16:9, 18:9, the S25's 19.5:9 whole and without a cutout strip on one side, 21:9, 2.39:1.
   for (const float surface : {4.f / 3.f, 1.6f, 16.f / 9.f, 2.f, 2340.f / 1080.f, (2340.f - 90.f) / 1080.f, 21.f / 9.f, 2.39f})
     for (const float port : {640.f, 608.f}) {

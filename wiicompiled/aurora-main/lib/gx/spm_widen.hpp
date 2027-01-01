@@ -131,8 +131,14 @@ inline Reach reach_edges(const ViewBox& box, float widen, bool overlay, bool pla
   const bool left = box.left <= -edge, right = box.right >= edge;
   const bool whole = left && right && box.bottom <= -edge && box.top >= edge;
   // A fill made for the view (backdrop, sky, fade, curtain): the whole picture. Larger ones may be close-up
-  // sprites, which must not change shape.
-  if (whole && box.left >= -1.05f && box.right <= 1.05f) return {true, 1.f, 0.f};
+  // sprites, which must not change shape. The title screen's backdrop stops 2% short of the top.
+  const bool tall = box.bottom <= -0.93f && box.top >= 0.93f;
+  if (left && right && tall && box.left >= -1.05f && box.right <= 1.05f) return {true, 1.f, 0.f};
+  // One drawn over everything that stops just short of both sides too.
+  if (overlay && tall && box.left <= -0.92f && box.right >= 0.92f && box.left >= -1.05f && box.right <= 1.05f) {
+    const float scale = 2.f / (box.right - box.left);
+    return {true, scale, -1.f - scale * box.left};
+  }
   // Drawn over everything: a larger fill that still stops short, and plain bars and panels from an edge (letterbox
   // bars, curtains closing from the sides). The edge they reach goes out; their other edge stays with the view.
   if (!overlay || !(whole || (plain && (left || right)))) return {};
@@ -141,6 +147,27 @@ inline Reach reach_edges(const ViewBox& box, float widen, bool overlay, bool pla
   if (toLeft == inLeft && toRight == inRight) return {};
   const float scale = (toRight - toLeft) / (box.right - box.left);
   return {true, scale, toLeft - scale * box.left};
+}
+
+// A picture on a fill that reach_edges stretched, drawn over everything. One made to fit the fill (a backdrop, a copy
+// of the screen) stretches with it. One that is placed somewhere on it does not: Tippi's light is a round hole in a
+// dark sheet over the screen, and stretched it was an oval that ran ahead of her pointer toward the sides. That one
+// keeps its place and shape in the view, and the sheet shows more of it to the sides.
+// `uLeft`, `uRight`: the texture coordinate at the fill's left and right edge, as the texture is read.
+inline bool picture_fits(float uLeft, float uRight) {
+  const float low = uLeft < uRight ? uLeft : uRight, high = uLeft < uRight ? uRight : uLeft;
+  return low > -0.03f && low < 0.03f && high > 0.9f && high < 1.03f;
+}
+
+struct Place {  // the coordinate s that goes into the texture matrix becomes scale * s + shift
+  float scale = 1.f, shift = 0.f;
+};
+
+// `sLeft`, `sRight`: that coordinate at the fill's edges, box.left and box.right of the game's own view.
+inline Place keep_place(const ViewBox& box, const Reach& reach, float widen, float sLeft, float sRight) {
+  const float slope = (sRight - sLeft) / (box.right - box.left), middle = sLeft - slope * box.left;
+  const float scale = reach.scale / widen;
+  return {scale, slope * reach.shift / widen + middle * (1.f - scale)};
 }
 
 } // namespace aurora::gx::spm
