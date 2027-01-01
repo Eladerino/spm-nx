@@ -2,6 +2,7 @@ extern "C" unsigned g_spmAudit[8];
 extern "C" { void aurora_spm_widen_log_map(const char* map); bool aurora_spm_widen_log_on(); }
 struct CpuContext;
 void SpmStageWingsFrame(CpuContext* cpu);  // spm_stage_wings.cpp
+void SpmEdgeProbeFrame(CpuContext* cpu);   // spm_edge_probe.cpp, a PC test
 extern "C" unsigned g_spmGameClear;
 extern "C" int g_spmSweepDump;
 #include "spm_map_sweep.h"
@@ -1211,6 +1212,7 @@ void Tick(CpuContext* cpu, uint32_t presentedFrames) {
     TrackPlace(cpu, presentedFrames);
     SceneLogStep(cpu, presentedFrames);
     SpmStageWingsFrame(cpu);
+    SpmEdgeProbeFrame(cpu);
     ClocksStep(presentedFrames);
     FrancisRevealFix(presentedFrames);
     Gn2IntroWaitFix(presentedFrames);

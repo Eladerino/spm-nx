@@ -8,6 +8,7 @@ param(
     [switch]$SkipTools,
     [switch]$SkipTranslate,
     [switch]$ConfigureOnly,
+    [switch]$EdgeProbe,  # a test tree only: counts every call for tools\edge-probe.py, far too slow to play or to copy a phone build from
     [switch]$Pal     # the PAL region module (R8PP01): projects\spm\pal, built in wiicompiled\pal, output Play\engine_pal.dll
 )
 $ErrorActionPreference = 'Stop'
@@ -128,6 +129,12 @@ if (-not $Pal) {
         $ErrorActionPreference = 'Stop'
     }
     if ($patched) { Set-Status 'stage wings: hooked' } else { Set-Status 'stage wings: NOT hooked, SPM_WINGS will do nothing (see build-logs\stage-wings.log)' }
+}
+
+if ($EdgeProbe) {
+    $py = Get-Command py, python -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $py) { throw 'python was not found on PATH (needed for -EdgeProbe).' }
+    Invoke-Step 'edge-probe' $py.Source @((Join-Path $root 'tools\patch-edge-probe.py'), (Join-Path $workspace 'generated')) $root
 }
 
 # 3. Configure and compile with the portable toolchain on a scrubbed PATH
