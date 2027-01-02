@@ -18,6 +18,14 @@
 //                bindingCount x {u8 kind, u8 slot, u8 group, u8 binding, u16 samplerGroup,
 //                                u8 samplerBinding, u8 0},
 //                DKSH bytes (the rest)}
+// The card folder this build owns: the normal build's /switch/spm-nx, or the
+// trainer build's own folder (SPM_TRAINER, set by switch/cmake/SpmSwitch.cmake).
+// Every save, config, cache, log and profile path hangs off this root, so a
+// trainer build can never touch the normal build's folder.
+#ifndef SPM_APP_ROOT
+#define SPM_APP_ROOT "/switch/spm-nx"
+#endif
+
 #include "spm_worker_blocked.h"
 #include "dk.h"
 
@@ -34,12 +42,12 @@
 namespace swdk {
 namespace {
 
-constexpr const char* kCachePath = "/switch/spm-nx/UserData/dksh_cache.bin";
+constexpr const char* kCachePath = SPM_APP_ROOT "/UserData/dksh_cache.bin";
 // The settings menu's "Clear shader cache" row leaves this sentinel (the
 // path is hardcoded there too); shaders_init consumes it. See there for why
 // the cache is deleted at startup and not when the row is pressed.
-constexpr const char* kClearPath = "/switch/spm-nx/UserData/dksh_cache.clear";
-constexpr const char* kFailDir = "/switch/spm-nx/UserData/Logs";
+constexpr const char* kClearPath = SPM_APP_ROOT "/UserData/dksh_cache.clear";
+constexpr const char* kFailDir = SPM_APP_ROOT "/UserData/Logs";
 constexpr char kMagic[8] = {'S', 'P', 'M', 'D', 'K', 'S', 'H', '1'};
 constexpr uint32_t kRecordMagic = 0x44434552;  // "RECD"
 constexpr char kCompilerName[] = "uam 1.1.0 (devkitPro/uam 5a5afc2) + switch/uam/PATCHES.md 1-9";

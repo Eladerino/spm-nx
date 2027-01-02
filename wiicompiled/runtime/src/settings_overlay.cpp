@@ -1,3 +1,11 @@
+// The card folder this build owns: the normal build's /switch/spm-nx, or the
+// trainer build's own folder (SPM_TRAINER, set by switch/cmake/SpmSwitch.cmake).
+// Every save, config, cache, log and profile path hangs off this root, so a
+// trainer build can never touch the normal build's folder.
+#ifndef SPM_APP_ROOT
+#define SPM_APP_ROOT "/switch/spm-nx"
+#endif
+
 #include "fps_counter.h"
 #include "frontend/runtime_mode.h"
 #include <aurora/aurora.h>
@@ -4789,7 +4797,7 @@ void WriteDiagFileBack() {
     const std::string path = swdk::diag_path();
     const char* const kPath = path.c_str();
 #else
-    constexpr const char* kPath = "/switch/spm-nx/UserData/dk_diag.txt";
+    constexpr const char* kPath = SPM_APP_ROOT "/UserData/dk_diag.txt";
 #endif
     std::string existing;
     if (FILE* in = std::fopen(kPath, "rb")) {
@@ -5600,7 +5608,7 @@ std::vector<OptRow> OptionsRows(int tab) {
 #else
         if (mods.empty()) {
             rows.push_back({"No mods installed", "", [](int) {},
-                            "Put a mod's .zip or folder in switch/spm-nx/UserData/mods on the SD card. It installs and shows up here on the next start."});
+                            "Put a mod's .zip or folder in " SPM_APP_ROOT "/UserData/mods on the SD card. It installs and shows up here on the next start."});
         }
 #endif
 #endif
@@ -5672,7 +5680,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                 RuntimeConfigFile::PathToUtf8(RuntimeConfigFile::ApplicationDataDirectory() / "shader_cache.clear");
             FILE* file = std::fopen(sentinel.c_str(), "w");
 #else
-            FILE* file = std::fopen("/switch/spm-nx/UserData/dksh_cache.clear", "w");
+            FILE* file = std::fopen(SPM_APP_ROOT "/UserData/dksh_cache.clear", "w");
 #endif
             if (file != nullptr) {
                 std::fclose(file);

@@ -9,6 +9,9 @@
 # capture build also records the training manifest into pgo/ at the repo root), pgo-use
 # (SPM_PGO_USE: merges the .profraw files in pgo/ with llvm-profdata, builds with the profile,
 # then enforces the function-level fit check in pgo-fit-check.py before staging anything).
+# trainer (SPM_PGO_INSTRUMENT + SPM_PGO_ALL + SPM_TRAINER) is the capture build in its
+# own card folder, /switch/spm-nx-trainer, with the updater disabled: the build that
+# ships beside a release so players can record profiles on their own consoles.
 # --audit compiles only the runtime's sources for the Switch (no game, no Dawn, no network beyond the
 # SDL/ImGui header downloads): the quick check after an upstream merge.
 # Sources are copied to ~/spm-switch first. Output: ~/spm-switch/build/spm-nx.nro
@@ -138,7 +141,8 @@ if [[ -n $variant ]]; then
         pgo) extra+=(-DSPM_PGO_INSTRUMENT=ON -DSPM_PGO_ALL=ON) ;;
         pgo-use) extra+=(-DSPM_PGO_USE=ON -DSPM_PGO_PROFILE=/work/pgo/spm.profdata) ;;
         pgo-use-fcvt) extra+=(-DSPM_PGO_USE=ON -DSPM_PGO_PROFILE=/work/pgo/spm.profdata -DSPM_FCVT_FZ=ON) ;;
-        *) echo "unknown variant $variant (hotcold|o3|hotcold-o3|pgo|pgo-use|pgo-use-fcvt)" >&2; exit 1 ;;
+        trainer) extra+=(-DSPM_PGO_INSTRUMENT=ON -DSPM_PGO_ALL=ON -DSPM_TRAINER=ON) ;;
+        *) echo "unknown variant $variant (hotcold|o3|hotcold-o3|pgo|pgo-use|pgo-use-fcvt|trainer)" >&2; exit 1 ;;
     esac
 fi
 

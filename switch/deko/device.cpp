@@ -7,6 +7,14 @@
 // after Dawn's device, before Aurora creates any texture or buffer, so that every one of them gets
 // its deko3d shadow (wgpu_objects.cpp). The swapchain is three RGBA8 images of 1280x720 on the
 // default window; the present (wgpu_encode.cpp) scales Aurora's finished picture into one of them.
+// The card folder this build owns: the normal build's /switch/spm-nx, or the
+// trainer build's own folder (SPM_TRAINER, set by switch/cmake/SpmSwitch.cmake).
+// Every save, config, cache, log and profile path hangs off this root, so a
+// trainer build can never touch the normal build's folder.
+#ifndef SPM_APP_ROOT
+#define SPM_APP_ROOT "/switch/spm-nx"
+#endif
+
 #include <switch.h>
 #include <unistd.h>
 
@@ -344,7 +352,7 @@ bool ab_arm() {
 // The diagnostic switches (dk.h): UserData/dk_diag.txt, read once here (format at diag_read_file).
 // The active set is logged so a test log always says which switches the run used.
 void diag_init() {
-    if (FILE* f = std::fopen("/switch/spm-nx/UserData/dk_diag.txt", "r")) {
+    if (FILE* f = std::fopen(SPM_APP_ROOT "/UserData/dk_diag.txt", "r")) {
         diag_read_file(f);
         std::fclose(f);
     } else {
@@ -612,14 +620,14 @@ void diag_cmd_poll() {
     if (!g_diag.dkCmd && !g_diag.picDump && !g_diag.bufDump && !g_diag.texDump && !g_diag.shaderDump &&
         !g_diag.perfTimer && !g_diag.profile && !g_diag.mtxLog && !g_diag.uvLog)
         return;
-    FILE* f = std::fopen("/switch/spm-nx/UserData/dk_cmd.txt", "r");
+    FILE* f = std::fopen(SPM_APP_ROOT "/UserData/dk_cmd.txt", "r");
     if (!f) return;
     char cmd[256];
     const bool got = std::fgets(cmd, sizeof(cmd), f) != nullptr;
     std::fclose(f);
     // Truncate before executing: a command that logs heavily must not meet itself again at
     // the next present.
-    if (FILE* t = std::fopen("/switch/spm-nx/UserData/dk_cmd.txt", "w")) std::fclose(t);
+    if (FILE* t = std::fopen(SPM_APP_ROOT "/UserData/dk_cmd.txt", "w")) std::fclose(t);
     if (!got) return;
     // One line: drop the newline and any trailing whitespace.
     size_t len = std::strlen(cmd);

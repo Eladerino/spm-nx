@@ -3,6 +3,14 @@
 // (the host fixtures link this file on its own); the Switch glue after it
 // owns the diag handshakes, the UserData/Logs/ file and the stderr lines.
 
+// The card folder this build owns: the normal build's /switch/spm-nx, or the
+// trainer build's own folder (SPM_TRAINER, set by switch/cmake/SpmSwitch.cmake).
+// Every save, config, cache, log and profile path hangs off this root, so a
+// trainer build can never touch the normal build's folder.
+#ifndef SPM_APP_ROOT
+#define SPM_APP_ROOT "/switch/spm-nx"
+#endif
+
 #include "input_recorder.h"
 
 #include "wii_remote_input.h"
@@ -362,7 +370,7 @@ std::string LogsDir() {
     if (const char* data = std::getenv("WIICOMPILED_DATA_DIR"); data && *data)
         return std::string(data) + "/Logs";
 #if defined(__SWITCH__)
-    return "/switch/spm-nx/UserData/Logs";
+    return SPM_APP_ROOT "/UserData/Logs";
 #else
     return "UserData/Logs";
 #endif

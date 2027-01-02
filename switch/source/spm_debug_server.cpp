@@ -31,6 +31,14 @@
 // the whole session, boot lines included, without touching any of the game's log call
 // sites. The pump and the core's threads run at the lowest thread priority (0x3B): a
 // scripted run must never take time from the game it is measuring.
+// The card folder this build owns: the normal build's /switch/spm-nx, or the
+// trainer build's own folder (SPM_TRAINER, set by switch/cmake/SpmSwitch.cmake).
+// Every save, config, cache, log and profile path hangs off this root, so a
+// trainer build can never touch the normal build's folder.
+#ifndef SPM_APP_ROOT
+#define SPM_APP_ROOT "/switch/spm-nx"
+#endif
+
 #include "debug_server.h"
 
 #include <algorithm>
@@ -444,10 +452,10 @@ extern "C" void spm_debug_server_boot(bool enabled) {
     using namespace SpmDebugServer;
     if (!enabled || g_booted.exchange(true)) return;
 #ifdef __SWITCH__
-    g_root = "/switch/spm-nx";
+    g_root = SPM_APP_ROOT;
 #else
     const char* e = std::getenv("SPM_DEBUG_ROOT");
-    g_root = e && *e ? e : "/switch/spm-nx";
+    g_root = e && *e ? e : SPM_APP_ROOT;
 #endif
     // The pump replays the log file from its start, so the stream covers the boot too;
     // keep_log covers the window between here and start().

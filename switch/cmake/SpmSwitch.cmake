@@ -133,6 +133,19 @@ option(SPM_SWITCH_CHECKED_GUEST_MEMORY "Switch: check every guest memory access 
 # its frame rates are never quoted, and no profile is used in this change.
 option(SPM_PGO_INSTRUMENT "Switch: instrumented PGO capture build (counts to UserData/pgo)" OFF)
 option(SPM_PGO_ALL "Switch: with SPM_PGO_INSTRUMENT, also instrument the runtime and Aurora" OFF)
+# The trainer build: a PGO capture build that lives in its own card folder
+# (/switch/spm-nx-trainer) with its own UserData, so it can sit beside the normal
+# build on a contributor's card and never read or write the normal build's saves,
+# settings, caches or logs. Its updater is disabled (updater_horizon.cpp), and its
+# NACP name and version say Trainer. SPM_APP_ROOT is the one definition every
+# card path in the Switch layer hangs off (default: the normal folder).
+option(SPM_TRAINER "Switch: trainer build (own card folder, updater disabled)" OFF)
+if(SPM_TRAINER)
+    add_compile_definitions(SPM_TRAINER=1)
+    add_compile_definitions(SPM_APP_ROOT="/switch/spm-nx-trainer")
+else()
+    add_compile_definitions(SPM_APP_ROOT="/switch/spm-nx")
+endif()
 # The other half of spec E: a build that consumes a trained profile. SPM_PGO_PROFILE is the
 # merged .profdata (llvm-profdata output over the capture build's .profraw files), given as a
 # path the build machine sees; build-switch.sh's pgo-use variant merges into the build tree
@@ -583,8 +596,14 @@ function(spm_switch_configure_products)
     # whose objects WiiCompiled only pulls in -- a definition on WiiCompiled alone would
     # never reach the glue's translation unit, so the same definition goes there too.
     target_compile_definitions(mkw_runtime_common PRIVATE SPM_BAKED_VERSION=${SPM_VERSION})
+    set(SPM_NACP_NAME "Super Paper Mario NX")
+    set(SPM_NACP_VERSION "${SPM_VERSION}")
+    if(SPM_TRAINER)
+        set(SPM_NACP_NAME "Super Paper Mario NX (Trainer)")
+        set(SPM_NACP_VERSION "${SPM_VERSION}-trainer")
+    endif()
     nx_generate_nacp("${CMAKE_BINARY_DIR}/${SPM_SWITCH_NRO_NAME}.nacp"
-        NAME "Super Paper Mario NX" AUTHOR "Eladerino + josiahg2502-glitch" VERSION "${SPM_VERSION}")
+        NAME "${SPM_NACP_NAME}" AUTHOR "Eladerino + josiahg2502-glitch" VERSION "${SPM_NACP_VERSION}")
     nx_create_nro(WiiCompiled
         OUTPUT "${CMAKE_BINARY_DIR}/${SPM_SWITCH_NRO_NAME}.nro"
         NACP "${CMAKE_BINARY_DIR}/${SPM_SWITCH_NRO_NAME}.nacp")

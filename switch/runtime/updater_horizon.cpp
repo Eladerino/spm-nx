@@ -9,6 +9,14 @@
 // for its button_icons/) and game/ are Deny, everything else in the release zip
 // Overwrites, NRO last (core-side).
 
+// The card folder this build owns: the normal build's /switch/spm-nx, or the
+// trainer build's own folder (SPM_TRAINER, set by switch/cmake/SpmSwitch.cmake).
+// Every save, config, cache, log and profile path hangs off this root, so a
+// trainer build can never touch the normal build's folder.
+#ifndef SPM_APP_ROOT
+#define SPM_APP_ROOT "/switch/spm-nx"
+#endif
+
 #include "updater.h"
 
 #include "aurora_events.h"  // ExitForAuroraWindowClose(): the clean shutdown route (§4)
@@ -39,7 +47,7 @@ namespace {
 const std::string& InstallRoot() {
     static const std::string root = [] {
         const char* env = std::getenv("WIICOMPILED_RUNTIME_DIR");
-        return std::string(env != nullptr && env[0] != '\0' ? env : "/switch/spm-nx");
+        return std::string(env != nullptr && env[0] != '\0' ? env : SPM_APP_ROOT);
     }();
     return root;
 }
@@ -108,6 +116,10 @@ void ObserveApplied() {
 } // namespace
 
 void Start() {
+#if defined(SPM_TRAINER)
+    return;  // the trainer never updates: it lives in its own folder, and it must
+             // not be able to replace itself with the normal build
+#endif
     // init() only: stores the config in the core. No check, no thread, no sockets --
     // the menu-triggered-only rule overrides the desktop updater's boot check,
     // so the existing call site in InitializeRuntimeSettings() stays and stays inert.
@@ -138,6 +150,9 @@ void Start() {
 }
 
 State GetState() {
+#if defined(SPM_TRAINER)
+    return State::Off;
+#endif
     const selfupd::Status st = selfupd::status();
     switch (st.state) {
     case selfupd::State::Checking: return State::Checking;
@@ -158,11 +173,20 @@ State GetState() {
     }
 }
 
-std::string Current() { return SPM_UPD_STR(SPM_BAKED_VERSION); }
+std::string Current() {
+#if defined(SPM_TRAINER)
+    return {};  // no baked version, so the menu shows no update rows at all
+#else
+    return SPM_UPD_STR(SPM_BAKED_VERSION);
+#endif
+}
 
 std::string Latest() { return selfupd::status().latest; }
 
 void Install() {
+#if defined(SPM_TRAINER)
+    return;
+#endif
     // The row tap, dispatched on the CORE state (the header folds Idle into Off,
     // so the dispatch needs the core's Idle/UpToDate/Failed distinction).
     switch (selfupd::status().state) {

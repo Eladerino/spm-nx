@@ -23,6 +23,14 @@
 //   - a render pass ends with a fragments barrier and an invalidated texture cache (the next pass
 //     samples what this one drew);
 //   - a compute pass ends with a full barrier.
+// The card folder this build owns: the normal build's /switch/spm-nx, or the
+// trainer build's own folder (SPM_TRAINER, set by switch/cmake/SpmSwitch.cmake).
+// Every save, config, cache, log and profile path hangs off this root, so a
+// trainer build can never touch the normal build's folder.
+#ifndef SPM_APP_ROOT
+#define SPM_APP_ROOT "/switch/spm-nx"
+#endif
+
 #include "spm_worker_blocked.h"
 #include "wgpu_objects.hpp"
 
@@ -839,7 +847,7 @@ void tex_dump_maybe(uint64_t presentCall) {
             }
             const bool pixels = !t.fmt.compressed && t.fmt.blockBytes == 4;
             char path[128];
-            std::snprintf(path, sizeof(path), "/switch/spm-nx/UserData/Logs/texdump_p%llu_%u_%ux%u_f%u_m%u.%s",
+            std::snprintf(path, sizeof(path), SPM_APP_ROOT "/UserData/Logs/texdump_p%llu_%u_%ux%u_f%u_m%u.%s",
                           (unsigned long long)presentCall, dumped, t.width, t.height, unsigned(t.wformat),
                           level, pixels ? "ppm" : "bin");
             FILE* f = std::fopen(path, "wb");

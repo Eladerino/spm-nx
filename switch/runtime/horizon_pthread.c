@@ -19,6 +19,14 @@
 //   and kernel thread are freed then).
 //
 // SwitchWaker's version also keeps a thread registry for its performance lines; not needed yet.
+// The card folder this build owns: the normal build's /switch/spm-nx, or the
+// trainer build's own folder (SPM_TRAINER, set by switch/cmake/SpmSwitch.cmake).
+// Every save, config, cache, log and profile path hangs off this root, so a
+// trainer build can never touch the normal build's folder.
+#ifndef SPM_APP_ROOT
+#define SPM_APP_ROOT "/switch/spm-nx"
+#endif
+
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -52,7 +60,7 @@ static int guestcore_enabled(void)
     if (cached >= 0)
         return cached;
     int on = 0;
-    FILE* f = fopen("/switch/spm-nx/UserData/dk_diag.txt", "r");
+    FILE* f = fopen(SPM_APP_ROOT "/UserData/dk_diag.txt", "r");
     if (f != NULL) {
         char line[256];
         while (fgets(line, sizeof line, f) != NULL) {

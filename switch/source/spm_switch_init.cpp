@@ -10,6 +10,14 @@
 //   - BSD sockets (netplay, nxlink) when the network is up;
 //   - a crash handler: a data abort or other exception writes its registers, the NRO's load address
 //     and a backtrace to UserData/Logs/crash.txt.
+// The card folder this build owns: the normal build's /switch/spm-nx, or the
+// trainer build's own folder (SPM_TRAINER, set by switch/cmake/SpmSwitch.cmake).
+// Every save, config, cache, log and profile path hangs off this root, so a
+// trainer build can never touch the normal build's folder.
+#ifndef SPM_APP_ROOT
+#define SPM_APP_ROOT "/switch/spm-nx"
+#endif
+
 #include <switch.h>
 
 #include <atomic>
@@ -32,19 +40,19 @@ namespace {
 // is the same place, and it is an absolute path to std::filesystem and sqlite. With the prefix both
 // treat the path as relative: std::filesystem::create_directories tries to make "sdmc:" and fails
 // (the NAND folders), and sqlite's unix VFS looks for "/sdmc:" (Aurora's caches).
-constexpr const char* kRoot = "/switch/spm-nx";
-constexpr const char* kUserData = "/switch/spm-nx/UserData";
-constexpr const char* kLogs = "/switch/spm-nx/UserData/Logs";
-constexpr const char* kStderrLog = "/switch/spm-nx/UserData/Logs/stderr.log";
+constexpr const char* kRoot = SPM_APP_ROOT;
+constexpr const char* kUserData = SPM_APP_ROOT "/UserData";
+constexpr const char* kLogs = SPM_APP_ROOT "/UserData/Logs";
+constexpr const char* kStderrLog = SPM_APP_ROOT "/UserData/Logs/stderr.log";
 // The previous run's log, and the staging file rotation verifies before it replaces that log
 // (switch/include/spm_stderr_rotation.h). Reporters often relaunch before copying the log off the
 // card, and a fresh stderr.log then holds a clean session instead of the one that crashed.
-constexpr const char* kStderrPrevLog = "/switch/spm-nx/UserData/Logs/stderr.prev.log";
-constexpr const char* kStderrPrevStaging = "/switch/spm-nx/UserData/Logs/stderr.prev.tmp";
+constexpr const char* kStderrPrevLog = SPM_APP_ROOT "/UserData/Logs/stderr.prev.log";
+constexpr const char* kStderrPrevStaging = SPM_APP_ROOT "/UserData/Logs/stderr.prev.tmp";
 
 // The crash report goes to its own file through write(): through stderr it came out interleaved with,
 // and overwritten by, the other threads' log lines (boot 6).
-constexpr const char* kCrashLog = "/switch/spm-nx/UserData/Logs/crash.txt";
+constexpr const char* kCrashLog = SPM_APP_ROOT "/UserData/Logs/crash.txt";
 
 bool g_sockets = false;
 u64 g_mainThreadId = 0;

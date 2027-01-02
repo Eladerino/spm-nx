@@ -7,6 +7,14 @@
 // from userAppExit. Each file holds its whole session, so merge only the last file of each
 // session (llvm-profdata 19). This build exists to produce that file: its frame rates are
 // never quoted.
+// The card folder this build owns: the normal build's /switch/spm-nx, or the
+// trainer build's own folder (SPM_TRAINER, set by switch/cmake/SpmSwitch.cmake).
+// Every save, config, cache, log and profile path hangs off this root, so a
+// trainer build can never touch the normal build's folder.
+#ifndef SPM_APP_ROOT
+#define SPM_APP_ROOT "/switch/spm-nx"
+#endif
+
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -90,7 +98,7 @@ static long long g_session;
 
 static void dump(const char* why) {
   char path[96], tmp[104];
-  snprintf(path, sizeof(path), "/switch/spm-nx/UserData/pgo/spm-%lld.profraw", g_session);
+  snprintf(path, sizeof(path), SPM_APP_ROOT "/UserData/pgo/spm-%lld.profraw", g_session);
   snprintf(tmp, sizeof(tmp), "%s.tmp", path);
   const uint64_t t0 = armGetSystemTick();
   FILE* f = fopen(tmp, "wb");
@@ -124,7 +132,7 @@ void spm_pgo_instr_dump_now(void) { dump("exit"); }
 void spm_pgo_instr_start(void) {
   static Thread thread;
   g_session = (long long)time(NULL);
-  mkdir("/switch/spm-nx/UserData/pgo", 0777);
+  mkdir(SPM_APP_ROOT "/UserData/pgo", 0777);
   if (R_FAILED(threadCreate(&thread, pgo_main, NULL, NULL, 64 * 1024, 0x3B, 0)) || R_FAILED(threadStart(&thread))) {
     fprintf(stderr, "[pgo] dump thread start failed\n");
     return;
