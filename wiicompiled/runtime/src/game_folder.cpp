@@ -1,3 +1,11 @@
+// The card folder this build owns: the normal build's /switch/spm-nx, or the
+// trainer build's own folder (SPM_TRAINER, set by switch/cmake/SpmSwitch.cmake).
+// Every save, config, cache, log and profile path hangs off this root, so a
+// trainer build can never touch the normal build's folder.
+#ifndef SPM_APP_ROOT
+#define SPM_APP_ROOT "/switch/spm-nx"
+#endif
+
 #include "game_folder.h"
 
 #include "disc_image.h"
@@ -304,7 +312,8 @@ bool EnsureConfigured() {
     }
 #elif defined(__SWITCH__)
     // The Switch has no folder picker: the game is the "game" folder beside the NRO
-    // (sdmc:/switch/spm-nx/game, holding files/ and sys/, or a DATA folder with them), unless
+    // (the "game" folder inside the build's own card folder, holding files/ and sys/,
+    // or a DATA folder with them), unless
     // Config.toml names another.
     if (RuntimeConfigFile::DvdRoot().empty()) {
         if (const auto programDirectory = RuntimeConfigFile::ExecutableDirectory()) {
@@ -317,7 +326,7 @@ bool EnsureConfigured() {
         const fs::path root = Find(RuntimeConfigFile::ResolvedDvdRoot());
         if (root.empty()) {
             RT_LOGF(RT_TAG_RUNTIME,
-                    "no game: copy your extracted disc (its files and sys folders) to sdmc:/switch/spm-nx/game\n");
+                    "no game: copy your extracted disc (its files and sys folders) to sdmc:" SPM_APP_ROOT "/game\n");
             LogSwitchGameFolderChecks();
             return false;
         }
