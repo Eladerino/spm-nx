@@ -75,6 +75,8 @@ if [[ $audit == 0 ]]; then
     python3 "$root/switch/scripts/patch-anim-draw.py" "$work/wiicompiled/generated"
     # Actors that a story scene parks past the 4:3 edge (the wings switch). See patch-stage-wings.py.
     python3 "$root/switch/scripts/patch-stage-wings.py" "$work/wiicompiled/generated"
+    # Tippi's targets past a 16:9 picture's edge, on a wider one. See patch-tippi-edge.py.
+    python3 "$root/switch/scripts/patch-tippi-edge.py" "$work/wiicompiled/generated"
     # Analog movement (the omni switch): an exit hook on the game's input sampler. See patch-omni.py.
     python3 "$root/switch/scripts/patch-omni.py" "$work/wiicompiled/generated"
     # Give the copied evt NPC handlers their missing-NPC guard (spm_npc_guard_miss
