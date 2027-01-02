@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <SDL3/SDL_audio.h>
+#include "audio_stall.h"
 #include "frontend/runtime_contract.h"
 
 class AudioBackend {
@@ -32,6 +33,8 @@ private:
     AudioBackend& operator=(const AudioBackend&) = delete;
 
     bool EnsureInitializedLocked(uint32_t sampleRate, uint32_t channels);
+    bool OpenLocked(uint32_t sampleRate, uint32_t channels);
+    bool ReopenStreamLocked();
     bool QueueHasCapacityLocked(int incomingBytes);
     uint32_t QueueLimitBytesLocked() const;
     float EffectiveGainLocked() const;
@@ -48,5 +51,7 @@ private:
     float m_masterVolume = 1.0f;
     bool m_muted = false;
     bool m_reportedDroppedBlock = false;
+    audio_stall::StallWatch m_stallWatch;
+    audio_stall::OpenRetry m_openRetry;
     std::vector<int16_t> m_convertBuffer;
 };

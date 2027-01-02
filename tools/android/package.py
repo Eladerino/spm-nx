@@ -121,6 +121,11 @@ def main() -> int:
                     shutil.copytree(source, system / name)
                 else:
                     shutil.copy2(source, system / name)
+            # Controller prompts drawn from the vendored CC0 art alone (--clean: no game or HD pack art).
+            subprocess.run([sys.executable, str(ROOT / "tools/make-button-icons.py"), "--clean",
+                            "--styles", "xbox,playstation,nintendo", "--out", str(system / "button_icons")],
+                           check=True, stdout=log, stderr=subprocess.STDOUT)
+            shutil.copyfile(ROOT / "tools/button-art/Kenney-License.txt", system / "button_icons/Kenney-License.txt")
             files = [CORE_NAME, "spm_libretro.info", "LICENSE", "THIRD-PARTY-NOTICES.md"]
             files += sorted(str(f.relative_to(stage)) for f in system.rglob("*") if f.is_file())
             diff = subprocess.check_output(

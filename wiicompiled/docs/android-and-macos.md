@@ -126,8 +126,62 @@ tools/android/app-deploy.sh
 
 `app-deploy.sh` builds `app-release.apk`, installs it with `adb` (`ADB_SERIAL` picks a device) and
 starts it. `NO_INSTALL=1` copies the APK to `dist/` instead, and `APP_ARCH=armv82-a` uses an
-`--arch armv8.2-a` build. On first start, the app asks for the game: import a disc extracted with
-Dolphin, as the launcher describes.
+`--arch armv8.2-a` build. On first start, the app's page has three steps to bring the game in: a disc
+extracted with Dolphin (USA, revision 0), as a folder or a zip. After that the page is Play, Settings,
+Help and Credits, and **Skip this page** opens the app right into the game. The game starts by itself
+and goes to its title: the desktop and Switch builds' opening card isn't shown on a phone, and
+Credits names everyone instead.
+
+`package.py` also draws the controller prompts (Xbox, PlayStation and Nintendo) from the CC0 art in
+`tools/button-art`, which needs Pillow and ImageMagick. `pipeline.py translate` runs the Switch
+build's six patches (`switch/scripts/patch-*.py`) over the translated code.
+
+**A trained profile (optional).** As on the Switch, in two builds:
+
+```
+python3 tools/android/pipeline.py all --pgo-capture     # an app that records a profile as it is played
+python3 tools/android/pipeline.py all --pgo DIR         # the normal app, built with it
+```
+
+The recording app is slow and its frame rates mean nothing. Play a session that covers what the game
+does: a few chapters' maps, a fight, menus, Tippi, a flip in and out of 3D. Package it with
+`TEST=1 tools/android/app-deploy.sh`: that makes a second app, "Super Paper Mario (test)", which installs
+beside the real one and has its own files, saves and settings, so it needs its own copy of the disc. It writes
+its counts to `Android/data/com.wiicompiled.spm.test/files/pgo/` once a minute. Copy its `.profraw` files into the folder
+the pipeline names (`build-logs/android/pgo-capture`, with the `manifest.txt` it wrote there) and give
+that folder to `--pgo`. The same source must be built both times. DIR may also be the `pgo/` folder a
+Switch capture build filled (`switch/README.md`, "Profile-guided optimization"): Clang matches the counts
+by function, not by CPU. The NDK's Clang must be the major version the manifest names, and the build
+fails if over a quarter of the profile no longer matches. Keep profiles off GitHub.
+
+### Playing
+
+- **On the screen.** The stick is wherever the left thumb lands. 2 jumps, 1 uses the Pixl, A flips,
+  SHAKE shakes the Wii Remote, and the two swap buttons change character and Pixl. A drag anywhere
+  clear of the buttons aims Tippi; letting go examines. **Button look** has Plain and Paper, and the swap buttons are Icons or Cards; all of them follow **Opacity**.
+- **The phone itself.** Shaking it shakes the Wii Remote (Light, Normal or Firm); turning it like a
+  steering wheel tilts it.
+- **Options.** The menu button, Back, or holding Minus on a controller. Two layouts, beside the game
+  or full screen (Controls > Menu layout). Controls > Move and resize buttons places every button on
+  its own, from half to two and a half times its size, and can hide it.
+- **Files.** Everything lives in `Android/data/com.wiicompiled.spm/files`: `Config.toml` (every
+  setting, the on-screen controls under `[touch]`), the saves, `mods`, `cheats` and `Logs`. Options
+  adds mods and cheats through the phone's file picker, and Diagnostics > Share logs packs the last
+  three runs' logs. `spm_diag.txt` there turns single performance switches off for a test.
+
+### Checks without a phone
+
+```bash
+tools/android/tests/run_java_tests.sh
+```
+
+```bash
+python3 tools/android/tests/check_touch_settings.py
+```
+
+The first runs the on-screen controls and the settings file on any JDK; the second checks that the
+app and the game list the same touch settings. The menu's layout and gestures are
+`spm_options_touch_tests` among the runtime's CTest targets.
 
 ## macOS
 

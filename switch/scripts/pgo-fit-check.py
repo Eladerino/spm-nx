@@ -5,7 +5,8 @@
 #
 # Why it exists: clang applies an instrumented profile per function, keyed by a hash of the
 # function's control flow. A function whose code changed since training only warns
-# ("profile data may be out of date") and compiles unprofiled, so a build against a stale
+# ("profile data may be out of date", or for the -fprofile-generate profiles this port trains,
+# "function control flow change detected (hash mismatch)") and compiles unprofiled, so a build against a stale
 # profile succeeds quietly and keeps whatever fraction still happens to match: sa2-nx lost
 # 29.7% of its release profile's match after one round of code changes. This check counts
 # those warnings against the profile's function total (from llvm-profdata show) and fails
@@ -45,8 +46,13 @@ def _bodies(log_text, needles):
 
 
 def stale_warnings(log_text):
-    # clang's -Wprofile-instr-out-of-date: "profile data may be out of date: ...".
-    return _bodies(log_text, ("out of date", "out-of-date"))
+    # clang's -Wprofile-instr-out-of-date: "profile data may be out of date: ...", which only a
+    # -fprofile-instr-generate profile gets. This port's are -fprofile-generate, whose mismatch is
+    # "file.cpp: function control flow change detected (hash mismatch) NAME Hash = ...": the line
+    # never says "profile", and one line stands for one function, so the names are counted.
+    names = re.findall(r"function control flow change detected \(hash mismatch\) (\S+)", log_text)
+    names += re.findall(r"function basic block count change detected \(counter mismatch\) (\S+)", log_text)
+    return _bodies(log_text, ("out of date", "out-of-date")) | set(names)
 
 
 def unprofiled_warnings(log_text):

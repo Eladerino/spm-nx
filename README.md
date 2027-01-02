@@ -191,7 +191,8 @@ For Android and macOS (USA disc only), see
 
 `build-spm.ps1` translates the game and compiles it into `Play\SuperPaperMario.exe`; `package-spm.ps1` assembles the
 release folder in `dist\` (`-Zip` also writes the zip). `tools\sweep-spm-maps.py` loads every map and screenshots it
-for regression checks.
+for regression checks. `tools\wide-survey.py` finds what the game leaves at the sides of a wide picture: its own
+help lists the steps.
 
 | Folder | What it is |
 |---|---|
@@ -246,6 +247,8 @@ the result for Horizon instead of Windows.
 - **HD textures:** converted from the "SPM Textures v1.0" HD texture pack
 - **Launcher background:** ["Super Paper Mario Wallpaper"](https://www.deviantart.com/fawfulthegreat64/art/Super-Paper-Mario-Wallpaper-891704524) by FawfulTheGreat64
 - **Controller button icons and pictures:** "Input Prompts" by [Kenney](https://kenney.nl), CC0
+- **Dan (dguillot-gh)**, [Phantom Tracks](https://github.com/dguillot-gh/phantom-tracks): the design of the
+  Android app's on-screen controls (the layout editor, the floating stick and its area), from its `DsPad.java`
 - **Dolphin Emulator** data files (DSP coefficients, Wii system files), GPL-2.0-or-later
 - Symbol names from the Super Paper Mario decompilation community ([spm-decomp](https://github.com/SeekyCt/spm-decomp))
 

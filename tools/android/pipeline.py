@@ -16,6 +16,9 @@ WC = ROOT / 'wiicompiled'
 STATE = ROOT / 'build-logs/android'
 ORIGINAL = '0d7487bc387ee1e905be335acc1e25300eb28bb8949667f753f038dbd9cf53b3'
 PATCHED = 'cd3b5662f61369d5ff946098033be69de8084a20b0dfd3c3d4f4819eed6d21ac'
+# The Switch build's fixes to its copy of the translated code, in its order (switch/scripts/build-switch.sh
+# says what each does). Each one stops the build if the code it expects is not there.
+PATCHES = [ROOT / 'switch/scripts' / f'patch-{name}.py' for name in ('anim-draw', 'npc-guard', 'bboxcache', 'sqrt', 'hitindex', 'stage-wings', 'tippi-edge', 'omni')]
 DAWN = '0e63e8cbf53551f703f582d1306f4257c0380353f66b53369d96952ce6d9f934'
 
 
@@ -72,6 +75,66 @@ def stage(name, inputs, action, outputs):
         raise SystemExit(1)
 
 
+def clang_major(ndk):
+    clang = next((ndk / 'toolchains/llvm/prebuilt').glob('*/bin/clang'))
+    return subprocess.check_output([str(clang), '--version'], text=True).split('clang version ')[1].split('.')[0]
+
+
+def write_capture_manifest(ndk):
+    """What the recording build is, in build-switch.sh's own manifest format, for the folder its files go into."""
+    out = STATE / 'pgo-capture'
+    out.mkdir(parents=True, exist_ok=True)
+    git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True).stdout.strip()
+    (out / 'manifest.txt').write_text(
+        '# SPM profile manifest, written by tools/android/pipeline.py --pgo-capture; --pgo checks it.\n'
+        f'region=R8PE01-USA\ncommit={git("rev-parse", "HEAD")}\ntree_dirty={int(bool(git("status", "--porcelain")))}\n'
+        f'clang_major={clang_major(ndk)}\nscope=game+runtime+aurora\nplatform=android\n'
+        f'shards_fingerprint={digest(WC / "generated/build_shards/shards.cmake")}\n')
+    print(f'recording build: package it with TEST=1 tools/android/app-deploy.sh, so it sits beside the real app. After '
+          f'the session, copy the phone\'s Android/data/com.wiicompiled.spm.test/files/pgo/'
+          f'spm-*.profraw into {out}, then build with --pgo {out}', flush=True)
+
+
+def merge_profile(folder, ndk):
+    """The profile to build with, merged by the NDK's own llvm-profdata, once its manifest says it fits here."""
+    manifest = folder / 'manifest.txt'
+    if not manifest.is_file():
+        raise SystemExit(f'--pgo: no manifest.txt in {folder}: a profile of unknown origin is not used')
+    said = dict(line.split('=', 1) for line in manifest.read_text().splitlines() if '=' in line and not line.startswith('#'))
+    tools = next((ndk / 'toolchains/llvm/prebuilt').glob('*/bin'))
+    major = clang_major(ndk)
+    if said.get('region') != 'R8PE01-USA' or 'game+runtime' not in said.get('scope', ''):
+        raise SystemExit(f'--pgo: that profile is for {said.get("region")}, {said.get("scope")}, not the whole USA game')
+    if said.get('clang_major') != major:
+        raise SystemExit(f'--pgo: recorded with clang {said.get("clang_major")}, and this NDK has clang {major}')
+    raws = sorted(folder.glob('*.profraw')) or [folder / 'spm.profdata']
+    if not raws[0].is_file():
+        raise SystemExit(f'--pgo: no .profraw files or spm.profdata in {folder}')
+    out = STATE / 'pgo'
+    out.mkdir(parents=True, exist_ok=True)
+    fresh = out / 'spm.new.profdata'
+    subprocess.run([str(tools / 'llvm-profdata'), 'merge', '-o', str(fresh), *map(str, raws)], check=True)
+    profile = out / 'spm.profdata'
+    if not profile.is_file() or digest(profile) != digest(fresh):
+        shutil.copyfile(fresh, profile)  # (left alone when it is the same, so nothing reconfigures)
+    (out / 'profdata-show.txt').write_text(subprocess.check_output([str(tools / 'llvm-profdata'), 'show', str(profile)], text=True))
+    print(f'profile: {len(raws)} file(s), trained on {said.get("commit", "?")[:12]}, clang {major}', flush=True)
+    return profile
+
+
+def build_and_check(build, target, jobs, profile, log):
+    run(['cmake', '--build', build, '--target', target, '--parallel', jobs], log)
+    if not profile:
+        return
+    # How much of the profile still fits. Every file the profile covers was compiled in this run when
+    # the profile is new; a later run that compiled only a few files can only speak for those.
+    log.flush()
+    compiled = Path(log.name).read_text(errors='replace')
+    print(f'profile fit, over the {compiled.count("Building CXX object")} files compiled this time:', flush=True)
+    subprocess.run([sys.executable, str(ROOT / 'switch/scripts/pgo-fit-check.py'), '--log', log.name,
+                    '--show', str(STATE / 'pgo/profdata-show.txt')], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage', choices=['prepare-inputs', 'translator', 'translate', 'configure', 'build', 'verify', 'all'])
@@ -82,6 +145,9 @@ def main():
                         help='local dawn-android-aarch64.tar.gz; Aurora downloads its pinned build otherwise')
     parser.add_argument('--core', action='store_true', help='Build/verify the libretro target instead of the standalone runtime')
     parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--pgo', type=Path, help='folder with a capture build\'s manifest.txt (Android\'s or the Switch\'s) '
+                        'and its .profraw files or merged spm.profdata: build the app with that profile')
+    parser.add_argument('--pgo-capture', action='store_true', help='build the slow app that records a profile as it is played')
     parser.add_argument('--arch', default='armv8-a', help='ISA floor: armv8-a, or armv8.2-a for devices that have it')
     args = parser.parse_args()
     os.environ.update(DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_CLI_HOME=str(ROOT / 'toolchain/dotnet-home'))
@@ -95,6 +161,11 @@ def main():
     build = WC / (('native-build/android' if args.core else 'native-build/android-app') + suffix)
     configure_stage = ('configure' if args.core else 'configure-app') + suffix
     selected = lambda s: args.stage in (s, 'all')
+    if (args.pgo or args.pgo_capture) and args.core:
+        raise SystemExit('--pgo and --pgo-capture are for the standalone app')
+    if args.pgo and args.pgo_capture:
+        raise SystemExit('--pgo-capture records a profile and --pgo uses one: pick one')
+    profile = merge_profile(args.pgo, args.ndk) if args.pgo and (selected('configure') or selected('build')) else None
     if selected('prepare-inputs'):
         def prepare(log):
             # Reuse a complete extraction only when its own content manifest matches this disc.
@@ -157,7 +228,9 @@ def main():
             run([*cli, 'emit-base-manifest', '--project', project, '--out', 'build/base', '--functions-dir', 'generated/functions', '--translation-output-metadata', 'generated/base_translation_output.json', '--region', 'E'], log, WC)
             run([*cli, 'generate-data-init', '--project', project], log, WC)
             run([*cli, 'emit-build-shards', '--project', project, '--base-metadata', 'generated/base_translation_output.json', '--base-functions-dir', 'generated/functions', '--native-source-dir', 'runtime/src', '--out', 'generated/build_shards', '--resumable-functions', 'projects/spm/resumable_functions.inc'], log, WC)
-        stage('translate', {**tree(translator.parent, project, WC / 'projects/spm/MAP.txt', WC / 'projects/spm/resumable_functions.inc', game / 'main.dol.orig', game / 'spm_linked.rel'),
+            for patch in PATCHES:
+                run([sys.executable, patch, WC / 'generated'], log)
+        stage('translate', {**tree(*PATCHES, translator.parent, project, WC / 'projects/spm/MAP.txt', WC / 'projects/spm/resumable_functions.inc', game / 'main.dol.orig', game / 'spm_linked.rel'),
                             'native': tree(WC / 'runtime/src', WC / 'runtime/include')}, translate,
               lambda: list(map(Path, tree(WC / 'generated', WC / 'build/base'))))
     if selected('configure'):
@@ -171,17 +244,22 @@ def main():
             '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POSITION_INDEPENDENT_CODE=ON',
             '-DBUILD_SHARED_LIBS=OFF', '-DAURORA_DAWN_PROVIDER=package', '-DAURORA_DAWN_LINKAGE=static',
             *([f'-DAURORA_DAWN_PACKAGE_URL={args.dawn}', f'-DAURORA_DAWN_PACKAGE_URL_HASH=SHA256={DAWN}'] if args.dawn else []),
-            f'-DMKW_TRANSLATED_COMPILE_JOBS={args.jobs}', f'-DMKW_BUILD_LIBRETRO={"ON" if args.core else "OFF"}', '-DAURORA_ENABLE_CARD=OFF']
+            f'-DMKW_TRANSLATED_COMPILE_JOBS={args.jobs}', f'-DMKW_BUILD_LIBRETRO={"ON" if args.core else "OFF"}', '-DAURORA_ENABLE_CARD=OFF',
+            # (always named: a build without --pgo must not keep the last one's from the cache)
+            f'-DMKW_PGO_PROFILE={profile or ""}', f'-DMKW_PGO_CAPTURE={"ON" if args.pgo_capture else "OFF"}']
         stage(configure_stage, {'command': list(map(str, configure)), 'ndk': tree(args.ndk / 'source.properties', args.ndk / 'build/cmake/android.toolchain.cmake', next((args.ndk / 'toolchains/llvm/prebuilt').glob('*/bin/clang'))),
                             'cmake': tree(WC / 'runtime/CMakeLists.txt', WC / 'runtime/cmake', WC / 'aurora-main/cmake', WC / 'aurora-main/CMakeLists.txt', WC / 'aurora-main/extern/CMakeLists.txt'),
-                            'shards': digest(WC / 'generated/build_shards/shards.cmake')},
+                            'shards': digest(WC / 'generated/build_shards/shards.cmake'),
+                            **({'profile': digest(profile)} if profile else {})},
               lambda log: run(configure, log), [build / 'build.ninja', build / 'CMakeCache.txt'])
     target = 'spm_libretro' if args.core else 'WiiCompiled'
     product = build / ('spm_libretro.so' if args.core else 'libmain.so')
     if selected('build'):
         stage(('core-build' if args.core else 'build') + suffix, {'source': tree(WC / 'runtime', WC / 'aurora-main', WC / 'generated'),
                         'target': target, 'configure': digest(STATE / (configure_stage + '.json')), 'ndk': tree(args.ndk / 'source.properties', args.ndk / 'build/cmake/android.toolchain.cmake', next((args.ndk / 'toolchains/llvm/prebuilt').glob('*/bin/clang')))},
-              lambda log: run(['cmake', '--build', build, '--target', target, '--parallel', args.jobs], log), [product])
+              lambda log: build_and_check(build, target, args.jobs, profile, log), [product])
+        if args.pgo_capture:
+            write_capture_manifest(args.ndk)
     if selected('verify'):
         binary = product
         readelf = next((args.ndk / 'toolchains/llvm/prebuilt').glob('*/bin/llvm-readelf'))

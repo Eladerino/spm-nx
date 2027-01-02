@@ -49,8 +49,8 @@ void CyclePixl();                    // the next selectable Pixl the player has 
 // under the quick cycles' own guards (in a map, no pause menu, Mario in the player's
 // control, the world not already frozen), so the overlay never reads the pouch from the
 // UI thread and a refused press simply never opens. TakeRadialSnapshot answers 1 with
-// the entries, 0 while the job has not run yet, and -1 when the press was refused or no
-// request stands. Confirming unfreezes first and only then queues SelectCharacter /
+// the entries, 0 while the job has not run yet, -1 when the press was refused or no
+// request stands, and -2 when the player has nothing to pick from yet. Confirming unfreezes first and only then queues SelectCharacter /
 // SelectPixl, which revalidate everything in live gameplay; the change never runs while
 // the world is frozen. Entries are selectable only, in pouch slot order, Tippi never.
 struct RadialEntry {
@@ -64,7 +64,8 @@ struct RadialSnapshot {
     int count = 0;
     RadialEntry entries[16] = {};
 };
-bool RequestRadialSnapshot(bool pixl);   // false: not in a map, or a request already stands
+// `single`: a ring with one entry is worth opening (the touch buttons: a press that does nothing looks broken).
+bool RequestRadialSnapshot(bool pixl, bool single = false);   // false: not in a map, or a request already stands
 int TakeRadialSnapshot(RadialSnapshot& out);
 void CancelRadialSnapshot();             // a pending request is dropped whole, whenever its job runs
 void SelectCharacter(int index);         // the radial's exact hero, the cycle's guards and seam

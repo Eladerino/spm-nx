@@ -1,3 +1,10 @@
+#if defined(__ANDROID__)
+// bionic declares memfd_create only under _GNU_SOURCE, which a unity build cannot
+// raise per-file, and keeps the MFD_* flags in <linux/memfd.h> rather than
+// <sys/mman.h>; the call site below therefore goes through the syscall directly.
+#include <linux/memfd.h>
+#include <sys/syscall.h>
+#endif
 #include "guest_flat_memory.h"
 
 #include <algorithm>
@@ -571,7 +578,11 @@ void Initialize(const std::vector<RegionRequest>& regions) {
         // twice below (once here as the always-accessible host view, once per-region as the
         // guest view whose protection the fault handler controls), the same "one backing store,
         // two VA aliases" trick CreateFileMapping/MapViewOfFile(3) gives Windows.
+#if defined(__ANDROID__)
+        section.fd = static_cast<int>(syscall(SYS_memfd_create, "wiicompiled-guest-ram", MFD_CLOEXEC));
+#else
         section.fd = memfd_create("wiicompiled-guest-ram", MFD_CLOEXEC);
+#endif
         if (section.fd < 0) {
             throw std::runtime_error(LastErrorText("memfd_create for guest RAM"));
         }

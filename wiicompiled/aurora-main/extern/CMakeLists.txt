@@ -292,6 +292,11 @@ if (AURORA_ENABLE_GX)
 
     add_library(sqlite3 STATIC ${sqlite3_SOURCE_DIR}/sqlite3.c)
     target_include_directories(sqlite3 PUBLIC ${sqlite3_SOURCE_DIR})
+    if (ANDROID)
+      # The amalgamation defines _GNU_SOURCE itself and so enables mremap on Linux,
+      # but bionic does not declare mremap/MREMAP_MAYMOVE for it.
+      target_compile_definitions(sqlite3 PRIVATE HAVE_MREMAP=0)
+    endif ()
   else ()
     message(STATUS "aurora: Using existing sqlite3")
   endif ()

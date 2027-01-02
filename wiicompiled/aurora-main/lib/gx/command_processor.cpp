@@ -18,6 +18,7 @@
 #include "pipeline.hpp"
 #include "shader_info.hpp"
 #include "../internal.hpp"
+#include "spm_widen.hpp"
 #include "spm_zfreezelazy.h"
 
 #include <absl/container/flat_hash_map.h>
@@ -504,8 +505,22 @@ static void apply_xf_viewport() {
 
 // NSMBW: the screen's aspect while the game's view is widened past 16:9 (0 = off). See below.
 std::atomic<float> g_widePerspectiveAspect{0.0f};
-static float g_spmProjWiden = 1.f;  // the horizontal factor the current projection was widened by
-float g_spmScreenWiden = 1.f;        // the same for the last screen-sized 16:9 view (texture copies use it)
+float g_spmProjWiden = 1.f;    // the horizontal factor the current projection was widened by
+float g_spmScreenWiden = 1.f;  // the same for the last screen-sized 16:9 view (texture copies use it)
+float g_spmScreenCentre = 320.f;  // and that view's centre, in EFB columns: SPM's screen is 608 of the 640
+spm::DrawnBox g_spmDrawnBox;   // what the game's bounding box was drawn with (spm_widen.hpp)
+static bool g_spmWidenLog = std::getenv("SPM_WIDE_LOG") != nullptr;  // (the map sweep's way in; widelog on a device)
+static std::set<std::array<int, 6>> g_spmWidenSeen;
+
+// SPM diagnostic (widelog in spm_diag.txt): each different camera at any aspect, what is sized for 4:3, and past
+// 16:9 each screen copy, clip rectangle and stretched fill, once per map in a sweep, with the factor it got. Doors, flips and crowds go wrong when two that belong
+// together got different ones.
+void spm_widen_note(const char* what, int a, int b, int c, int d, float widen) {
+  if (!g_spmWidenLog) return;
+  auto& seen = g_spmWidenSeen;
+  if (seen.size() >= 400 || !seen.insert({what[0], a, b, c, d, static_cast<int>(widen * 1000.f)}).second) return;
+  std::fprintf(stderr, "[wide] %s %d %d %d %d x%.3f (view x%.3f)\n", what, a, b, c, d, widen, g_spmScreenWiden);
+}
 
 static void apply_xf_projection() {
   const auto& raw = g_gxState.xfProjection;
@@ -520,18 +535,28 @@ static void apply_xf_projection() {
   const float wide = g_widePerspectiveAspect.load(std::memory_order_relaxed);
   if (wide > 0.0f && raw[0] != 0.0f && raw[2] != 0.0f) {
     const float aspect = raw[2] / raw[0];
-    // Screen-sized = drawn into (about) the whole EFB; smaller viewports are render-to-texture work. The ortho
-    // height can't tell: SPM zooms its 2D camera in by shrinking it, which then went unwidened and stretched.
     const auto& vp = g_gxState.xfViewport;
-    const bool screenSized = vp[0] * 2.0f >= 600.0f && -vp[1] * 2.0f >= 440.0f;
-    if (aspect > 1.68f && aspect < 1.88f && screenSized) {
-      widen = aspect / wide;
-      g_spmScreenWiden = widen;
-    }
+    const auto view = spm::view_widen(wide, aspect, g_gxState.projType == GX_PERSPECTIVE, vp[0] * 2.0f, -vp[1] * 2.0f,
+                                      g_spmScreenWiden);
+    widen = view.projection;
+    g_spmScreenWiden = view.screen;
+    if (widen < 1.f) g_spmScreenCentre = vp[3] - 342.f;
+    spm_widen_note(g_gxState.projType == GX_PERSPECTIVE ? "camera 3D" : "2D camera", static_cast<int>(aspect * 1000.f),
+                   static_cast<int>(vp[3] - vp[0] - 342.f), static_cast<int>(vp[0] * 2.f),
+                   static_cast<int>(-vp[1] * 2.f), widen);
   } else if (wide <= 0.0f) {
     g_spmScreenWiden = 1.0f;
+    if (g_spmWidenLog && raw[0] != 0.0f) {
+      const auto& vp = g_gxState.xfViewport;
+      spm_widen_note(g_gxState.projType == GX_PERSPECTIVE ? "camera 3D" : "2D camera",
+                     static_cast<int>(raw[2] / raw[0] * 1000.f), static_cast<int>(vp[3] - vp[0] - 342.f),
+                     static_cast<int>(vp[0] * 2.f), static_cast<int>(-vp[1] * 2.f), 1.f);
+    }
   }
-  g_spmProjWiden = widen;
+  if (g_spmProjWiden != widen) {
+    g_spmProjWiden = widen;
+    set_logical_scissor(g_gxState.logicalScissor);  // a clip edge inside the picture moves with the view
+  }
   proj.m0[0] = raw[0] * widen;
   proj.m1[1] = raw[2];
   proj.m2[2] = raw[4];
@@ -2590,7 +2615,159 @@ static void spm_bbox_accumulate(GXVtxFmt fmt, const u8* verts, u32 count, u32 vt
     bb[1] = std::max(bb[1], x);
     bb[2] = std::min(bb[2], y);
     bb[3] = std::max(bb[3], y);
+    g_spmDrawnBox.add(x, g_spmProjWiden);
   }
+}
+
+// SPM: on a fill stretched over the whole wide picture, the pictures that are placed somewhere on it (Tippi's light)
+// keep their place in the view (spm_widen.hpp). Their texture matrices are swapped for the one draw.
+struct SpmPlacedPictures {
+  std::array<TcgConfig, MaxTexCoord> tcgs;
+  std::array<Mat3x4<float>, MaxTexMtx> texMtxs;
+  bool changed = false;
+};
+static bool spm_draw_ndc_extent(GXVtxFmt fmt, const u8* verts, u32 count, u32 vtxSize, bool be, float out[4]);
+static bool spm_attr_comps(GXVtxFmt fmt, int attr, const u8* v, bool be, u32 want, float* out) {
+  u32 offset = 0;
+  for (int i = GX_VA_PNMTXIDX; i < attr; ++i) {
+    const auto& af = g_gxState.vtxFmts[fmt].attrs[i];
+    const auto desc = g_gxState.vtxDesc[i];
+    const bool nbt3 = i == GX_VA_NRM && af.cnt == GX_NRM_NBT3;
+    if (desc == GX_DIRECT) offset += comp_type_size(static_cast<GXAttr>(i), af.type) * comp_cnt_count(static_cast<GXAttr>(i), af.cnt);
+    else if (desc == GX_INDEX8) offset += nbt3 ? 3 : 1;
+    else if (desc == GX_INDEX16) offset += nbt3 ? 6 : 2;
+  }
+  const auto desc = g_gxState.vtxDesc[attr];
+  if (desc == GX_NONE) return false;
+  const auto& af = g_gxState.vtxFmts[fmt].attrs[attr];
+  const u32 compSize = af.type == GX_F32 ? 4u : (af.type >= GX_U16 ? 2u : 1u);
+  const u32 comps = std::min<u32>(want, comp_cnt_count(static_cast<GXAttr>(attr), af.cnt));
+  const u8* p = v + offset;
+  bool cbe = be;
+  if (desc != GX_DIRECT) {
+    const auto& arr = g_gxState.arrays[attr];
+    const u32 idx = desc == GX_INDEX8 ? p[0] : (be ? u32((p[0] << 8) | p[1]) : u32(p[0] | (p[1] << 8)));
+    if (!arr.data || u64(idx) * arr.stride + comps * compSize > arr.size) return false;
+    p = static_cast<const u8*>(arr.data) + idx * arr.stride;
+    cbe = !arr.le;
+  }
+  for (u32 c = 0; c < want; ++c) out[c] = c < comps ? spm_bbox_comp(p + c * compSize, af.type, af.frac, cbe) : 0.f;
+  return true;
+}
+// One texture coordinate of a four-cornered fill: what goes into its matrix at the fill's left and right edge, what the
+// texture is read at there, and the texture.
+struct SpmTexgenEdges {
+  float l[4] = {0.f, 0.f, 1.f, 1.f}, r[4] = {0.f, 0.f, 1.f, 1.f};
+  float m[12] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+  float uLeft = 0.f, uRight = 0.f;
+  int map = -1;
+  u32 width = 0, height = 0;
+  bool screen = false;   // a copy of the whole screen
+  bool repeats = false;
+  bool runs = false;     // it moves along the fill (spm_widen.hpp)
+};
+static spm::Running s_spmRunning;
+static bool spm_texgen_edges(GXVtxFmt fmt, const u8* left, const u8* right, bool be, u32 i, SpmTexgenEdges& out) {
+  const TcgConfig tcg = g_gxState.tcgs[i];
+  if ((tcg.type != GX_TG_MTX2x4 && tcg.type != GX_TG_MTX3x4) || g_gxState.vtxDesc[GX_VA_TEX0MTXIDX + i] != GX_NONE) return false;
+  const bool fromPos = tcg.src == GX_TG_POS;
+  if (!fromPos && (tcg.src < GX_TG_TEX0 || tcg.src > GX_TG_TEX7)) return false;
+  const int attr = fromPos ? static_cast<int>(GX_VA_POS) : GX_VA_TEX0 + (tcg.src - GX_TG_TEX0);
+  const u32 count = fromPos ? 3u : 2u;
+  if (!spm_attr_comps(fmt, attr, left, be, count, out.l) || !spm_attr_comps(fmt, attr, right, be, count, out.r) ||
+      out.l[0] == out.r[0])
+    return false;
+  if (tcg.inputFormAB11) out.l[2] = out.r[2] = 1.f;
+  const bool identity = tcg.mtx == GX_IDENTITY;
+  const u32 slot = identity ? 0u : (static_cast<u32>(tcg.mtx) - GX_TEXMTX0) / 3u;
+  if (!identity && (tcg.mtx < GX_TEXMTX0 || slot >= MaxTexMtx)) return false;
+  if (!identity) std::memcpy(out.m, &g_gxState.texMtxs[slot], sizeof(out.m));
+  // As the vertex shader works it out.
+  const auto u = [&](const float* in) {
+    const auto row = [](const float* k, const float* x) { return k[0] * x[0] + k[1] * x[1] + k[2] * x[2] + k[3] * x[3]; };
+    float at[4] = {row(out.m, in), row(out.m + 4, in), tcg.type == GX_TG_MTX2x4 ? 1.f : row(out.m + 8, in), 1.f};
+    if (tcg.postMtx != GX_PTIDENTITY && tcg.postMtx >= GX_PTTEXMTX0) {
+      float pm[12];
+      std::memcpy(pm, &g_gxState.ptTexMtxs[std::min<u32>((tcg.postMtx - GX_PTTEXMTX0) / 3u, MaxPTTexMtx - 1)], sizeof(pm));
+      const float x = row(pm, at), z = row(pm + 8, at);
+      at[0] = x;
+      at[2] = z;
+    }
+    return at[2] != 0.f ? at[0] / at[2] : at[0];
+  };
+  out.uLeft = u(out.l);
+  out.uRight = u(out.r);
+  for (u32 s = 0; s < g_gxState.numTevStages && out.map < 0; ++s)
+    if (static_cast<u32>(g_gxState.tevStages[s].texCoordId) == i && g_gxState.tevStages[s].texMapId < MaxTextures)
+      out.map = static_cast<int>(g_gxState.tevStages[s].texMapId);
+  if (out.map >= 0) {
+    const auto& tex = g_gxState.loadedTextures[out.map];
+    out.width = tex.width();
+    out.height = tex.height();
+    out.repeats = tex.wrap_s() != GX_CLAMP;
+    if (const auto it = g_gxState.copyTextures.find(tex.data); it != g_gxState.copyTextures.end()) out.screen = it->second.wholeScreen;
+    out.runs = s_spmRunning.see(tex.data, out.width << 16 | out.height, out.uLeft);
+  }
+  return true;
+}
+// A corner at each side of a four-cornered fill.
+static bool spm_fill_sides(GXVtxFmt fmt, const u8* verts, u32 vtxSize, bool be, const spm::ViewBox& box, const u8*& left,
+                           const u8*& right) {
+  left = right = nullptr;
+  for (int i = 0; i < 4; ++i) {
+    float e[7];
+    if (!spm_draw_ndc_extent(fmt, verts + i * vtxSize, 1, vtxSize, be, e)) return false;
+    if (std::abs(e[0] - box.left) < 0.01f) left = verts + i * vtxSize;
+    if (std::abs(e[0] - box.right) < 0.01f) right = verts + i * vtxSize;
+  }
+  return left != nullptr && right != nullptr;
+}
+// `band`: a band that goes on to the picture's edges (spm_running_band), so everything on it goes on as it was.
+static void spm_keep_placed_pictures(const std::array<SpmTexgenEdges, MaxTexCoord>& edges, u32 valid, const spm::ViewBox& box,
+                                     const spm::Reach& reach, bool band, SpmPlacedPictures& saved) {
+  u32 usedSlots = 0;
+  for (u32 i = 0; i < g_gxState.numTexGens; ++i)
+    if (g_gxState.tcgs[i].mtx >= GX_TEXMTX0 && g_gxState.tcgs[i].mtx <= GX_TEXMTX9)
+      usedSlots |= 1u << ((g_gxState.tcgs[i].mtx - GX_TEXMTX0) / 3);
+  for (u32 i = 0; i < g_gxState.numTexGens && i < MaxTexCoord; ++i) {
+    if (!(valid & (1u << i))) continue;
+    const SpmTexgenEdges& t = edges[i];
+    const bool fits = !band && (t.screen || (!(t.runs && t.repeats) && spm::picture_fits(t.uLeft, t.uRight)));
+    // (how much of the texture is across the fill: where it starts can change every frame)
+    spm_widen_note(fits ? "fitted picture" : band ? "Tiled band" : "kept in place",
+                   static_cast<int>(std::lround((t.uRight - t.uLeft) * 100.f)), static_cast<int>(t.width),
+                   static_cast<int>(t.height), t.map * 10 + (t.screen ? 1 : 0), fits ? 1.f : g_spmProjWiden);
+    if (fits || g_spmProjWiden >= 1.f) continue;
+    int free = -1;
+    for (int s = static_cast<int>(MaxTexMtx) - 1; s >= 0 && free < 0; --s)
+      if (!(usedSlots & (1u << s))) free = s;
+    if (free < 0) continue;
+    usedSlots |= 1u << free;
+    if (!saved.changed) {
+      saved.tcgs = g_gxState.tcgs;
+      saved.texMtxs = g_gxState.texMtxs;
+      saved.changed = true;
+    }
+    const auto place = spm::keep_place(box, reach, g_spmProjWiden, t.l[0], t.r[0]);
+    float m[12];
+    std::memcpy(m, t.m, sizeof(m));
+    for (int row = 0; row < 3; ++row) {
+      m[row * 4 + 3] += m[row * 4] * place.shift;
+      m[row * 4] *= place.scale;
+    }
+    std::memcpy(&g_gxState.texMtxs[free], m, sizeof(m));
+    g_gxState.tcgs[i].mtx = static_cast<GXTexMtx>(GX_TEXMTX0 + free * 3);
+  }
+  if (saved.changed) mark_pipeline_state_dirty();
+}
+// Every picture on the band repeats, and runs along it or is there more than once.
+static bool spm_running_band(const std::array<SpmTexgenEdges, MaxTexCoord>& edges, u32 valid) {
+  if (g_gxState.numTexGens == 0 || g_gxState.numTexGens > MaxTexCoord || valid != (1u << g_gxState.numTexGens) - 1u) return false;
+  for (u32 i = 0; i < g_gxState.numTexGens; ++i) {
+    const SpmTexgenEdges& t = edges[i];
+    if (t.map < 0 || t.screen || !t.repeats || !(t.runs || std::abs(t.uRight - t.uLeft) > 1.03f)) return false;
+  }
+  return true;
 }
 
 // SPM diagnostic: every draw's extent in the game's own NDC (raw XF projection, unclamped, so |x| > 1
@@ -2817,7 +2994,7 @@ static ZflStash s_zflRing[kZflRingSize];
 static u32 s_zflRingHead = 0;   // index of the oldest pending stash
 static u32 s_zflRingCount = 0;  // stashes pending
 static Vec4<float> s_zflPendingBase{0.f, 0.f, 0.f, 0.f};  // the plane current when the oldest stash was recorded
-static std::atomic<bool> s_zflLazy{true};
+static std::atomic<bool> s_zflLazy{SPM_ZFREEZE_LAZY != 0};  // off where the read points are stubs (spm_zfreezelazy.h)
 static std::atomic<uint64_t> s_zflRecords{0};
 static std::atomic<uint64_t> s_zflResFailures{0};
 static std::atomic<uint64_t> s_zflMaterializations{0};
@@ -2956,7 +3133,7 @@ static void update_zfreeze_reference(GXPrimitive prim, GXVtxFmt fmt, const u8* v
   g_gxState.zFreezePlane = plane;
 }
 
-#if defined(__SWITCH__)
+#if SPM_ZFREEZE_LAZY
 extern "C" void aurora_zfl_set_lazy(bool on) {
   // Turning lazy off mid-run: the eager path resumes from the live plane,
   // so any pending ring is materialized first.
@@ -3203,16 +3380,47 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
     return true;
   }
   if (!g_gxState.zFreeze) update_zfreeze_reference(prim, fmt, data + pos, vtxCount, vtxSize, bigEndian);
-  // SPM: with the view widened past 16:9, a quad covering the game's whole 16:9 view (backdrop colour,
-  // sky, fade curtains) is drawn unwidened so it covers the whole screen instead of leaving the
-  // margins black; the camera widening still applies to everything else.
-  bool fullScreenQuad = false;
-  if (g_spmProjWiden != 1.f && prim == GX_QUADS && vtxCount == 4) {
+  // SPM: with the view widened past 16:9, a quad that covers the game's whole 16:9 view (backdrop colour, sky,
+  // fade curtains) or runs to its edge (letterbox bars, side curtains) is stretched to the picture's edge instead of
+  // leaving the margins open (spm_widen.hpp); the camera widening still applies to everything else.
+  spm::Reach reach;
+  SpmPlacedPictures placed;
+  if ((g_spmProjWiden != 1.f || g_spmWidenLog || g_gxState.numTexGens == 0) && vtxCount == 4 &&
+      (prim == GX_QUADS || prim == GX_TRIANGLESTRIP || prim == GX_TRIANGLEFAN)) {
     float e[7];
-    // Only quads that match the view sideways (fills, curtains, cards); bigger ones (close-up sprites) keep the widening.
-    fullScreenQuad = spm_draw_ndc_extent(fmt, data + pos, vtxCount, vtxSize, bigEndian, e) && e[0] <= -0.99f &&
-                     e[1] <= -0.99f && e[2] >= 0.99f && e[3] >= 0.99f && e[0] >= -1.05f && e[2] <= 1.05f;
-    if (fullScreenQuad) g_gxState.stateDirty = true;  // its projection differs from its neighbours': never merge
+    if (spm_draw_ndc_extent(fmt, data + pos, vtxCount, vtxSize, bigEndian, e)) {
+      if (g_spmWidenLog && g_gxState.xfViewport[0] * 2.f >= 600.f && spm::sized_for_4x3({e[0], e[1], e[2], e[3]}))
+        spm_widen_note("4:3 sized", static_cast<int>(e[0] * 100.f), static_cast<int>(e[1] * 100.f),
+                       static_cast<int>(e[2] * 100.f), static_cast<int>(e[3] * 100.f), g_spmProjWiden);
+      const bool overlay = !g_gxState.depthCompare || g_gxState.depthFunc == GX_ALWAYS;
+      const auto& raw = g_gxState.xfProjection;
+      const float aspect = raw[0] != 0.f ? raw[2] / raw[0] : 0.f;
+      reach = spm::reach_edges({e[0], e[1], e[2], e[3]}, g_spmProjWiden, overlay, g_gxState.numTexGens == 0,
+                               aspect > 1.68f && aspect < 1.88f && g_gxState.xfViewport[0] * 2.f >= 600.f);
+      const spm::ViewBox box{e[0], e[1], e[2], e[3]};
+      std::array<SpmTexgenEdges, MaxTexCoord> edges;
+      u32 valid = 0;
+      bool band = false;
+      if (g_spmProjWiden < 1.f && g_gxState.numTexGens != 0 && (reach.changed ? overlay : spm::spans_view(box))) {
+        const u8 *left = nullptr, *right = nullptr;
+        if (spm_fill_sides(fmt, data + pos, vtxSize, bigEndian, box, left, right))
+          for (u32 i = 0; i < g_gxState.numTexGens && i < MaxTexCoord; ++i)
+            if (spm_texgen_edges(fmt, left, right, bigEndian, i, edges[i])) valid |= 1u << i;
+        if (!reach.changed && spm_running_band(edges, valid)) {
+          band = true;
+          reach = {true, 1.f, 0.f};
+        }
+      }
+      if (reach.changed) {
+        g_gxState.stateDirty = true;  // its projection differs from its neighbours': never merge
+        spm_widen_note("reach", static_cast<int>(e[0] * 100.f), static_cast<int>(e[1] * 100.f),
+                       static_cast<int>(e[2] * 100.f), static_cast<int>(e[3] * 100.f), reach.scale);
+        if (valid != 0) spm_keep_placed_pictures(edges, valid, box, reach, band, placed);
+      } else if (g_spmWidenLog && g_spmProjWiden < 1.f && overlay && e[2] - e[0] > 1.7f) {
+        spm_widen_note("Not stretched", static_cast<int>(e[0] * 100.f), static_cast<int>(e[1] * 100.f),
+                       static_cast<int>(e[2] * 100.f), static_cast<int>(e[3] * 100.f), g_spmProjWiden);
+      }
+    }
   }
 
   DrawData* mergeTarget = nullptr;
@@ -3295,18 +3503,27 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
                                      ? pn_mtx_usage(vertices, vtxCount, vtxSize)
                                      : PnMtxUsage{};
   const Mat4x4<float> widenedProj = g_gxState.proj;
-  if (fullScreenQuad) {
+  if (reach.changed) {
     const auto& raw = g_gxState.xfProjection;
-    g_gxState.proj.m0[0] = raw[0];
-    (g_gxState.projType == GX_ORTHOGRAPHIC ? g_gxState.proj.m0[3] : g_gxState.proj.m0[2]) = raw[1];
+    g_gxState.proj.m0[0] = raw[0] * reach.scale;
+    if (g_gxState.projType == GX_ORTHOGRAPHIC) g_gxState.proj.m0[3] = raw[1] * reach.scale + reach.shift;
+    else g_gxState.proj.m0[2] = raw[1] * reach.scale - reach.shift;  // (divided by -z)
+    g_gxState.proj.m1[1] = raw[2] * reach.scaleY;
+    if (g_gxState.projType == GX_ORTHOGRAPHIC) g_gxState.proj.m1[3] = raw[3] * reach.scaleY + reach.shiftY;
+    else g_gxState.proj.m1[2] = raw[3] * reach.scaleY - reach.shiftY;
   }
   handle_draw_unmerged(prim, fmt, vtxCount, vertRange,
                        matrixUsage.mask, matrixUsage.topologySignature,
                        interpolationIdentityActive ? draw_geometry_signature(fmt, vertices, vtxCount, vtxSize) : 0,
                        interpolationIdentityActive);
-  if (fullScreenQuad) {
+  if (reach.changed) {
     g_gxState.proj = widenedProj;
     g_gxState.stateDirty = true;
+    if (placed.changed) {
+      g_gxState.tcgs = placed.tcgs;
+      g_gxState.texMtxs = placed.texMtxs;
+      mark_pipeline_state_dirty();
+    }
   }
   return true;
 }
@@ -4510,6 +4727,19 @@ extern "C" void AuroraTakeGxStats(uint64_t* processNanos, uint64_t* lockNanos, u
   *draws = aurora::gx::fifo::g_statDraws.exchange(0, std::memory_order_relaxed);
 }
 
+extern "C" void aurora_spm_widen_log(bool on) { aurora::gx::fifo::g_spmWidenLog = on; }
+extern "C" float aurora_spm_picture_edge() {
+  const float wide = aurora::gx::fifo::g_widePerspectiveAspect.load(std::memory_order_relaxed);
+  return wide > 16.f / 9.f ? wide / (16.f / 9.f) : 1.f;
+}
+extern "C" bool aurora_spm_widen_log_on() { return aurora::gx::fifo::g_spmWidenLog; }
+// A new map in a sweep: say everything again. (Only while its log is on, which keeps the decoder on this thread's heels.)
+extern "C" void aurora_spm_widen_log_map(const char* map) {
+  if (!aurora::gx::fifo::g_spmWidenLog) return;
+  aurora::gx::fifo::sync();
+  aurora::gx::fifo::g_spmWidenSeen.clear();
+  std::fprintf(stderr, "[wide] map %s\n", map);
+}
 extern "C" void AuroraSetWidePerspectiveAspect(float aspect) {
   aurora::gx::fifo::g_widePerspectiveAspect.store(aspect, std::memory_order_relaxed);
 }

@@ -59,6 +59,9 @@
 #if defined(__ANDROID__)
 #include <sys/system_properties.h>
 #endif
+#if defined(MKW_PGO_CAPTURE)
+void SpmPgoCaptureStart();  // spm_pgo_capture.cpp
+#endif
 
 #include "netplay_ui.h"
 #include "netplay_start.h"
@@ -1464,6 +1467,9 @@ int RuntimeMain(int argc, char** argv) {
 #if defined(_WIN32)
         if (!g_cpuSetNote.empty()) RT_LOGF(RT_TAG_RUNTIME, "%s\n", g_cpuSetNote.c_str());
 #endif
+#if defined(MKW_PGO_CAPTURE)
+        SpmPgoCaptureStart();
+#endif
 #if defined(__ANDROID__)
         if (const auto line = RuntimePlatform::PinCurrentThreadToFastCores(); !line.empty())
             RT_LOGF(RT_TAG_RUNTIME, "fast cores %s\n", line.c_str());
@@ -1595,8 +1601,8 @@ int RuntimeMain(int argc, char** argv) {
             RuntimeConfigFile::ForceAspect169Enabled()      ? DisplaySettings::kAspect16x9
             : !RuntimeConfigFile::WidescreenEnabled(true) ? DisplaySettings::kAspect4x3
                                                           : DisplaySettings::kAspectFill);
-#if defined(__SWITCH__)
-        displaySettings.renderScale = RuntimeConfigFile::ResolutionMultiplier(1.5f);  // 720p: the panel's own size
+#if defined(__SWITCH__) || defined(__ANDROID__)
+        displaySettings.renderScale = RuntimeConfigFile::ResolutionMultiplier(1.5f);  // 720p: the panel's own size, and easy on a phone
 #else
         displaySettings.renderScale = RuntimeConfigFile::ResolutionMultiplier(2.25f);  // 1080p
 #endif

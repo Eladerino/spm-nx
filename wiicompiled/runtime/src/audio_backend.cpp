@@ -3,6 +3,7 @@
 #include "runtime_log.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -51,7 +52,18 @@ bool AudioBackend::EnsureInitializedLocked(uint32_t sampleRate, uint32_t channel
     if (m_initialized && m_sampleRate == sampleRate && m_channels == channels) {
         return true;
     }
+    if (!m_openRetry.Allowed(audio_stall::Clock::now())) {
+        return false;
+    }
+    if (OpenLocked(sampleRate, channels)) {
+        m_openRetry.Reset();
+        return true;
+    }
+    m_openRetry.Failed(audio_stall::Clock::now());
+    return false;
+}
 
+bool AudioBackend::OpenLocked(uint32_t sampleRate, uint32_t channels) {
     if (m_stream) {
         SDL_DestroyAudioStream(m_stream);
         m_stream = nullptr;
@@ -111,6 +123,8 @@ void AudioBackend::Shutdown() {
     m_sampleRate = 0;
     m_channels = 0;
     m_reportedDroppedBlock = false;
+    m_stallWatch.Reset();
+    m_openRetry.Reset();
     m_convertBuffer.clear();
 }
 
@@ -123,12 +137,34 @@ uint32_t AudioBackend::QueueLimitBytesLocked() const {
     return static_cast<uint32_t>((bytesPerSecond * queueMs) / 1000u);
 }
 
+// The stream the game opened can die under it while the app is in the background: the
+// system disconnects the phone's low-latency stream during a long sleep, and SDL's restart
+// on the way back only logs a failure instead of recovering the device. Nothing else ever
+// reopens the stream, so the sound stays gone until the app is relaunched. Rebuilding the
+// stream here is that relaunch, without the relaunch: a fresh stream on the same spec.
+bool AudioBackend::ReopenStreamLocked() {
+    if (!m_stream || m_frontendSink) {
+        return false;
+    }
+    SDL_DestroyAudioStream(m_stream);
+    m_stream = nullptr;
+    m_initialized = false;
+    m_reportedDroppedBlock = false;
+    if (!EnsureInitializedLocked(m_sampleRate, m_channels)) {
+        RT_LOG(RT_TAG_AUDIO) << "audio output reopen failed; the game runs silent until the next retry" << std::endl;
+        return false;
+    }
+    RT_LOG(RT_TAG_AUDIO) << "audio output reopened; sound should be back" << std::endl;
+    return true;
+}
+
 bool AudioBackend::QueueHasCapacityLocked(int incomingBytes) {
     if (!m_stream) {
         return false;
     }
     const int queued = SDL_GetAudioStreamQueued(m_stream);
     if (queued < 0) {
+        m_stallWatch.Observe(false, audio_stall::Clock::now());
         return true;
     }
     const uint32_t maxQueued = QueueLimitBytesLocked();
@@ -143,8 +179,18 @@ bool AudioBackend::QueueHasCapacityLocked(int incomingBytes) {
             RT_LOG(RT_TAG_AUDIO) << "output queue full (" << queued << "/" << maxQueued
                       << " bytes); dropping blocks to preserve continuity" << std::endl;
         }
+        // A full queue that never drains is not backpressure, it is a dead stream (see
+        // ReopenStreamLocked). The watch only fires on a continuous stall, and a reopen
+        // that works puts this block into the fresh stream instead of dropping it.
+        if (m_stallWatch.Observe(true, audio_stall::Clock::now())) {
+            RT_LOG(RT_TAG_AUDIO) << "output queue still full after "
+                      << std::chrono::duration_cast<std::chrono::milliseconds>(audio_stall::kStallLimit).count()
+                      << " ms; the stream is dead, reopening it" << std::endl;
+            return ReopenStreamLocked();
+        }
         return false;
     }
+    m_stallWatch.Observe(false, audio_stall::Clock::now());
     return true;
 }
 

@@ -1,7 +1,12 @@
 extern "C" int g_spmBBoxArmed;
-namespace aurora::gx::fifo { extern float g_spmScreenWiden; }
 #include <atomic>
 #include "gx.hpp"
+#include "../../gx/spm_widen.hpp"
+namespace aurora::gx::fifo {  // command_processor.cpp
+extern float g_spmScreenWiden, g_spmScreenCentre;
+extern aurora::gx::spm::DrawnBox g_spmDrawnBox;
+void spm_widen_note(const char* what, int a, int b, int c, int d, float widen);
+}
 #include "__gx.h"
 
 #include "../../gfx/tex_copy_conv.hpp"
@@ -465,6 +470,7 @@ void GXCopyDisp(void* dest, GXBool clear) {
   // still add to an armed box.
   aurora::gx::fifo::sync();
   g_spmBBoxArmed = 0;  // a box cleared but never read this frame stops costing CPU projection
+  aurora::gx::fifo::g_spmDrawnBox = {};
   (void)dest;
   // Finish queued commands before this copy reads live EFB state.
   aurora::gx::fifo::drain_if_pending();
@@ -514,16 +520,28 @@ void GXCopyTex(void* dest, GXBool clear) {
   // Texture copies must see all earlier draws and state changes.
   aurora::gx::fifo::drain_if_pending();
   auto sourceRect = map_texture_copy_source(g_gxState.texCopySrc, g_gxState.texCopySrcRenderSpace);
-  // SPM: with the view widened past 16:9 (Hor+), the game's screen coordinates squeeze toward the centre. A copy
-  // of part of the screen (the door-opening effect copies the door) must take the same squeeze to find it;
-  // full-width copies stay full-width, since what they're drawn back with covers the whole screen. Near-full ones
-  // too: the Fort Francis elevator's offscreen copy is 608 of 640 wide and was stretched ~12% (issue #41, mobby45).
-  if (const float widen = aurora::gx::fifo::g_spmScreenWiden; widen < 1.f && !g_gxState.texCopySrcRenderSpace &&
-      g_gxState.texCopySrc.width < static_cast<int32_t>(aurora::gx::logical_fb_size().x * 0.75f)) {
-    const float cx = static_cast<float>(aurora::gfx::get_render_target_size().x) * 0.5f;
+  // SPM: with the view widened past 16:9 (Hor+), a copy of part of the screen (the door-opening effect copies the
+  // door) must follow the drawing it copies toward the centre; spm_widen.hpp has the rules.
+  const aurora::gx::spm::Span copySpan{static_cast<float>(g_gxState.texCopySrc.x),
+                                       static_cast<float>(g_gxState.texCopySrc.width)};
+  const float copyWiden = g_gxState.texCopySrcRenderSpace
+                              ? 1.f
+                              : aurora::gx::spm::copy_widen(copySpan, static_cast<float>(aurora::gx::logical_fb_size().x),
+                                                            aurora::gx::fifo::g_spmScreenWiden,
+                                                            aurora::gx::fifo::g_spmDrawnBox);
+  if (aurora::gx::fifo::g_spmScreenWiden < 1.f) {
+    aurora::gx::fifo::spm_widen_note(aurora::gx::fifo::g_spmDrawnBox.covers(copySpan) ? "box copy" : "part copy",
+                                     g_gxState.texCopySrc.x, g_gxState.texCopySrc.y, g_gxState.texCopySrc.width,
+                                     g_gxState.texCopySrc.height, copyWiden);
+  }
+  if (copyWiden < 1.f) {
     auto& sr = sourceRect.sampleRect;
-    sr.x() = cx + (sr.x() - cx) * widen;
-    sr.z() *= widen;
+    const float centre = aurora::gx::fifo::g_spmScreenCentre * static_cast<float>(aurora::gfx::get_render_target_size().x) /
+                         static_cast<float>(aurora::gx::logical_fb_size().x);
+    const auto squeezed = aurora::gx::spm::squeeze(
+        {sr.x(), sr.z()}, centre, copyWiden);
+    sr.x() = squeezed.x;
+    sr.z() = squeezed.width;
     auto& cr = sourceRect.clearRect;
     const auto left = static_cast<int32_t>(std::lround(sr.x()));
     cr.width = std::max<int32_t>(static_cast<int32_t>(std::lround(sr.x() + sr.z())) - left, 1);
@@ -638,6 +656,9 @@ void GXCopyTex(void* dest, GXBool clear) {
   handle.width = logicalDstWidth;
   handle.height = logicalDstHeight;
   handle.format = texCopyFmt;
+  handle.wholeScreen = !g_gxState.texCopySrcRenderSpace &&
+                       aurora::gx::spm::whole_screen(copySpan, static_cast<float>(aurora::gx::logical_fb_size().x)) &&
+                       g_gxState.texCopySrc.height >= 440;
   handle.dataSize = GXGetTexBufferSize(static_cast<u16>(logicalDstWidth), static_cast<u16>(logicalDstHeight), texCopyFmt, GX_FALSE, 0);
   aurora::gx::notify_copy_texture_created();
   g_gxState.copyTextures[dest] = handle;
@@ -669,6 +690,7 @@ void GXClearBoundingBox() {
   // The box is the decoder's: draws recorded before this must not add to the cleared one.
   aurora::gx::fifo::sync();
   g_gxState.boundingBox = {1023, 0, 1023, 0};
+  aurora::gx::fifo::g_spmDrawnBox = {};
   g_spmBBoxArmed = 1;
   GX_WRITE_RAS_REG(0x550003FFu);
   GX_WRITE_RAS_REG(0x560003FFu);
@@ -679,6 +701,7 @@ void GXReadBoundingBox(u16* left, u16* right, u16* top, u16* bottom) {
   const AuroraGxWaitSiteScope waitSite(AURORA_GX_WAIT_BBOX);
   aurora::gx::fifo::sync();
   g_spmBBoxArmed = 0;
+  aurora::gx::fifo::g_spmDrawnBox.read = true;
   if (left) {
     *left = g_gxState.boundingBox[0];
   }

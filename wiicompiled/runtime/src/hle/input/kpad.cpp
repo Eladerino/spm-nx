@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 
@@ -36,6 +37,8 @@ uint64_t diag_present_count();
 namespace {
 
 constexpr uint32_t kKpadStatusSize = 0x84;
+std::atomic<bool> g_pointerUp{false};  // what the game last read from player 1's remote
+std::atomic<float> g_pointerX{0.0f}, g_pointerY{0.0f};
 
 // KPADStatus field offsets (RVL SDK).
 constexpr uint32_t kHold = 0x00, kTrig = 0x04, kRelease = 0x08, kAcc = 0x0C, kAccValue = 0x18,
@@ -140,6 +143,13 @@ void WriteZeroFloats(uint32_t addr, uint32_t count) {
 // or writes an "unplugged" status and returns 0.
 int32_t WriteStatus(uint32_t chan, uint32_t addr, const WiiRemoteInput::KpadSample* sample) {
     ChannelState& state = g_channels[chan];
+    if (chan == 0) {
+        g_pointerUp.store(sample != nullptr && sample->pointerValid, std::memory_order_relaxed);
+        if (sample != nullptr) {
+            g_pointerX.store(sample->pointer[0], std::memory_order_relaxed);
+            g_pointerY.store(sample->pointer[1], std::memory_order_relaxed);
+        }
+    }
     if (sample == nullptr) {
         state = {};
         Memory::Write32(addr + kHold, 0);
@@ -316,9 +326,9 @@ bool ReadSample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
     }
     NetplayUi::FilterGameInput(chan, sample);
     settings_overlay::FilterMenuInput(chan, sample);
-    // The startup cover (settings_overlay) waits for A or 2; the press itself never reaches the game.
+    // The boot sequence (settings_overlay) waits for A or 2; the press itself never reaches the game.
     constexpr uint32_t kWpadA = 0x0800u, kWpadTwo = 0x0100u;
-    if (settings_overlay::StartupScreenVisible() && (sample.hold & (kWpadA | kWpadTwo)) != 0) {
+    if (settings_overlay::BootSequenceRunning() && (sample.hold & (kWpadA | kWpadTwo)) != 0) {
         settings_overlay::NotifyStrapInputAccepted();
     }
     sample.hold |= settings_overlay::StartupAutoPressBits();
@@ -342,6 +352,13 @@ bool ReadSample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
 }
 
 } // namespace
+
+extern "C" bool spm_pointer_up() { return g_pointerUp.load(std::memory_order_relaxed); }
+extern "C" bool spm_pointer_at(float* xy) {
+    xy[0] = g_pointerX.load(std::memory_order_relaxed);
+    xy[1] = g_pointerY.load(std::memory_order_relaxed);
+    return spm_pointer_up();
+}
 
 // Save states: KPAD's per-channel filters and button-repeat timers.
 void KPAD_HLE_SaveState(SaveState::Writer& out) { out.Pod(g_channels); }

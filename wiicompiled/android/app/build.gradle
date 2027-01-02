@@ -3,17 +3,30 @@ plugins {
 }
 
 android {
-    namespace 'com.wither.nsmbw'
+    namespace 'com.wiicompiled.spm'
     compileSdk 34
 
     defaultConfig {
-        // Its own id, so it installs beside the NSMBW port; the Java package (JNI names) stays.
         applicationId 'com.wiicompiled.spm'
+        manifestPlaceholders = [appLabel: '@string/app_name', appIcon: '@mipmap/ic_launcher']
+        // -PtestBuild (app-deploy.sh TEST=1): a second app beside the real one, with its own files and saves.
+        if (project.hasProperty('testBuild')) {
+            applicationIdSuffix '.test'
+            manifestPlaceholders = [appLabel: 'Super Paper Mario (test)']
+        }
+        // -PtrainerBuild (app-deploy.sh TRAINER=1): the PGO recording build as its own app beside
+        // the real one, so a profile can be captured without replacing the app it will tune.
+        if (project.hasProperty('trainerBuild')) {
+            applicationIdSuffix '.trainer'
+            // The trainer wears the same icon art with a T badge drawn in (ic_launcher_trainer).
+            manifestPlaceholders = [appLabel: 'Super Paper Mario (Trainer)', appIcon: '@mipmap/ic_launcher_trainer']
+            versionNameSuffix '-trainer'
+        }
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
         minSdk 30
         targetSdk 34
-        versionCode 15
-        versionName '0.1.1'
+        versionCode 16
+        versionName '0.5.6'
         ndk {
             abiFilters 'arm64-v8a'
         }

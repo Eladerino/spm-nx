@@ -10,6 +10,11 @@ if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 project(mkw_recompiled)
 
+# SPM: shared aurora/runtime sources include "spm_zfreezelazy.h", which lives in the
+# Switch tree's include dir. The header is platform-guarded (real declarations on
+# Switch and Android, inline stubs elsewhere), so every frontend build needs the path.
+include_directories("${CMAKE_CURRENT_LIST_DIR}/../../switch/include")
+
 # The Switch build keeps devkitA64's GCC as CMake's compiler (it links with libnx's specs) and compiles
 # through clang (switch/cmake/SpmSwitch.cmake).
 if((NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang)$" AND NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
@@ -445,7 +450,8 @@ if(NOT MKW_PLATFORM_SWITCH)
     add_executable(mkw_gx_worker_tests
         "${CMAKE_CURRENT_LIST_DIR}/tests/gx_worker_tests.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/src/hle/gx/gx_worker.cpp")
-    target_include_directories(mkw_gx_worker_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
+    target_include_directories(mkw_gx_worker_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include"
+        "${CMAKE_CURRENT_LIST_DIR}/../aurora-main/include")
     target_compile_features(mkw_gx_worker_tests PRIVATE cxx_std_20)
     set_target_properties(mkw_gx_worker_tests PROPERTIES UNITY_BUILD OFF)
     add_test(NAME mkw_gx_worker_tests COMMAND mkw_gx_worker_tests)
@@ -462,6 +468,22 @@ if(NOT MKW_PLATFORM_SWITCH)
     target_compile_features(mkw_input_recorder_tests PRIVATE cxx_std_20)
     set_target_properties(mkw_input_recorder_tests PROPERTIES UNITY_BUILD OFF)
     add_test(NAME mkw_input_recorder_tests COMMAND mkw_input_recorder_tests)
+endif()
+
+# The phone's Options menu (layout and gestures) and a controller's hold-Minus, both plain
+# arithmetic. Host tests only.
+if(NOT MKW_PLATFORM_SWITCH)
+    add_executable(spm_options_touch_tests
+        "${CMAKE_CURRENT_LIST_DIR}/tests/options_touch_tests.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/src/options_touch.cpp")
+    target_include_directories(spm_options_touch_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
+    add_executable(spm_minus_gate_tests "${CMAKE_CURRENT_LIST_DIR}/tests/minus_gate_tests.cpp")
+    target_include_directories(spm_minus_gate_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
+    foreach(spm_test spm_options_touch_tests spm_minus_gate_tests)
+        target_compile_features(${spm_test} PRIVATE cxx_std_17)
+        set_target_properties(${spm_test} PROPERTIES UNITY_BUILD OFF)
+        add_test(NAME ${spm_test} COMMAND ${spm_test})
+    endforeach()
 endif()
 
 add_executable(mkw_runtime_config_tests "${CMAKE_CURRENT_LIST_DIR}/tests/runtime_config_tests.cpp")

@@ -8,6 +8,7 @@ param(
     [switch]$SkipTools,
     [switch]$SkipTranslate,
     [switch]$ConfigureOnly,
+    [switch]$EdgeProbe,  # a test tree only: counts every call for tools\edge-probe.py, far too slow to play or to copy a phone build from
     [switch]$Pal     # the PAL region module (R8PP01): projects\spm\pal, built in wiicompiled\pal, output Play\engine_pal.dll
 )
 $ErrorActionPreference = 'Stop'
@@ -113,6 +114,31 @@ if (-not $SkipTranslate) {
     Invoke-Step 'shards' $dotnet.Source @($translator, 'emit-build-shards', '--project', $project,
         '--base-metadata', 'generated/base_translation_output.json', '--base-functions-dir', 'generated/functions',
         '--native-source-dir', 'runtime/src', '--out', 'generated/build_shards') $workspace
+}
+
+# Hooks for actors waiting past the 4:3 edge (SPM_WINGS, and the [actor] lines of SPM_WIDE_LOG; both off by default) and
+# for Tippi's targets past a 16:9 picture's edge (on a wider picture only).
+# The rest of the game doesn't need them, so a miss is reported and the build goes on.
+if (-not $Pal) {
+    $py = Get-Command py, python -ErrorAction SilentlyContinue | Select-Object -First 1
+    foreach ($hook in @(@('stage-wings', 'SPM_WINGS will do nothing'), @('tippi-edge', "Tippi's targets stop at the 16:9 edge"))) {
+        $name = $hook[0]
+        $patched = $false
+        if ($py) {
+            $ErrorActionPreference = 'Continue'
+            & $py.Source (Join-Path $root "switch\scripts\patch-$name.py") (Join-Path $workspace 'generated') *>&1 |
+                ForEach-Object { "$_" } | Out-File -LiteralPath (Join-Path $logs "$name.log") -Encoding utf8
+            $patched = $LASTEXITCODE -eq 0
+            $ErrorActionPreference = 'Stop'
+        }
+        if ($patched) { Set-Status "${name}: hooked" } else { Set-Status "${name}: NOT hooked, $($hook[1]) (see build-logs\$name.log)" }
+    }
+}
+
+if ($EdgeProbe) {
+    $py = Get-Command py, python -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $py) { throw 'python was not found on PATH (needed for -EdgeProbe).' }
+    Invoke-Step 'edge-probe' $py.Source @((Join-Path $root 'tools\patch-edge-probe.py'), (Join-Path $workspace 'generated')) $root
 }
 
 # 3. Configure and compile with the portable toolchain on a scrubbed PATH

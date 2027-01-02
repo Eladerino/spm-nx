@@ -89,8 +89,9 @@ void aurora_set_disable_copy_filter(bool disabled);
 bool aurora_get_disable_copy_filter();
 
 // The CRT post filter's stepped levels (0 off, 1 low, 2 med, 3 high, 4 max) and
-// its companion vignette, applied by the Switch deko3d present to the finished
-// picture. Live: a change lands on the next presented frame. No-ops off Switch.
+// its companion vignette, applied to the finished picture: by the Switch's deko3d
+// present, and elsewhere where the picture is copied to the screen
+// (webgpu/crt_filter). Live: a change lands on the next presented frame.
 void aurora_set_crt_filter(int level);
 int aurora_get_crt_filter();
 void aurora_set_crt_vignette(int level);

@@ -246,5 +246,14 @@ void SetCheckEnabled(bool on) {
     }
 }
 std::string FailHelp() { return {}; }
+#if !defined(__SWITCH__)
+// The staged-restart flow is the Switch glue's (updater_horizon.cpp, which replaces
+// this file in the Switch build): this backend applies an update by quitting into a
+// copy-over script, so nothing is ever applied in-process, no state reaches
+// ReadyToApply, and there is no restart offer to decline.
+bool Applied() { return false; }
+void DeclineRestart() {}
+#endif
+
 
 } // namespace Updater

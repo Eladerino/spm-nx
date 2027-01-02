@@ -308,6 +308,7 @@ struct GXState {
     u32 dataSize = 0;
     GXTexFmt format = GX_TF_I4;
     bool sampledThisFrame = false;
+    bool wholeScreen = false;  // SPM: what was copied was the whole screen (spm_widen.hpp)
 
     operator bool() const noexcept { return handle.operator bool(); }
   };

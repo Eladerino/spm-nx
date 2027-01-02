@@ -1,4 +1,5 @@
 #include "platform/host_platform.h"
+#include "platform/fast_cores.h"
 #include <algorithm>
 #include <fstream>
 #include <string>
@@ -118,24 +119,21 @@ uint64_t CurrentProcessId() noexcept {
 
 std::string PinCurrentThreadToFastCores() {
 #if defined(__linux__)
-    long frequency[CPU_SETSIZE] = {};
-    long lowest = 0, highest = 0;
-    const int count = std::min<int>(static_cast<int>(sysconf(_SC_NPROCESSORS_CONF)), CPU_SETSIZE);
-    for (int cpu = 0; cpu < count; ++cpu) {
+    std::vector<long> frequency(static_cast<size_t>(std::clamp<long>(sysconf(_SC_NPROCESSORS_CONF), 0, CPU_SETSIZE)));
+    std::string clocks;
+    for (size_t cpu = 0; cpu < frequency.size(); ++cpu) {
         std::ifstream in("/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cpufreq/cpuinfo_max_freq");
         if (!(in >> frequency[cpu])) frequency[cpu] = 0;
-        if (frequency[cpu] && (!lowest || frequency[cpu] < lowest)) lowest = frequency[cpu];
-        highest = std::max(highest, frequency[cpu]);
+        clocks += (cpu ? "," : "") + std::to_string(frequency[cpu] / 1000);
     }
-    if (!lowest || lowest == highest) return {};  // one cluster: nothing to avoid
+    const std::vector<int> fast = FastCores(frequency);
+    if (fast.empty()) return "not pinned, no cores worth avoiding (MHz " + clocks + ")";
     cpu_set_t set;
     CPU_ZERO(&set);
     std::string list;
-    for (int cpu = 0; cpu < count; ++cpu)
-        if (frequency[cpu] > lowest) { CPU_SET(cpu, &set); list += (list.empty() ? "" : ",") + std::to_string(cpu); }
+    for (const int cpu : fast) { CPU_SET(cpu, &set); list += (list.empty() ? "" : ",") + std::to_string(cpu); }
     const bool pinned = sched_setaffinity(0, sizeof(set), &set) == 0;
-    return std::string(pinned ? "pinned" : "pin failed") + ": cpus " + list + " (max " + std::to_string(highest) +
-           " kHz, avoided " + std::to_string(lowest) + " kHz)";
+    return std::string(pinned ? "pinned" : "pin failed") + ": cpus " + list + " (MHz " + clocks + ")";
 #else
     return {};
 #endif

@@ -65,7 +65,12 @@ void initialize() noexcept {
   // the frame worker: closing a menu with a text field focused froze the window. Keep text input on, set here on
   // the main thread, and let ImGui leave it alone.
   ImGui::GetPlatformIO().Platform_SetImeDataFn = nullptr;
+#if !defined(__ANDROID__)
+  // On Android SDL_StartTextInput raises the system keyboard, and nothing in
+  // the game or the overlay ever asks for typed text (name entry uses the
+  // game's own letter grid), so leave text input off there entirely.
   SDL_StartTextInput(window::get_sdl_window());
+#endif
   g_useSdlRenderer = renderer != nullptr;
   if (g_useSdlRenderer) {
     ImGui_ImplSDLRenderer3_Init(renderer);

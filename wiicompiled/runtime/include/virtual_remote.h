@@ -38,7 +38,15 @@ enum TouchButton : uint32_t {
     kTouchLeft = 0x001, kTouchRight = 0x002, kTouchUp = 0x004, kTouchDown = 0x008,
     kTouchOne = 0x010, kTouchTwo = 0x020, kTouchA = 0x040, kTouchPlus = 0x080, kTouchMinus = 0x100,
 };
-void SetTouchState(uint32_t touchButtons, bool shake, float tilt);
+// `stickX` is how far the on-screen stick is pushed across (-1..1), for the games that steer by tilting.
+void SetTouchState(uint32_t touchButtons, bool shake, float tilt, float stickX = 0.0f);
+// The on-screen stick's whole vector for the omni prototype, in the game's screen frame
+// (x right, y down, -1..1); the app sends (0, 0) while its pad is in D-pad mode.
+void SetTouchMove(float x, float y);
+// A touchscreen finger steering the pointer, fed by the Android on-screen
+// controls (whose touches land on the app's control layer, where SDL cannot
+// see them): normalised surface fractions, taken by the TouchTippi path.
+void SetTouchPointer(float x, float y, bool down);
 // In one of SPM's arcade minigames (maps mg*), where the left stick also tilts the remote and an
 // aimed pointer stays up.
 bool InArcade();

@@ -14,6 +14,7 @@
 #include "settings_overlay.h"
 #include "fiber_manager.h"
 #include "platform/host_platform.h"
+#include "retrace_clock.h"
 #include "runtime_log.h"
 #include "guest_profiler.h"
 #include "spm_map_sweep.h"
@@ -843,7 +844,7 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
         const bool shouldSubmit = frameActive && (shouldPresentXfb || shouldPresentBlack);
 
         if (shouldSubmit) {
-            if (!RuntimeFrontend::Active() && (!isBlack || settings_overlay::StartupScreenVisible())) {
+            if (!RuntimeFrontend::Active() && !isBlack) {
                 // Normal presentation: draw overlay on top of GX content
                 settings_overlay::Draw();
             }
@@ -897,6 +898,13 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
             std::lock_guard<std::mutex> lock(g_viMutex);
             if (!g_vi.initialized) {
                 return advancedAny;
+            }
+            // Back from another app, or any stall too long to make up: go on from here at normal speed.
+            const Clock::time_point last = retrace_clock::LastTick(g_vi.lastRetrace, ActiveIntervalLocked(), now);
+            if (last != g_vi.lastRetrace) {
+                RT_LOGF(RT_TAG_VI, "the game stood still for %.1f s; its clock goes on from now\n",
+                        std::chrono::duration<double>(now - g_vi.lastRetrace).count());
+                g_vi.lastRetrace = last;
             }
             target = g_vi.lastRetrace + ActiveIntervalLocked();
             if (now < target) {
