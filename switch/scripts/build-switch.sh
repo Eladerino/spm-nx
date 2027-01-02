@@ -66,8 +66,14 @@ if [[ $audit == 0 ]]; then
     if command -v wslpath >/dev/null; then
         win=$(wslpath -m "$src")
         grep -rlF "$win" "$work/wiicompiled/generated" --include='*.cmake' --include='*.S' --include='*.cpp' --include='*.h' |
-            xargs -r sed -i "s|$win|/work/wiicompiled|g"
+            xargs -r sed -i "s|$win|/work/wiicompiled|g" || true
     fi
+    # The Android pipeline's translator writes this tree's own Linux paths into the
+    # generated files instead of the UNC form above; rewrite those too. The UNC form
+    # contains the Linux path as a suffix, so it is rewritten first, above. A form
+    # that matches nothing is not an error (grep exits 1), hence the || true.
+    grep -rlF "$src" "$work/wiicompiled/generated" --include='*.cmake' --include='*.S' --include='*.cpp' --include='*.h' |
+        xargs -r sed -i "s|$src|/work/wiicompiled|g" || true
     # Give the copied animPoseDrawMtx a hook into the runtime (spm_suppress_anim_pose in
     # spm_map_sweep.cpp). It skips the demo Wii Remote's n_controler draws while
     # wiisuppress is on (the default) outside the Controls screen, and logs poses with
