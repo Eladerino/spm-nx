@@ -253,7 +253,7 @@ else
         out=
         if command -v wslpath >/dev/null && command -v cmd.exe >/dev/null; then
             profile=$(cd /mnt/c 2>/dev/null && cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')
-            [[ -n $profile ]] && out=$(wslpath -u "$profile")/Switch Ports/SPM/spm-nx-sd
+            [[ -n $profile ]] && out="$(wslpath -u "$profile")/Switch Ports/SPM/spm-nx-sd"
         fi
     fi
     if [[ -n $out && $out != none ]]; then
