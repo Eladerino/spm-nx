@@ -23,7 +23,7 @@ EdgeProbe::Watch g_watch;
 const uint8_t* g_watched = nullptr;  // Tippi's work memory, while the pointer is up
 thread_local bool t_game = false;  // the host thread the game's own threads take turns on
 
-int Thread() {
+int ThreadSlot() {
     uint32_t guest = Fiber::GuestFiberManager::GetCurrentGuestThread();
     if (guest == 0) guest = 1;  // before the first thread, and the scheduler; 0 marks a free place
     for (int i = 0; i < kThreads; ++i) {
@@ -38,7 +38,7 @@ int Thread() {
 } // namespace
 
 void SpmEdgeProbeEnter(uint32_t address, SpmEdgeProbe& call) {
-    if (!t_game || (call.thread = Thread()) < 0) return;
+    if (!t_game || (call.thread = ThreadSlot()) < 0) return;
     call.address = address;
     call.at = g_stacks[call.thread].Enter(address);
     if (g_watched) g_watch.Look(g_watched, g_stacks[call.thread].Caller(call.at));
